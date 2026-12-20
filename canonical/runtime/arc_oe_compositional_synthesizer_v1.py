@@ -1954,7 +1954,7 @@ def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Gr
     """ARCGraph object-relational translation: move smallest (or rarest) object by exact relation toward largest anchor object."""
     if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
         return None
-    for mode in ("to_anchor_center", "adjacent_anchor_top", "adjacent_anchor_right"):
+    for mode in ("to_anchor_center", "adjacent_anchor_top", "adjacent_anchor_right", "adjacent_anchor_bottom", "adjacent_anchor_left"):
         def _apply_rel(g: Grid, _mode: str = mode) -> Grid:
             bg = _bg_color(g)
             objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
@@ -1971,6 +1971,12 @@ def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Gr
             elif _mode == "adjacent_anchor_top":
                 tr0 = ar0 - mh
                 tc0 = (ac0 + ac1 - mw + 1) // 2
+            elif _mode == "adjacent_anchor_bottom":
+                tr0 = ar1 + 1
+                tc0 = (ac0 + ac1 - mw + 1) // 2
+            elif _mode == "adjacent_anchor_left":
+                tr0 = (ar0 + ar1 - mh + 1) // 2
+                tc0 = ac0 - mw
             else:
                 tr0 = (ar0 + ar1 - mh + 1) // 2
                 tc0 = ac1 + 1
@@ -2307,6 +2313,263 @@ def _induce_arcgraph_vsa_object_recolor_map(train_pairs: Sequence[Tuple[Grid, Gr
     return None
 
 
+def _induce_object_relational_summary(pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Compositional object-to-grid summarizer: extract objects -> sort -> project scalar metric to bar/row/col grid."""
+    if not pairs or any(len(y) == 0 or len(y[0]) == 0 for _, y in pairs):
+        return None
+    order_modes = ("reading", "area_desc", "area_asc", "color_asc", "col_first")
+    metric_modes = ("area", "bh", "bw", "max_dim", "holes_plus1")
+    # Trigger 1D object-palette sequences when all outputs are 1xN or Nx1
+    if all(len(y) == 1 or len(y[0]) == 1 for _, y in pairs):
+        for diag_flag in (True, False):
+            for same_col_flag in (True, False):
+                for om in order_modes:
+                    for orient in ("palette_row", "palette_col"):
+                        def _make_pal(
+                            _diag: bool = diag_flag,
+                            _sc: bool = same_col_flag,
+                            _om: str = om,
+                            _or: str = orient,
+                        ) -> GridOp:
+                            def _pfn(g: Grid) -> Grid:
+                                bg = _bg_color(g)
+                                objs = _extract_components(g, bg=bg, diag=_diag, same_color=_sc)
+                                if not objs:
+                                    return g
+                                if _om == "reading":
+                                    objs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+                                elif _om == "area_desc":
+                                    objs.sort(key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+                                elif _om == "area_asc":
+                                    objs.sort(key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                                elif _om == "color_asc":
+                                    objs.sort(key=lambda o: (o["color"], o["bbox"][0], o["bbox"][1]))
+                                else:
+                                    objs.sort(key=lambda o: (o["bbox"][1], o["bbox"][0]))
+                                cols = [
+                                    int(o["color"]) if int(o["color"]) >= 0 else Counter(cv for _, _, cv in o["cells"]).most_common(1)[0][0]
+                                    for o in objs
+                                ]
+                                return (tuple(cols),) if _or == "palette_row" else tuple((c,) for c in cols)
+                            return _pfn
+                        pfn = _make_pal()
+                        try:
+                            if all(pfn(x) == y for x, y in pairs):
+                                return f"obj_rel_summary:{om}:{orient}:d{int(diag_flag)}s{int(same_col_flag)}", pfn
+                        except Exception:
+                            continue
+    # Trigger when output dims match object counts or scalar object metrics (bars/ranks)
+    for diag_flag in (True, False):
+        for same_col_flag in (True, False):
+            for om in order_modes:
+                for mm in metric_modes:
+                    for orient in ("hbar", "vbar"):
+                        for pad_input_dim in (False, True):
+                            def _make_summary(
+                                _diag: bool = diag_flag,
+                                _sc: bool = same_col_flag,
+                                _om: str = om,
+                                _mm: str = mm,
+                                _or: str = orient,
+                                _pin: bool = pad_input_dim,
+                            ) -> GridOp:
+                                def _fn(g: Grid) -> Grid:
+                                    bg = _bg_color(g)
+                                    gh, gw = _dims(g)
+                                    objs = _extract_components(g, bg=bg, diag=_diag, same_color=_sc)
+                                    if not objs:
+                                        return g
+                                    if _om == "reading":
+                                        objs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "area_desc":
+                                        objs.sort(key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "area_asc":
+                                        objs.sort(key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "color_asc":
+                                        objs.sort(key=lambda o: (o["color"], o["bbox"][0], o["bbox"][1]))
+                                    else:
+                                        objs.sort(key=lambda o: (o["bbox"][1], o["bbox"][0]))
+
+                                    def _metric(o: Mapping[str, Any]) -> int:
+                                        if _mm == "area":
+                                            return int(o["area"])
+                                        if _mm == "bh":
+                                            return int(o["bh"])
+                                        if _mm == "bw":
+                                            return int(o["bw"])
+                                        if _mm == "max_dim":
+                                            return max(int(o["bh"]), int(o["bw"]))
+                                        return int(o["holes"]) + 1
+
+                                    def _obj_color(o: Mapping[str, Any]) -> int:
+                                        if int(o["color"]) >= 0:
+                                            return int(o["color"])
+                                        return Counter(cv for _, _, cv in o["cells"]).most_common(1)[0][0]
+
+                                    lengths = [_metric(o) for o in objs]
+                                    colors = [_obj_color(o) for o in objs]
+                                    span = (gw if _or == "hbar" else gh) if _pin else (max(lengths) if lengths else 1)
+                                    if span <= 0 or span > 64 or (_pin and max(lengths) > span):
+                                        return g
+                                    if _or == "hbar":
+                                        return tuple(tuple(([col] * ln) + [bg] * (span - ln)) for col, ln in zip(colors, lengths))
+                                    cols_n = len(objs)
+                                    return tuple(tuple(colors[c] if (span - 1 - r) < lengths[c] else bg for c in range(cols_n)) for r in range(span))
+
+                                return _fn
+
+                            cand_fn = _make_summary()
+                            try:
+                                if all(cand_fn(x) == y for x, y in pairs):
+                                    return f"obj_rel_summary:{om}:{mm}:{orient}:d{int(diag_flag)}s{int(same_col_flag)}p{int(pad_input_dim)}", cand_fn
+                            except Exception:
+                                continue
+    return None
+
+
+def _induce_pairwise_object_relational(pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Pairwise object-relational operators: connect aligned pairs, keep/crop extrema, or recolor extrema objects."""
+    if not pairs:
+        return None
+    same_dims = all(_dims(x) == _dims(y) for x, y in pairs)
+
+    # 0. Two-step extrema selection -> tight bounding-box crop (works across dimension changes)
+    def _crop_nonbg(g: Grid, bg: int) -> Grid:
+        h, w = _dims(g)
+        pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    if not same_dims:
+        for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+            def _make_keep_crop(_pn: str = pred_name) -> GridOp:
+                def _kcfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    h, w = _dims(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    if not objs:
+                        return g
+                    max_a = max(o["area"] for o in objs)
+                    min_a = min(o["area"] for o in objs)
+                    col_cnt = Counter(o["color"] for o in objs)
+                    out = [[bg] * w for _ in range(h)]
+                    for o in objs:
+                        keep = (
+                            (o["area"] == max_a) if _pn == "largest_area"
+                            else (o["area"] == min_a) if _pn == "smallest_area"
+                            else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                            else (o["holes"] > 0)
+                        )
+                        if keep:
+                            for rr, cc, cv in o["cells"]:
+                                out[rr][cc] = cv
+                    return _crop_nonbg(tuple(tuple(r) for r in out), bg)
+                return _kcfn
+            kcfn = _make_keep_crop()
+            try:
+                if all(kcfn(x) == y for x, y in pairs):
+                    return f"pairwise_keep_crop:{pred_name}", kcfn
+            except Exception:
+                continue
+        return None
+
+    # 1. Connect horizontally or vertically aligned pairs of objects (same color or any color)
+    for same_col_req in (True, False):
+        for axis in ("hv", "h", "v"):
+            def _make_conn(_sc: bool = same_col_req, _ax: str = axis) -> GridOp:
+                def _cfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    h, w = _dims(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    out = [list(r) for r in g]
+                    for i in range(len(objs)):
+                        for j in range(i + 1, len(objs)):
+                            o1, o2 = objs[i], objs[j]
+                            if _sc and o1["color"] != o2["color"]:
+                                continue
+                            col = int(o1["color"]) if o1["color"] == o2["color"] else int(o1["color"])
+                            for r1, c1, _ in o1["cells"]:
+                                for r2, c2, _ in o2["cells"]:
+                                    if _ax in ("hv", "h") and r1 == r2 and abs(c1 - c2) > 1:
+                                        lo_c, hi_c = min(c1, c2), max(c1, c2)
+                                        if all(g[r1][cc] == bg for cc in range(lo_c + 1, hi_c)):
+                                            for cc in range(lo_c + 1, hi_c):
+                                                out[r1][cc] = col
+                                    if _ax in ("hv", "v") and c1 == c2 and abs(r1 - r2) > 1:
+                                        lo_r, hi_r = min(r1, r2), max(r1, r2)
+                                        if all(g[rr][c1] == bg for rr in range(lo_r + 1, hi_r)):
+                                            for rr in range(lo_r + 1, hi_r):
+                                                out[rr][c1] = col
+                    return tuple(tuple(r) for r in out)
+                return _cfn
+            cfn = _make_conn()
+            if all(cfn(x) == y for x, y in pairs):
+                return f"pairwise_connect:{axis}:sc{int(same_col_req)}", cfn
+
+    # 2. Keep only objects satisfying an extrema/uniqueness predicate relative to all other objects
+    for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+        def _make_ext(_pn: str = pred_name) -> GridOp:
+            def _efn(g: Grid) -> Grid:
+                bg = _bg_color(g)
+                h, w = _dims(g)
+                objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                if not objs:
+                    return g
+                max_a = max(o["area"] for o in objs)
+                min_a = min(o["area"] for o in objs)
+                col_cnt = Counter(o["color"] for o in objs)
+                out = [[bg] * w for _ in range(h)]
+                for o in objs:
+                    keep = (
+                        (o["area"] == max_a) if _pn == "largest_area"
+                        else (o["area"] == min_a) if _pn == "smallest_area"
+                        else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                        else (o["holes"] > 0)
+                    )
+                    if keep:
+                        for rr, cc, cv in o["cells"]:
+                            out[rr][cc] = cv
+                return tuple(tuple(r) for r in out)
+            return _efn
+        efn = _make_ext()
+        if all(efn(x) == y for x, y in pairs):
+            return f"pairwise_keep:{pred_name}", efn
+
+    # 3. Recolor ONLY objects satisfying an extrema/uniqueness predicate to an induced color
+    cand_colors = sorted({int(v) for _, y in pairs for r in y for v in r if int(v) != _bg_color(y)})
+    for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+        for tc in cand_colors:
+            def _make_recol(_pn: str = pred_name, _tc: int = tc) -> GridOp:
+                def _rfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    if not objs:
+                        return g
+                    max_a = max(o["area"] for o in objs)
+                    min_a = min(o["area"] for o in objs)
+                    col_cnt = Counter(o["color"] for o in objs)
+                    out = [list(r) for r in g]
+                    for o in objs:
+                        hit = (
+                            (o["area"] == max_a) if _pn == "largest_area"
+                            else (o["area"] == min_a) if _pn == "smallest_area"
+                            else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                            else (o["holes"] > 0)
+                        )
+                        if hit:
+                            for rr, cc, _ in o["cells"]:
+                                out[rr][cc] = _tc
+                    return tuple(tuple(r) for r in out)
+                return _rfn
+            rfn = _make_recol()
+            if all(rfn(x) == y for x, y in pairs):
+                return f"pairwise_recolor:{pred_name}:{tc}", rfn
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2327,6 +2590,8 @@ def synthesize_arc_oe_program(
         _induce_periodic_extrapolation,
         _induce_lattice_operators,
         _induce_structural_domain_ops,
+        _induce_object_relational_summary,
+        _induce_pairwise_object_relational,
         _induce_predicate_object_transform,
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
@@ -2563,6 +2828,14 @@ def synthesize_arc_oe_program(
         for k, fn in _ARC_WAKE_SLEEP_MACROS.items():
             if k not in base_ops:
                 base_ops[k] = fn
+    try:
+        from canonical.swe_kernel.arc_fairly_symbolic_v1 import build_hypergraph_relational_ops
+
+        for k, fn in build_hypergraph_relational_ops(pairs).items():
+            if k not in base_ops:
+                base_ops[k] = fn
+    except Exception:
+        pass
     if extra_ops:
         for k, fn in extra_ops.items():
             if k not in base_ops and k != "id":

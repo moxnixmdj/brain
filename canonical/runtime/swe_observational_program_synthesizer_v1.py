@@ -2310,3 +2310,145 @@ def synthesize_greenfield_from_tests(spec_text: str, test_cases: Sequence[str]) 
 
     return {"solved": False, "reason": "greenfield_space_exhausted"}
 
+
+def _verify_js_greenfield_code(src: str, test_cases: Sequence[str]) -> bool:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return False
+    prog = src + "\n" + "\n".join(str(t) for t in test_cases)
+    try:
+        cp = subprocess.run([node_bin, "-e", prog], capture_output=True, text=True, timeout=3.0)
+        return cp.returncode == 0
+    except Exception:
+        return False
+
+
+def synthesize_js_greenfield_from_tests(spec_text: str, test_cases: Sequence[str]) -> dict[str, Any]:
+    """Synthesize & Node-verify compositional JavaScript functions purely from test expressions."""
+    import re
+    import shutil
+
+    tcs = [str(t) for t in (test_cases or ()) if str(t).strip()]
+    if not tcs or not shutil.which("node"):
+        return {"solved": False, "reason": "no_tests_or_node"}
+
+    combined = "\n".join(tcs)
+    fn_arities: dict[str, int] = {}
+    for m in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", combined):
+        nm = m.group(1)
+        if nm in ("if", "for", "while", "switch", "Error", "Number", "String", "Array", "Object", "JSON", "Math", "Set", "Map", "require", "deepStrictEqual", "strictEqual", "assert", "ok"):
+            continue
+        # Count top-level arguments cleanly across nested brackets/braces/parens/strings
+        pos = m.end()
+        depth_p, depth_b, depth_c = 1, 0, 0
+        in_q: str | None = None
+        esc = False
+        arg_count = 0
+        has_tok = False
+        while pos < len(combined) and depth_p > 0:
+            ch = combined[pos]
+            if esc:
+                esc = False
+            elif in_q is not None:
+                if ch == "\\":
+                    esc = True
+                elif ch == in_q:
+                    in_q = None
+            elif ch in ("'", '"', "`"):
+                in_q = ch
+                has_tok = True
+            elif ch == "(":
+                depth_p += 1
+                has_tok = True
+            elif ch == ")":
+                depth_p -= 1
+                if depth_p == 0:
+                    if has_tok:
+                        arg_count += 1
+                    break
+            elif ch == "[":
+                depth_b += 1
+                has_tok = True
+            elif ch == "]":
+                depth_b = max(0, depth_b - 1)
+            elif ch == "{":
+                depth_c += 1
+                has_tok = True
+            elif ch == "}":
+                depth_c = max(0, depth_c - 1)
+            elif ch == "," and depth_p == 1 and depth_b == 0 and depth_c == 0:
+                arg_count += 1
+                has_tok = False
+            elif not ch.isspace():
+                has_tok = True
+            pos += 1
+        if arg_count > 0:
+            fn_arities[nm] = max(fn_arities.get(nm, 0), arg_count)
+
+    for fname, arity in fn_arities.items():
+        cands: list[tuple[str, str]] = []
+        if arity == 1:
+            cands = [
+                ("js_recursive_flatten", f"function {fname}(a) {{\n  return a.reduce((acc, x) => acc.concat(Array.isArray(x) ? {fname}(x) : x), []);\n}}\n"),
+                ("js_unique_set", f"function {fname}(a) {{\n  return Array.from(new Set(a));\n}}\n"),
+                ("js_sum_reduce", f"function {fname}(a) {{\n  return a.reduce((s, x) => s + x, 0);\n}}\n"),
+                ("js_freq_count", f"function {fname}(a) {{\n  return a.reduce((m, x) => ((m[x] = (m[x] || 0) + 1), m), {{}});\n}}\n"),
+            ]
+        elif arity == 2:
+            cands = [
+                (
+                    "js_fold_group_by_key_or_fn",
+                    f"function {fname}(arr, key) {{\n"
+                    f"  const fn = typeof key === 'function' ? key : (item) => item[key];\n"
+                    f"  return arr.reduce((acc, item) => {{\n"
+                    f"    const k = fn(item);\n"
+                    f"    (acc[k] = acc[k] || []).push(item);\n"
+                    f"    return acc;\n"
+                    f"  }}, {{}});\n"
+                    f"}}\n",
+                ),
+                (
+                    "js_fold_count_by",
+                    f"function {fname}(arr, key) {{\n"
+                    f"  const fn = typeof key === 'function' ? key : (item) => item[key];\n"
+                    f"  return arr.reduce((acc, item) => {{\n"
+                    f"    const k = fn(item);\n"
+                    f"    acc[k] = (acc[k] || 0) + 1;\n"
+                    f"    return acc;\n"
+                    f"  }}, {{}});\n"
+                    f"}}\n",
+                ),
+                (
+                    "js_slice_chunk",
+                    f"function {fname}(arr, n) {{\n"
+                    f"  const out = [];\n"
+                    f"  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));\n"
+                    f"  return out;\n"
+                    f"}}\n",
+                ),
+                (
+                    "js_partition_pred",
+                    f"function {fname}(arr, pred) {{\n"
+                    f"  const t = [], f = [];\n"
+                    f"  for (const x of arr) (pred(x) ? t : f).push(x);\n"
+                    f"  return [t, f];\n"
+                    f"}}\n",
+                ),
+                (
+                    "js_zip_pairs",
+                    f"function {fname}(a, b) {{\n"
+                    f"  const n = Math.min(a.length, b.length), out = [];\n"
+                    f"  for (let i = 0; i < n; i++) out.push([a[i], b[i]]);\n"
+                    f"  return out;\n"
+                    f"}}\n",
+                ),
+            ]
+        for kind, src in cands:
+            if _verify_js_greenfield_code(src, tcs):
+                return {"solved": True, "kind": kind, "symbol": fname, "source": src}
+    return {"solved": False, "reason": "js_greenfield_exhausted"}
+
+

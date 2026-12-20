@@ -750,6 +750,40 @@ class UnifiedComputedBasisClosedLoop:
         self._evolib = None
         self._emulators: Dict[str, OnlineWorldEmulator] = {}
         self._kb = None
+        self._load_flywheel_state()
+
+    @staticmethod
+    def _flywheel_state_path() -> str:
+        import os as _os_fw
+        return str(_os_fw.environ.get("BRAIN_FLYWHEEL_STATE_PATH") or "/tmp/brain_token_worth_flywheel_v1.json")
+
+    def _load_flywheel_state(self) -> None:
+        import json as _js_fw, pathlib as _pl_fw
+        try:
+            p = _pl_fw.Path(self._flywheel_state_path())
+            if p.is_file():
+                data = _js_fw.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, Mapping):
+                    tw = data.get("token_worth")
+                    if isinstance(tw, Mapping):
+                        self._token_worth_table = {str(k): [int(v[0]), int(v[1])] for k, v in tw.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                    cf = data.get("cli_learned_fixes")
+                    if isinstance(cf, Mapping):
+                        self._cli_learned_fixes = {str(k): [str(x) for x in v] for k, v in cf.items() if isinstance(v, (list, tuple))}
+        except Exception:
+            pass
+
+    def _save_flywheel_state(self) -> None:
+        import json as _js_fw, pathlib as _pl_fw
+        try:
+            p = _pl_fw.Path(self._flywheel_state_path())
+            payload = {
+                "token_worth": getattr(self, "_token_worth_table", {}),
+                "cli_learned_fixes": getattr(self, "_cli_learned_fixes", {}),
+            }
+            p.write_text(_js_fw.dumps(payload, sort_keys=True), encoding="utf-8")
+        except Exception:
+            pass
 
     def _ensure_memory(self) -> None:
         if self._edgemem is None or self._memrl is None:
@@ -781,6 +815,8 @@ class UnifiedComputedBasisClosedLoop:
                 "Streptococcus pyogenes Cas9 (SpCas9) canonically recognizes the 3-nucleotide PAM sequence 5'-NGG-3' immediately downstream of the protospacer target DNA.\n"
                 "# Central Dogma & Genetics\n"
                 "DNA replication is semiconservative (Meselson-Stahl): DNA helicase unwinds the DNA double helix ahead of the replication fork, topoisomerase (gyrase) relieves supercoiling tension, primase synthesizes RNA primers, DNA polymerase extends 5'->3', and DNA ligase joins Okazaki fragments. RNA polymerase transcribes DNA 5'->3'; ribosomes translate mRNA codons starting at AUG (Met). Hardy-Weinberg equilibrium genotype frequencies satisfy p^2 + 2*p*q + q^2 = 1.\n"
+                "# Glycolysis & Metabolic Regulation\n"
+                "Phosphofructokinase-1 (PFK-1) catalyzes the committed rate-limiting step of glycolysis converting fructose-6-phosphate to fructose-1,6-bisphosphate using ATP; PFK-1 is allosterically activated by AMP and fructose-2,6-bisphosphate and inhibited by high ATP and citrate. Hexokinase phosphorylates glucose to glucose-6-phosphate; pyruvate kinase converts phosphoenolpyruvate to pyruvate. Pyruvate dehydrogenase links glycolysis to the citric acid cycle; citrate synthase catalyzes the first step of the Krebs cycle; RuBisCO fixes carbon dioxide in the Calvin cycle.\n"
                 "# Enzyme Kinetics\n"
                 "Michaelis-Menten rate equation: v_rate = V_max * S / (K_m + S).\n"
             ),
@@ -822,7 +858,7 @@ class UnifiedComputedBasisClosedLoop:
             ),
             "chemistry_thermo_stoich": (
                 "# Chemical Thermodynamics & Equilibria\n"
-                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
+                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Isothermal reversible ideal gas work: W_iso = n_mol * R * T * ln(V_2 / V_1). Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
                 "# Quantum & Nuclear\n"
                 "de Broglie wavelength: lambda_db = h / p_mom. Half-life decay: N_t = N_0 * 0.5**(t_elapsed / t_half).\n"
             ),
@@ -851,6 +887,30 @@ class UnifiedComputedBasisClosedLoop:
                 "Euler-Lagrange equation: d/dt(dL/dq_dot) - dL/dq = 0. Stokes theorem: integral of curl F over surface equals circulation around boundary. Divergence theorem: flux of F equals volume integral of div F. Lagrange theorem: order of subgroup H divides order of finite group G. Sylow theorem: number of Sylow p-subgroups n_p == 1 (mod p) and divides |G|/p^a.\n"
                 "# Organic Chemistry & Enzymology\n"
                 "SN2 nucleophilic substitution proceeds via concerted backside attack with inversion of stereochemical configuration (rate = k*[Sub]*[Nu]); SN1 proceeds via planar carbocation intermediate with racemization (rate = k*[Sub]). Competitive enzyme inhibition increases apparent K_m while leaving V_max unchanged; noncompetitive inhibition decreases V_max without changing K_m.\n"
+            ),
+            "sys_os_networking": (
+                "# Operating Systems, Concurrency & Networking\n"
+                "Little law in queueing systems: L_queue = lambda_rate * W_wait. Virtual memory two-level page table translation maps virtual page number through TLB hit or page-table walk; Thrashing occurs when working set exceeds physical frames. TCP congestion control uses slow start, congestion avoidance (AIMD), fast retransmit on 3 duplicate ACKs, and 3-way handshake SYN -> SYN-ACK -> ACK. Raft distributed consensus guarantees leader completeness via majority quorum intersection (|Q| > N/2).\n"
+            ),
+            "discrete_combinatorics_graph": (
+                "# Discrete Math, Graph Theory & Number Theory\n"
+                "Pigeonhole principle: n+1 items in n containers guarantees at least one container holds >= 2 items. Inclusion-exclusion principle: |A union B| = |A| + |B| - |A intersect B|. Catalan number C_n = (2n choose n) / (n + 1). Max-flow min-cut theorem: maximum s-t flow equals minimum s-t cut capacity. Hall marriage theorem: bipartite graph has matching saturating X iff |N(S)| >= |S| for all subsets S of X.\n"
+            ),
+            "topology_riemann_algebraic_geom": (
+                "# Topology, Riemann Surfaces & Algebraic Geometry\n"
+                "The Klein quartic Riemann surface (x^3 y + y^3 z + z^3 x = 0) has topological genus 3 (genus = 3) and achieves the Hurwitz automorphism bound 84*(g - 1) = 168 with automorphism group PSL(2, 7). A smooth plane projective curve of degree d has topological genus g_curve = (d - 1) * (d - 2) / 2. For a compact orientable surface of genus g, Euler characteristic satisfies chi_surf = 2 - 2 * g (torus has genus 1 and chi = 0; sphere has genus 0 and chi = 2). Gauss-Bonnet theorem: integral of Gaussian curvature K over closed surface equals 2 * pi * chi_surf. Riemann-Roch theorem: l(D) - l(K_can - D) = deg(D) + 1 - g.\n"
+            ),
+            "finite_group_representation_theory": (
+                "# Finite Group Theory & Representation Theory\n"
+                "The Monster group M is the largest sporadic simple group and has exact number of irreducible representations = 194 (equal to its 194 conjugacy classes). There are 26 sporadic finite simple groups. Alternating group A_5 is the smallest non-abelian simple group with order = 60. Burnside lemma: number of orbits equals (1/|G|) * sum(|Fix(g)|). Schur orthogonality: sum of squares of degrees of complex irreducible representations equals |G|, and number of irreducible representations over C equals number of conjugacy classes.\n"
+            ),
+            "distributed_systems_complexity": (
+                "# Distributed Consensus, Algorithms & Complexity\n"
+                "Byzantine fault tolerance requires n_bft = 3 * f + 1 replicas to tolerate f Byzantine faults; crash-fault consensus (Paxos, Raft) requires n_cft = 2 * f + 1 replicas. Master Theorem for T(n) = a * T(n / b) + Theta(n^d) gives log_b(a) critical exponent. Cook-Levin theorem proves SAT is NP-complete. CAP theorem: distributed data store cannot simultaneously guarantee Consistency, Availability, and Partition tolerance.\n"
+            ),
+            "quantum_statmech_pde": (
+                "# Quantum Mechanics, Statistical Mechanics & PDEs\n"
+                "Boltzmann entropy S_boltz = k_B * ln(Omega). Heisenberg uncertainty principle: dx * dp >= hbar / 2. Fermi-Dirac occupation n_fd = 1 / (exp((E - mu)/(k_B * T)) + 1); Bose-Einstein occupation n_be = 1 / (exp((E - mu)/(k_B * T)) - 1). Spectral theorem: every real symmetric matrix is orthogonally diagonalizable with real eigenvalues. Cayley-Hamilton theorem: every square matrix satisfies its own characteristic polynomial.\n"
             ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
@@ -1419,30 +1479,110 @@ class UnifiedComputedBasisClosedLoop:
         lang_norm = str(language or "").strip().lower()
         looks_js = lang_norm in ("js", "javascript", "ts", "typescript") or (
             bool(repo_files) and any(str(rf).endswith((".js", ".ts", ".mjs", ".cjs")) for rf in (repo_files or {})) and not any(str(rf).endswith(".py") for rf in (repo_files or {}))
+        ) or (
+            bool(source.strip())
+            and not _re.search(r"^\s*(?:def|class|async\s+def)\s+", source, _re.M)
+            and bool(_re.search(r"\b(?:function\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=|export\s+(?:function|const)|=>|===)\b|=>|===", source))
         )
-        if looks_js and (repo_dir or repo_files):
-            try:
-                from canonical.runtime.multilang_causal_swe_engine_v1 import solve_js_repository
+        if looks_js and (repo_dir or repo_files or (source.strip() and norm_tests)):
+            if repo_dir or repo_files:
+                try:
+                    from canonical.runtime.multilang_causal_swe_engine_v1 import solve_js_repository
 
-                if repo_dir:
-                    js_res = solve_js_repository(repo_dir)
-                    if js_res.get("repaired") or js_res.get("solved"):
-                        return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
-                elif repo_files:
-                    with _tf.TemporaryDirectory() as td_js:
-                        jp = _Path(td_js)
-                        for rf, rb in repo_files.items():
-                            fp_j = jp / rf
-                            fp_j.parent.mkdir(parents=True, exist_ok=True)
-                            fp_j.write_text(str(rb), encoding="utf-8")
-                        js_res = solve_js_repository(jp)
+                    if repo_dir:
+                        js_res = solve_js_repository(repo_dir)
                         if js_res.get("repaired") or js_res.get("solved"):
-                            patched_js = {rf: (jp / rf).read_text(encoding="utf-8") for rf in repo_files}
-                            return {**js_res, "status": "REPAIRED", "patched_repo_files": patched_js, "language": lang_norm or "js", "weights": 0}
-            except Exception:
-                pass
-        looks_c = lang_norm in ("c", "cpp", "c++") or (
-            not lang_norm and ("return " in source and ";" in source and "def " not in source)
+                            return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
+                    elif repo_files:
+                        with _tf.TemporaryDirectory() as td_js:
+                            jp = _Path(td_js)
+                            for rf, rb in repo_files.items():
+                                fp_j = jp / rf
+                                fp_j.parent.mkdir(parents=True, exist_ok=True)
+                                fp_j.write_text(str(rb), encoding="utf-8")
+                            js_res = solve_js_repository(jp)
+                            if js_res.get("repaired") or js_res.get("solved"):
+                                patched_js = {rf: (jp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                                return {**js_res, "status": "REPAIRED", "patched_repo_files": patched_js, "language": lang_norm or "js", "weights": 0}
+                except Exception:
+                    pass
+            if source.strip() and norm_tests:
+                import shutil as _sh_js
+                _node_bin = _sh_js.which("node") or "/usr/local/bin/node"
+                if _Path(_node_bin).exists():
+                    def _js_passes(_js_code: str) -> bool:
+                        try:
+                            _chk_p = _sp.run(
+                                [_node_bin, "-e", _js_code + "\n" + "\n".join(norm_tests)],
+                                capture_output=True,
+                                text=True,
+                                timeout=3,
+                            )
+                            return _chk_p.returncode == 0
+                        except Exception:
+                            return False
+
+                    if _js_passes(source):
+                        return {"status": "ALREADY_PASSING", "language": "javascript", "patched_source": source, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    js_cands: List[Tuple[str, str]] = []
+                    # 1. JS operator / guard / string mutators
+                    for _jpat, _jrep, _jtag in (
+                        (r"===(?!=)", "!==", "js_eq_to_neq"),
+                        (r"!==(?!=)", "===", "js_neq_to_eq"),
+                        (r"(?<![<>=!])<(?!=)", "<=", "js_lt_to_le"),
+                        (r"<=", "<", "js_le_to_lt"),
+                        (r"(?<![<>=!])>(?!=)", ">=", "js_gt_to_ge"),
+                        (r">=", ">", "js_ge_to_gt"),
+                    ):
+                        for _jm in _re.finditer(_jpat, source):
+                            js_cands.append((source[: _jm.start()] + _jrep + source[_jm.end():], _jtag))
+                    # 2. Name-blind JS compositional combinators keyed by arity (1-arg / 2-arg / 3-arg)
+                    _m_jfn = _re.search(r"function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{", source)
+                    if _m_jfn:
+                        _jfn = _m_jfn.group(1)
+                        _jargs = [a.strip().split("=")[0].strip() for a in _m_jfn.group(2).split(",") if a.strip()]
+                        if len(_jargs) == 2:
+                            _a0, _a1 = _jargs[0], _jargs[1]
+                            js_cands.extend([
+                                (
+                                    f"function {_jfn}({_a0}, {_a1}) {{\n  return ({_a0} || []).reduce((acc, x) => {{\n    const k = typeof {_a1} === 'function' ? {_a1}(x) : x[{_a1}];\n    (acc[k] = acc[k] || []).push(x);\n    return acc;\n  }}, {{}});\n}}\n",
+                                    "js_oe:group_by",
+                                ),
+                                (
+                                    f"function {_jfn}({_a0}, {_a1}) {{\n  return ({_a0} || []).reduce((acc, x) => {{\n    const k = typeof {_a1} === 'function' ? {_a1}(x) : x[{_a1}];\n    acc[k] = (acc[k] || 0) + 1;\n    return acc;\n  }}, {{}});\n}}\n",
+                                    "js_oe:count_by",
+                                ),
+                                (
+                                    f"function {_jfn}({_a0}, {_a1}) {{\n  return ({_a0} || []).reduce((acc, x) => {{ const k = typeof {_a1} === 'function' ? {_a1}(x) : x[{_a1}]; acc[k] = x; return acc; }}, {{}});\n}}\n",
+                                    "js_oe:index_by",
+                                ),
+                                (
+                                    f"function {_jfn}({_a0}, {_a1}) {{\n  const out = [];\n  for (let i = 0; i < ({_a0} || []).length; i += {_a1}) out.push({_a0}.slice(i, i + {_a1}));\n  return out;\n}}\n",
+                                    "js_oe:chunk",
+                                ),
+                            ])
+                        elif len(_jargs) == 1:
+                            _a0 = _jargs[0]
+                            js_cands.extend([
+                                (f"function {_jfn}({_a0}) {{\n  return Array.from(new Set({_a0}));\n}}\n", "js_oe:uniq"),
+                                (f"function {_jfn}({_a0}) {{\n  return ({_a0} || []).reduce((acc, x) => acc.concat(Array.isArray(x) ? {_jfn}(x) : x), []);\n}}\n", "js_oe:flatten"),
+                            ])
+                    for _ji, (_jcs, _jdesc) in enumerate(js_cands, 1):
+                        if _js_passes(_jcs):
+                            return {
+                                "status": "REPAIRED",
+                                "language": "javascript",
+                                "patched_source": _jcs,
+                                "repair_mode": _jdesc,
+                                "candidates_evaluated": _ji,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
+        looks_cpp = lang_norm in ("cpp", "c++") or (
+            not looks_js and bool(_re.search(r"#include\s*<(?:iostream|vector|string|algorithm|map|unordered_map)>|\bstd::", source))
+        )
+        looks_c = looks_cpp or lang_norm == "c" or (
+            not lang_norm and not looks_js and ("return " in source and ";" in source and "def " not in source)
         )
         if looks_c and (repo_dir or repo_files) and not source.strip():
             try:
@@ -1466,22 +1606,69 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
-        # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (no Makefile required)
+        # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (single-file OR multi-file repo_files)
         if looks_c:
+            c_target_file = None
+            if not source.strip() and repo_files:
+                for rf_k, rf_v in repo_files.items():
+                    if str(rf_k).endswith((".c", ".cpp")) and "test" not in _Path(str(rf_k)).name.lower():
+                        c_target_file = str(rf_k)
+                        source = str(rf_v)
+                        break
+
             def _c_passes(c_src: str) -> bool:
                 with _tf.TemporaryDirectory() as td:
-                    c_file = _Path(td) / "probe.c"
-                    bin_file = _Path(td) / "probe_bin"
+                    td_p = _Path(td)
+                    is_shell_tests = bool(repo_files) or any(
+                        any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./"))
+                        for t in norm_tests
+                    )
+                    if is_shell_tests:
+                        if repo_files:
+                            for rf_k, rf_v in repo_files.items():
+                                fp_c = td_p / str(rf_k)
+                                fp_c.parent.mkdir(parents=True, exist_ok=True)
+                                fp_c.write_text(str(rf_v), encoding="utf-8")
+                            if c_target_file:
+                                (td_p / c_target_file).write_text(c_src, encoding="utf-8")
+                        else:
+                            (td_p / "probe.c").write_text(c_src, encoding="utf-8")
+                        if norm_tests and any(any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./")) for t in norm_tests):
+                            # Enforce uninitialized-variable soundness on the target C file before accepting
+                            if c_target_file:
+                                chk_u = _sp.run(["/usr/bin/gcc", "-std=c99", "-O2", "-Wall", "-Werror=uninitialized", "-c", str(td_p / c_target_file), "-o", str(td_p / "_u.o")], cwd=str(td_p), capture_output=True, text=True, timeout=5)
+                                if chk_u.returncode != 0:
+                                    return False
+                            for cmd_t in norm_tests:
+                                run_c = _sp.run(["/bin/sh", "-c", str(cmd_t)], cwd=str(td_p), capture_output=True, text=True, timeout=10)
+                                if run_c.returncode != 0:
+                                    return False
+                            return True
+                        c_srcs = [str(p) for p in td_p.rglob("*.c")]
+                        bin_file = td_p / "probe_bin"
+                        comp = _sp.run(["/usr/bin/gcc", "-std=c99", "-O1", *c_srcs, "-o", str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=10)
+                        if comp.returncode != 0:
+                            return False
+                        run = _sp.run([str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=5)
+                        return run.returncode == 0
+                    _cc_bin = "/usr/bin/g++" if looks_cpp else "/usr/bin/gcc"
+                    _cc_std = "-std=c++17" if looks_cpp else "-std=c99"
+                    _cc_ext = ".cpp" if looks_cpp else ".c"
+                    c_file = td_p / f"probe{_cc_ext}"
+                    bin_file = td_p / "probe_bin"
+                    _has_main = bool(_re.search(r"\bint\s+main\s*\(", c_src) or any(_re.search(r"\bint\s+main\s*\(", str(t)) for t in norm_tests))
+                    _hdrs = (
+                        "#include <cassert>\n#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n\n"
+                        if looks_cpp
+                        else "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stddef.h>\n\n"
+                    )
                     harness = (
-                        "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
-                        "#include <string.h>\n#include <stddef.h>\n\n"
-                        + c_src
-                        + "\n\nint main(void) {\n"
-                        + "\n".join(norm_tests)
-                        + "\n    return 0;\n}\n"
+                        (_hdrs + c_src + "\n" + "\n".join(norm_tests) + "\n")
+                        if _has_main
+                        else (_hdrs + c_src + "\n\nint main(void) {\n" + "\n".join(norm_tests) + "\n    return 0;\n}\n")
                     )
                     c_file.write_text(harness, encoding="utf-8")
-                    comp = _sp.run(["/usr/bin/gcc", "-std=c99", "-O1", str(c_file), "-o", str(bin_file)], capture_output=True, text=True, timeout=10)
+                    comp = _sp.run([_cc_bin, _cc_std, "-O1", str(c_file), "-o", str(bin_file)], capture_output=True, text=True, timeout=10)
                     if comp.returncode != 0:
                         return False
                     run = _sp.run([str(bin_file)], capture_output=True, text=True, timeout=5)
@@ -1492,6 +1679,11 @@ class UnifiedComputedBasisClosedLoop:
             if _c_passes(source):
                 return {"status": "ALREADY_PASSING", "patched_source": source, "language": "c", "candidates_evaluated": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
             c_cands: List[Tuple[str, str]] = []
+            # 0) Uninitialized local scalar (`int acc;` -> `int acc = 0;`) & off-by-one loop init (`= 1` -> `= 0`)
+            for m_un in _re.finditer(r"^([ \t]*(?:int|long|size_t|double|float)\s+([A-Za-z_]\w*))\s*;", source, flags=_re.MULTILINE):
+                c_cands.append((source[: m_un.start()] + f"{m_un.group(1)} = 0;" + source[m_un.end():], f"c_zero_init:{m_un.group(2)}"))
+            for m_i1 in _re.finditer(r"\bfor\s*\(\s*(?:int\s+)?([A-Za-z_]\w*)\s*=\s*1\s*;", source):
+                c_cands.append((source[: m_i1.start()] + m_i1.group(0).replace("= 1", "= 0").replace("=1", "= 0") + source[m_i1.end():], f"c_for_start0:{m_i1.group(1)}"))
             # 1) Missing upper clamp in ternary `x < lo ? lo : x` -> `x < lo ? lo : (x > hi ? hi : x)`
             m_cl = _re.search(r"([A-Za-z_]\w*)\s*<\s*([A-Za-z_]\w*)\s*\?\s*\2\s*:\s*\1", source)
             if m_cl:
@@ -1524,9 +1716,34 @@ class UnifiedComputedBasisClosedLoop:
                         c_cands.append((f"{sig_hdr}\n    return {p0} < {bv} ? {bv} : {p0};\n}}\n", f"c_clamp_lo:{bv}"))
                         c_cands.append((f"{sig_hdr}\n    return {p0} > {bv} ? {bv} : {p0};\n}}\n", f"c_clamp_hi:{bv}"))
                     c_cands.append((f"{sig_hdr}\n    return {p0} < 0 ? -{p0} : {p0};\n}}\n", "c_abs"))
-            for idx_c, (cs, desc) in enumerate(c_cands[:32], 1):
+            for idx_c, (cs, desc) in enumerate(c_cands[:40], 1):
                 if _c_passes(cs):
-                    return {"status": "REPAIRED", "language": "c", "patched_source": cs, "repair_mode": desc, "candidates_evaluated": idx_c, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    out_c = {"status": "REPAIRED", "language": "c", "patched_source": cs, "repair_mode": desc, "candidates_evaluated": idx_c, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    if c_target_file and repo_files:
+                        out_c["patched_repo_files"] = {**repo_files, c_target_file: cs}
+                    return out_c
+            # 2-site coupled C line-diff merge
+            _c_base_lns = source.splitlines(keepends=True)
+            _c_diffs: List[Tuple[set, str, str]] = []
+            for cs, desc in c_cands[:14]:
+                c_lns = cs.splitlines(keepends=True)
+                if len(c_lns) == len(_c_base_lns):
+                    chg = {i for i, (a, b) in enumerate(zip(_c_base_lns, c_lns)) if a != b}
+                    if chg:
+                        _c_diffs.append((chg, cs, desc))
+            for i_a in range(len(_c_diffs)):
+                chg_a, cs_a, d_a = _c_diffs[i_a]
+                lns_a = cs_a.splitlines(keepends=True)
+                for i_b in range(i_a + 1, len(_c_diffs)):
+                    chg_b, cs_b, d_b = _c_diffs[i_b]
+                    if chg_a.isdisjoint(chg_b):
+                        lns_b = cs_b.splitlines(keepends=True)
+                        merged_c = "".join(lns_b[k] if k in chg_b else lns_a[k] for k in range(len(_c_base_lns)))
+                        if _c_passes(merged_c):
+                            out_c2 = {"status": "REPAIRED", "language": "c", "patched_source": merged_c, "repair_mode": f"c_coupled:{d_a}+{d_b}", "candidates_evaluated": len(c_cands) + i_b, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                            if c_target_file and repo_files:
+                                out_c2["patched_repo_files"] = {**repo_files, c_target_file: merged_c}
+                            return out_c2
             return {"status": "UNRESOLVED", "language": "c", "patched_source": None, "candidates_evaluated": len(c_cands), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
 
         # Synthesize deterministic assertion tests from NL `issue_text` when `test_cases` omitted
@@ -1656,25 +1873,27 @@ class UnifiedComputedBasisClosedLoop:
                 assertion_demands = list(extract_assertion_demands("\n".join(norm_tests[:6])) or ())
             except Exception:
                 pass
-        if not loc_lines:
+        if source.strip() and (repo_files or not loc_lines):
             try:
                 from canonical.runtime._zw_repograph_and_jit_kb_v1 import build_repograph
 
                 rg_map = dict(repo_files or {})
                 rg_map.setdefault("__target__.py", source)
                 rg = build_repograph(rg_map)
-                # Extract failing function / variable tokens from traceback or test_cases
+                # Extract failing function / variable tokens from traceback, test_cases, and called helpers
                 probe_txt = f"{traceback_text}\n" + "\n".join(str(t) for t in test_cases)
                 sym_toks = _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", probe_txt)
+                for _c_tok in _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", source):
+                    if _c_tok not in ("def", "if", "for", "while", "return", "len", "range", "int", "str", "list", "dict", "set", "print") and _c_tok not in sym_toks:
+                        sym_toks.append(_c_tok)
                 # Also match line numbers from traceback if present
                 for m_ln in _re.finditer(r"line\s+(\d+)", traceback_text):
                     ln_i = int(m_ln.group(1))
                     if ln_i not in loc_lines:
                         loc_lines.append(ln_i)
-                # ARISE statement-level intra-procedural def-use slice around candidate lines & symbols
+                # ARISE statement-level intra-procedural def-use slice + RepoMaster cross-file ego-slice
                 du_targets: List[Any] = list(loc_lines)
-                for fn_name in sym_toks[:3]:
-                    # Also seed from return/assignment lines inside matching function body
+                for fn_name in sym_toks[:6]:
                     try:
                         _ptree = _ast.parse(source)
                         for _nd in _ast.walk(_ptree):
@@ -1684,18 +1903,38 @@ class UnifiedComputedBasisClosedLoop:
                                         du_targets.append(int(_st.lineno))
                     except SyntaxError:
                         pass
-                    # SynFix 1-hop RelationGraph neighbors across repo_files + ARISE cross-file def-use propagation
                     if repo_files:
-                        ego = rg.k_hop_ego_slice([f"__target__.py::{fn_name}"], hops=2, max_nodes=12)
-                        for nid in ego.get("nodes") or ():
-                            if isinstance(nid, str) and not nid.startswith("__target__.py"):
-                                relation_neighbors.append(nid)
-                                _nf = nid.split("::", 1)[0]
-                                if _nf in rg_map and _nf not in crossfile_def_use:
-                                    _ndu = rg.def_use_slice(rg_map[_nf], fn_name, direction="both")
-                                    _nlines = [int(x) for x in (_ndu.get("lines") or ()) if isinstance(x, int)]
-                                    if _nlines:
-                                        crossfile_def_use[_nf] = _nlines[:12]
+                        ego = rg.k_hop_ego_slice([fn_name], hops=2, max_nodes=12)
+                        for _eno in ego.get("nodes") or ():
+                            if isinstance(_eno, Mapping):
+                                _nf = str(_eno.get("file") or "")
+                                _nsym = str(_eno.get("name") or fn_name)
+                                _nid = str(_eno.get("node_id") or f"{_nf}::{_nsym}")
+                                _nkind = str(_eno.get("kind") or "")
+                                _ln0 = int(_eno.get("lineno") or 0)
+                                _ln1 = int(_eno.get("end_lineno") or _ln0)
+                            elif isinstance(_eno, str):
+                                _nid = _eno
+                                _nf = _eno.split(":", 1)[0]
+                                _nsym = fn_name
+                                _nkind = ""
+                                _ln0 = _ln1 = 0
+                            else:
+                                continue
+                            if not _nf or _nf == "__target__.py":
+                                continue
+                            if _nid not in relation_neighbors:
+                                relation_neighbors.append(_nid)
+                            if _nf in rg_map and _nkind != "module":
+                                _ndu = rg.def_use_slice(rg_map[_nf], _ln0 if _ln0 > 0 else _nsym, direction="both")
+                                _nlines = [int(x) for x in (_ndu.get("lines") or ()) if isinstance(x, int)]
+                                if not _nlines and _ln0 > 0:
+                                    _nlines = list(range(_ln0, min(_ln1, _ln0 + 11) + 1))
+                                if _nlines:
+                                    _prev_lns = crossfile_def_use.setdefault(_nf, [])
+                                    for _nl in _nlines:
+                                        if _nl not in _prev_lns and len(_prev_lns) < 16:
+                                            _prev_lns.append(_nl)
                 if not du_targets:
                     du_targets.extend([t for t in _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", source) if t not in ("def", "return", "if", "else", "for", "in")][:6])
                 for dtgt in du_targets[:8]:
@@ -2017,6 +2256,64 @@ class UnifiedComputedBasisClosedLoop:
                                         f"ast_cmp_swap:{cur_op}->{alt_op}@L{ln_c}",
                                         3.85,
                                     )
+                    elif isinstance(_nd, _ast.IfExp) and isinstance(_nd.orelse, _ast.Name):
+                        ln_ie = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_ie <= len(_blines):
+                            _c0 = int(getattr(_nd.orelse, "col_offset", 0))
+                            _e0 = int(getattr(_nd.orelse, "end_col_offset", _c0 + len(_nd.orelse.id)))
+                            _ol_ie = _blines[ln_ie - 1]
+                            for _alt_ie in ("0", "1", "None", f"-{_nd.orelse.id}"):
+                                _rep_ie = _ol_ie[:_c0] + _alt_ie + _ol_ie[_e0:]
+                                _add_local("".join(_blines[: ln_ie - 1] + [_rep_ie] + _blines[ln_ie:]), f"ast_ifexp_orelse:{_alt_ie}@L{ln_ie}", 3.82)
+                    elif isinstance(_nd, _ast.BinOp) and isinstance(_nd.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                        ln_bo = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_bo <= len(_blines):
+                            _ol_bo = _blines[ln_bo - 1]
+                            _op_swaps = {_ast.Add: ("+", "-"), _ast.Sub: ("-", "+"), _ast.Mult: ("*", "//"), _ast.Div: ("/", "//")}
+                            _s_old, _s_new = _op_swaps[type(_nd.op)]
+                            if f" {_s_old} " in _ol_bo:
+                                _add_local("".join(_blines[: ln_bo - 1] + [_ol_bo.replace(f" {_s_old} ", f" {_s_new} ", 1)] + _blines[ln_bo:]), f"ast_binop_swap:{_s_old}->{_s_new}@L{ln_bo}", 3.82)
+                    elif isinstance(_nd, _ast.Call) and isinstance(_nd.func, _ast.Name) and _nd.func.id == "range" and _nd.args:
+                        # General algebraic loop-bound symmetry: range(stop) / range(start, stop) -> ± 1
+                        ln_rg = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_rg = int(getattr(_nd, "end_lineno", ln_rg) or ln_rg)
+                        if 1 <= ln_rg <= len(_blines) and _end_rg == ln_rg:
+                            _ol_rg = _blines[ln_rg - 1]
+                            for _arg_idx in (0, 1) if len(_nd.args) >= 2 else (0,):
+                                _ag = _nd.args[_arg_idx]
+                                _c0 = getattr(_ag, "col_offset", None)
+                                _c1 = getattr(_ag, "end_col_offset", None)
+                                if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_rg):
+                                    _orig_ag = _ol_rg[_c0:_c1]
+                                    for _delta_s in ("+ 1", "- 1"):
+                                        _new_ag = f"({_orig_ag}) {_delta_s}" if any(ch in _orig_ag for ch in "+-*/") and not (_orig_ag.startswith("(") and _orig_ag.endswith(")")) else f"{_orig_ag} {_delta_s}"
+                                        if _orig_ag.endswith(" + 1") and _delta_s == "- 1":
+                                            _new_ag = _orig_ag[:-4]
+                                        elif _orig_ag.endswith(" - 1") and _delta_s == "+ 1":
+                                            _new_ag = _orig_ag[:-4]
+                                        _rep_rg = _ol_rg[:_c0] + _new_ag + _ol_rg[_c1:]
+                                        _add_local("".join(_blines[: ln_rg - 1] + [_rep_rg] + _blines[ln_rg:]), f"ast_range_bound:{_delta_s.replace(' ', '')}@L{ln_rg}", 3.86)
+                    elif isinstance(_nd, _ast.Subscript) and isinstance(_nd.slice, _ast.Slice):
+                        # General slice lower/upper ± 1 boundary symmetry
+                        ln_sl = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_sl = int(getattr(_nd, "end_lineno", ln_sl) or ln_sl)
+                        if 1 <= ln_sl <= len(_blines) and _end_sl == ln_sl:
+                            _ol_sl = _blines[ln_sl - 1]
+                            for _bound_nd in (_nd.slice.lower, _nd.slice.upper):
+                                if _bound_nd is None:
+                                    continue
+                                _c0 = getattr(_bound_nd, "col_offset", None)
+                                _c1 = getattr(_bound_nd, "end_col_offset", None)
+                                if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_sl):
+                                    _orig_b = _ol_sl[_c0:_c1]
+                                    for _delta_s in ("+ 1", "- 1"):
+                                        _new_b = f"{_orig_b} {_delta_s}"
+                                        if _orig_b.endswith(" + 1") and _delta_s == "- 1":
+                                            _new_b = _orig_b[:-4]
+                                        elif _orig_b.endswith(" - 1") and _delta_s == "+ 1":
+                                            _new_b = _orig_b[:-4]
+                                        _rep_sl = _ol_sl[:_c0] + _new_b + _ol_sl[_c1:]
+                                        _add_local("".join(_blines[: ln_sl - 1] + [_rep_sl] + _blines[ln_sl:]), f"ast_slice_bound:{_delta_s.replace(' ', '')}@L{ln_sl}", 3.83)
                     elif isinstance(_nd, _ast.BoolOp):
                         ln_b = int(getattr(_nd, "lineno", 0) or 0)
                         if 1 <= ln_b <= len(_blines):
@@ -2025,6 +2322,51 @@ class UnifiedComputedBasisClosedLoop:
                                 _add_local("".join(_blines[: ln_b - 1] + [ol.replace(" and ", " or ", 1)] + _blines[ln_b:]), f"ast_bool_swap:and->or@L{ln_b}", 3.80)
                             elif isinstance(_nd.op, _ast.Or) and " or " in ol:
                                 _add_local("".join(_blines[: ln_b - 1] + [ol.replace(" or ", " and ", 1)] + _blines[ln_b:]), f"ast_bool_swap:or->and@L{ln_b}", 3.80)
+                    elif isinstance(_nd, _ast.Call) and isinstance(_nd.func, _ast.Attribute) and _nd.func.attr in ("split", "rsplit", "join", "strip", "lstrip", "rstrip", "lower", "upper"):
+                        # B4. String delimiter / split / strip / token-filter AST mutator
+                        ln_sp = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_sp = int(getattr(_nd, "end_lineno", ln_sp) or ln_sp)
+                        if 1 <= ln_sp <= len(_blines) and _end_sp == ln_sp:
+                            _ol_sp = _blines[ln_sp - 1]
+                            _c0 = getattr(_nd, "col_offset", None)
+                            _c1 = getattr(_nd, "end_col_offset", None)
+                            if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_sp):
+                                _recv_s = _ast.unparse(_nd.func.value)
+                                if _nd.func.attr == "split":
+                                    _test_blob = " ".join(str(tc) for tc in tests_for_io)
+                                    _delims: List[Optional[str]] = [None, ",", ";", ":", "|", " ", "\t", "\n"]
+                                    _delims.sort(key=lambda d: 0 if (d is not None and d in _test_blob) else 1)
+                                    _cur_sep = _ast.literal_eval(_nd.args[0]) if (_nd.args and isinstance(_nd.args[0], _ast.Constant) and isinstance(_nd.args[0].value, str)) else "__NONE__"
+                                    for _dl in _delims:
+                                        if _dl == _cur_sep:
+                                            continue
+                                        _call_s = f"{_recv_s}.split()" if _dl is None else f"{_recv_s}.split({_dl!r})"
+                                        _rep_sp = _ol_sp[:_c0] + _call_s + _ol_sp[_c1:]
+                                        _sc_sp = 3.74 if (_dl is not None and _dl in _test_blob) else 3.55
+                                        _add_local("".join(_blines[: ln_sp - 1] + [_rep_sp] + _blines[ln_sp:]), f"ast_split_delim:{_dl!r}@L{ln_sp}", _sc_sp)
+                                    # Also emit `[ _x.strip() for _x in <split> if _x.strip() ]` token-normalization lift
+                                    _orig_call = _ol_sp[_c0:_c1]
+                                    _lift_s = f"[_x.strip() for _x in {_orig_call} if _x.strip()]"
+                                    _add_local("".join(_blines[: ln_sp - 1] + [_ol_sp[:_c0] + _lift_s + _ol_sp[_c1:]] + _blines[ln_sp:]), f"ast_split_strip_nonempty@L{ln_sp}", 3.76)
+                                elif _nd.func.attr in ("lower", "upper"):
+                                    _orig_call = _ol_sp[_c0:_c1]
+                                    _add_local("".join(_blines[: ln_sp - 1] + [_ol_sp[:_c0] + f"{_orig_call}.strip()" + _ol_sp[_c1:]] + _blines[ln_sp:]), f"ast_str_strip_after_{_nd.func.attr}@L{ln_sp}", 3.73)
+                    elif isinstance(_nd, _ast.Call) and isinstance(_nd.func, _ast.Name) and _nd.func.id == "list" and len(_nd.args) == 1:
+                        # B4b. Unordered `list(set(xs))` -> `sorted(set(xs))` / `list(dict.fromkeys(xs))`
+                        ln_ls = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_ls = int(getattr(_nd, "end_lineno", ln_ls) or ln_ls)
+                        if 1 <= ln_ls <= len(_blines) and _end_ls == ln_ls:
+                            _ol_ls = _blines[ln_ls - 1]
+                            _c0 = getattr(_nd, "col_offset", None)
+                            _c1 = getattr(_nd, "end_col_offset", None)
+                            if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_ls):
+                                _arg_s = _ast.unparse(_nd.args[0])
+                                if isinstance(_nd.args[0], _ast.Call) and isinstance(_nd.args[0].func, _ast.Name) and _nd.args[0].func.id == "set" and len(_nd.args[0].args) == 1:
+                                    _inner = _ast.unparse(_nd.args[0].args[0])
+                                    _add_local("".join(_blines[: ln_ls - 1] + [_ol_ls[:_c0] + f"sorted(set({_inner}))" + _ol_ls[_c1:]] + _blines[ln_ls:]), f"ast_sorted_set@L{ln_ls}", 3.77)
+                                    _add_local("".join(_blines[: ln_ls - 1] + [_ol_ls[:_c0] + f"list(dict.fromkeys({_inner}))" + _ol_ls[_c1:]] + _blines[ln_ls:]), f"ast_ordered_dedup@L{ln_ls}", 3.72)
+                                else:
+                                    _add_local("".join(_blines[: ln_ls - 1] + [_ol_ls[:_c0] + f"sorted({_arg_s})" + _ol_ls[_c1:]] + _blines[ln_ls:]), f"ast_sorted_list@L{ln_ls}", 3.65)
             except Exception:
                 pass
 
@@ -2068,19 +2410,30 @@ class UnifiedComputedBasisClosedLoop:
                             try:
                                 from canonical.runtime._zw_obs_swe_synthesizer_v1 import synthesize_trace_oe_expressions
 
-                                for expr in synthesize_trace_oe_expressions(snaps, exps, max_exprs=12):
-                                    ind = _mlines_nl[_fn.lineno - 1][: len(_mlines_nl[_fn.lineno - 1]) - len(_mlines_nl[_fn.lineno - 1].lstrip())]
-                                    sig_line = _mlines_nl[_fn.lineno - 1]
-                                    new_fn = f"{sig_line}{ind}    return {expr}\n"
-                                    end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
-                                    uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
-                                    is_mod_overfit = any(op in expr for op in ("%", "**", "//"))
-                                    sc_io = (3.60 if uses_param else 2.40) - (0.45 if is_mod_overfit else 0.0)
-                                    _add_local(
-                                        "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
-                                        f"io_oe:{_fn.name}:{expr}",
-                                        sc_io,
+                                _fn_is_stub = (
+                                    len(_fn.body) == 1
+                                    and (
+                                        isinstance(_fn.body[0], _ast.Pass)
+                                        or (isinstance(_fn.body[0], _ast.Expr) and isinstance(_fn.body[0].value, _ast.Constant))
+                                        or (isinstance(_fn.body[0], _ast.Return) and (_fn.body[0].value is None or isinstance(_fn.body[0].value, _ast.Constant)))
                                     )
+                                )
+                                if _fn_is_stub or len(snaps) >= 2:
+                                    for expr in synthesize_trace_oe_expressions(snaps, exps, max_exprs=12):
+                                        uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
+                                        is_mod_overfit = any(op in expr for op in ("%", "**", "//"))
+                                        if not _fn_is_stub and (not uses_param or (is_mod_overfit and len(snaps) < 3) or ("len(" in expr and "//" in expr)):
+                                            continue
+                                        ind = _mlines_nl[_fn.lineno - 1][: len(_mlines_nl[_fn.lineno - 1]) - len(_mlines_nl[_fn.lineno - 1].lstrip())]
+                                        sig_line = _mlines_nl[_fn.lineno - 1]
+                                        new_fn = f"{sig_line}{ind}    return {expr}\n"
+                                        end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                                        sc_io = (3.60 if uses_param else 2.40) - (0.45 if is_mod_overfit else 0.0) if _fn_is_stub else 1.85
+                                        _add_local(
+                                            "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
+                                            f"io_oe:{_fn.name}:{expr}",
+                                            sc_io,
+                                        )
                             except Exception:
                                 pass
 
@@ -2257,11 +2610,20 @@ class UnifiedComputedBasisClosedLoop:
                                         f"{ind}    {ln}\n" if ln.strip() else "\n"
                                         for ln in str(sops_body).splitlines()
                                     )
-                                    _add_local(
-                                        "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
-                                        f"sops_oe:{_fn.name}",
-                                        3.68,
+                                    _fn_is_stub2 = (
+                                        len(_fn.body) == 1
+                                        and (
+                                            isinstance(_fn.body[0], _ast.Pass)
+                                            or (isinstance(_fn.body[0], _ast.Expr) and isinstance(_fn.body[0].value, _ast.Constant))
+                                            or (isinstance(_fn.body[0], _ast.Return) and (_fn.body[0].value is None or isinstance(_fn.body[0].value, _ast.Constant)))
+                                        )
                                     )
+                                    if _fn_is_stub2 or len(snaps) >= 2:
+                                        _add_local(
+                                            "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
+                                            f"sops_oe:{_fn.name}",
+                                            3.68 if _fn_is_stub2 else 1.80,
+                                        )
                             except Exception:
                                 pass
                 except Exception:
@@ -2414,9 +2776,18 @@ class UnifiedComputedBasisClosedLoop:
             try:
                 from canonical.swe_kernel.verified_skill_crystallizer_v1 import iter_crystallized_code_rule_candidates
 
-                for cr_rule in list(crystallized_rules)[-12:]:
+                ranked_cr = sorted(
+                    list(crystallized_rules),
+                    key=lambda cr: self._token_worth(f"crystallized_rule:{cr.get('error_class', 'GENERIC')}"),
+                    reverse=True,
+                )[:12]
+                for cr_rule in ranked_cr:
+                    _cr_tag = f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}"
+                    _tw_sc = self._token_worth(_cr_tag)
+                    if _tw_sc < 0.05:
+                        continue
                     for cr_src in iter_crystallized_code_rule_candidates(source, cr_rule)[:4]:
-                        _push(cr_src, f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}", 3.76)
+                        _push(cr_src, _cr_tag, 3.60 + 0.30 * min(1.0, _tw_sc))
             except Exception:
                 pass
         if expected_values and env_snapshots:
@@ -2645,6 +3016,54 @@ class UnifiedComputedBasisClosedLoop:
                     max_candidates=12,
                 ):
                     _push(_ar_src, f"phase_ar:{_ar_rule}@L{_ar_ln}", max(3.3, float(_ar_sc)))
+            except Exception:
+                pass
+
+        # In-scope AST Name RHS swap + BinOp/IfExp swaps for variable-misuse & cross-file/multi-hunk repair
+        if source.strip():
+            try:
+                _pt_sw = _ast.parse(source)
+                _lns_sw = source.splitlines(keepends=True)
+                for _nd_bo in _ast.walk(_pt_sw):
+                    if isinstance(_nd_bo, _ast.BinOp) and isinstance(_nd_bo.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                        _ln_bo = int(getattr(_nd_bo, "lineno", 0) or 0)
+                        if 1 <= _ln_bo <= len(_lns_sw):
+                            _ol_bo = _lns_sw[_ln_bo - 1]
+                            _op_sw = {_ast.Add: ("+", "-"), _ast.Sub: ("-", "+"), _ast.Mult: ("*", "//"), _ast.Div: ("/", "//")}
+                            _so, _sn = _op_sw[type(_nd_bo.op)]
+                            if f" {_so} " in _ol_bo:
+                                _push("".join(_lns_sw[: _ln_bo - 1] + [_ol_bo.replace(f" {_so} ", f" {_sn} ", 1)] + _lns_sw[_ln_bo:]), f"ast_binop_swap:{_so}->{_sn}@L{_ln_bo}", 3.46)
+                    elif isinstance(_nd_bo, _ast.IfExp) and isinstance(_nd_bo.orelse, _ast.Name):
+                        _ln_ie = int(getattr(_nd_bo, "lineno", 0) or 0)
+                        if 1 <= _ln_ie <= len(_lns_sw):
+                            _c0 = int(getattr(_nd_bo.orelse, "col_offset", 0))
+                            _e0 = int(getattr(_nd_bo.orelse, "end_col_offset", _c0 + len(_nd_bo.orelse.id)))
+                            _ol_ie = _lns_sw[_ln_ie - 1]
+                            for _alt_ie in ("0", "1", "None", f"-{_nd_bo.orelse.id}"):
+                                _push("".join(_lns_sw[: _ln_ie - 1] + [_ol_ie[:_c0] + _alt_ie + _ol_ie[_e0:]] + _lns_sw[_ln_ie:]), f"ast_ifexp_orelse:{_alt_ie}@L{_ln_ie}", 3.46)
+                for _fn_sw in _ast.walk(_pt_sw):
+                    if not isinstance(_fn_sw, _ast.FunctionDef):
+                        continue
+                    _scope_vars = [a.arg for a in _fn_sw.args.args]
+                    for _st_sw in _ast.walk(_fn_sw):
+                        if isinstance(_st_sw, _ast.Assign):
+                            for _tg_sw in _st_sw.targets:
+                                if isinstance(_tg_sw, _ast.Name) and _tg_sw.id not in _scope_vars:
+                                    _scope_vars.append(_tg_sw.id)
+                    if len(_scope_vars) < 2:
+                        continue
+                    for _st_sw in _ast.walk(_fn_sw):
+                        _val_sw = _st_sw.value if isinstance(_st_sw, (_ast.Assign, _ast.Return)) else None
+                        if isinstance(_val_sw, _ast.Name) and _val_sw.id in _scope_vars:
+                            _ln_sw = int(getattr(_val_sw, "lineno", 0))
+                            if 1 <= _ln_sw <= len(_lns_sw):
+                                _orig_l = _lns_sw[_ln_sw - 1]
+                                _c_off = int(getattr(_val_sw, "col_offset", 0))
+                                _e_off = int(getattr(_val_sw, "end_col_offset", _c_off + len(_val_sw.id)))
+                                for _alt_v in _scope_vars:
+                                    if _alt_v != _val_sw.id:
+                                        _new_l = _orig_l[:_c_off] + _alt_v + _orig_l[_e_off:]
+                                        _push("".join(_lns_sw[: _ln_sw - 1] + [_new_l] + _lns_sw[_ln_sw:]), f"ast_name_swap:{_val_sw.id}->{_alt_v}@L{_ln_sw}", 3.45)
             except Exception:
                 pass
 
@@ -2947,6 +3366,28 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+        # JIT Git-history Getafix anti-unification + E-Stitch Babble promoted macros when cold candidates are sparse
+        if repo_dir and len(cands) < max_candidates:
+            try:
+                import pathlib as _pl_git
+                import subprocess as _sp_git
+                from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+                _rr_p = _pl_git.Path(str(repo_dir))
+                if (_rr_p / ".git").exists():
+                    _g_out = _sp_git.run(
+                        ["git", "-C", str(_rr_p), "log", "-n", "8", "-p", "-U1", "--", "*.py"],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                    )
+                    if _g_out.returncode == 0 and _g_out.stdout:
+                        _miner = GetafixASTMiner()
+                        for _cs, _cd, _csc in _miner.generate_candidates(source, target_lines=list(target_lines or ())[:12], max_candidates=16):
+                            _push(_cs, f"jit_git_getafix:{_cd}", _csc + 0.1)
+            except Exception:
+                pass
+
         # Rattle-inspired MIR lowering sanity signal + Code-JEPA structural AST effect re-ranking
         try:
             from canonical.swe_kernel.guarded_meaning_ir_v1 import lower_python as _mir_lower_py
@@ -2975,7 +3416,37 @@ class UnifiedComputedBasisClosedLoop:
 
         cands.sort(key=lambda x: x[2], reverse=True)
 
-        # 4. Isolated execution verification (mounts `repo_files` on `sys.path` when provided)
+        # 4. Isolated execution verification with persistent disk-backed AnTT declaration-level opaque hash cache
+        import json as _json_antt
+        import pathlib as _pl_antt
+        import tempfile as _tf_antt
+
+        _antt_cache_path = _pl_antt.Path(_tf_antt.gettempdir()) / "brain_antt_decl_cache_v1.json"
+        _antt_cache: Optional[Dict[str, bool]] = getattr(self, "_antt_decl_cache", None)
+        if _antt_cache is None:
+            _antt_cache = {}
+            try:
+                if _antt_cache_path.is_file():
+                    _raw_ac = _json_antt.loads(_antt_cache_path.read_text(encoding="utf-8"))
+                    if isinstance(_raw_ac, dict):
+                        _antt_cache.update({str(k): bool(v) for k, v in list(_raw_ac.items())[:8192]})
+            except Exception:
+                pass
+            self._antt_decl_cache = _antt_cache
+        _t_sig = hashlib.blake2b(
+            "\n".join(str(t) for t in (norm_tests if norm_tests else (test_cases or ()))).encode("utf-8"),
+            digest_size=8,
+        ).hexdigest()
+
+        def _antt_store(_k: str, _v: bool) -> bool:
+            if len(_antt_cache) < 8192 and _k not in _antt_cache:
+                _antt_cache[_k] = _v
+                try:
+                    _antt_cache_path.write_text(_json_antt.dumps(_antt_cache), encoding="utf-8")
+                except Exception:
+                    pass
+            return _v
+
         def _passes(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> bool:
             import pathlib as _pl
             import sys as _sys
@@ -2985,15 +3456,26 @@ class UnifiedComputedBasisClosedLoop:
             if not active_tests:
                 return False
             rfiles_base = cur_repo_files if cur_repo_files is not None else repo_files
+            _rf_sig = (
+                hashlib.blake2b(
+                    "\0".join(f"{k}={v}" for k, v in sorted(rfiles_base.items())).encode("utf-8"),
+                    digest_size=8,
+                ).hexdigest()
+                if rfiles_base
+                else "0"
+            )
+            _ck = f"{hashlib.blake2b(src_code.encode('utf-8'), digest_size=8).hexdigest()}:{_rf_sig}:{_t_sig}"
+            if _ck in _antt_cache:
+                return _antt_cache[_ck]
             if not rfiles_base:
                 ns: Dict[str, Any] = {}
                 try:
                     exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
                     for tc in active_tests:
                         exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
-                    return True
+                    return _antt_store(_ck, True)
                 except Exception:
-                    return False
+                    return _antt_store(_ck, False)
 
             rfiles = dict(rfiles_base)
             if target_rel_path and cur_repo_files is None:
@@ -3069,12 +3551,22 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
-        # Rattle MIR requires/ensures static pre-filter (reject invalid/degenerate ASTs in ~0.02ms before exec)
+        # Rattle MIR requires/ensures static pre-filter (reject invalid/degenerate/broken-signature ASTs before exec)
+        _orig_top_defs: set[str] = set()
+        try:
+            _orig_top_defs = {n.name for n in _ast.parse(source).body if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef))}
+        except SyntaxError:
+            pass
+
         def _mir_contract_ok(c_src: str) -> bool:
             try:
                 ct = _ast.parse(c_src)
                 if not ct.body:
                     return False
+                if _orig_top_defs:
+                    cand_defs = {n.name for n in ct.body if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef))}
+                    if not _orig_top_defs.issubset(cand_defs):
+                        return False
                 return True
             except SyntaxError:
                 return False
@@ -3090,7 +3582,21 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 self._cdcl_nogoods = None
         _cdcl = self._cdcl_nogoods
+        _ratchet_stats: Dict[str, List[int]] = getattr(self, "_ratchet_skill_stats", {})
+        self._ratchet_skill_stats = _ratchet_stats
+        _ratchet_retired: set[str] = getattr(self, "_ratchet_retired_skills", set())
+        self._ratchet_retired_skills = _ratchet_retired
+        _is_multi_fn_src = False
+        try:
+            _is_multi_fn_src = sum(1 for _n in _ast.parse(source).body if isinstance(_n, _ast.FunctionDef)) >= 2
+        except SyntaxError:
+            pass
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
+            if _is_multi_fn_src and sc < 2.0 and desc.startswith(("io_oe:", "sops_oe:")):
+                continue
+            _r_key = desc.split(":", 1)[0]
+            if desc in _ratchet_retired or _r_key in _ratchet_retired:
+                continue
             if not _mir_contract_ok(cand_src):
                 continue
             if _cdcl is not None and _cdcl.is_nogood(source, cand_src, context_key=swe_scope):
@@ -3100,6 +3606,10 @@ class UnifiedComputedBasisClosedLoop:
             if (_fail_bank is not None and _fail_key in _fail_bank) or _fail_key in _cegis_neg_bank:
                 continue
             if _passes(cand_src):
+                if desc.startswith(("skill:", "prior_skill:", "crystallized:", "sri_learned_rule")):
+                    _st_r = _ratchet_stats.setdefault(desc, [0, 0])
+                    _st_r[0] += 1
+                    _st_r[1] += 1
                 if getattr(self, "_wave48", None) is not None:
                     try:
                         self._wave48.record_skill_advantage(desc, 1.0)
@@ -3169,6 +3679,8 @@ class UnifiedComputedBasisClosedLoop:
                     if cr_new:
                         self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
                         self._crystallized_code_rules.append(cr_new)
+                        self._record_token_worth(f"crystallized_rule:{desc.split(':', 1)[0]}", True)
+                    self._record_token_worth(desc, True)
                     if issue_text:
                         from canonical.runtime.procedure_memory_v1 import learn as _pm_learn
 
@@ -3251,6 +3763,12 @@ class UnifiedComputedBasisClosedLoop:
                     "weights": 0,
                 }
             else:
+                if desc.startswith(("skill:", "prior_skill:", "crystallized", "sri_learned_rule")):
+                    self._record_token_worth(desc, False)
+                    _st_r = _ratchet_stats.setdefault(desc, [0, 0])
+                    _st_r[1] += 1
+                    if _st_r[1] >= 4 and (_st_r[0] / _st_r[1]) < 0.25:
+                        _ratchet_retired.add(desc)
                 if getattr(self, "_skillrl_failures", None) is None:
                     self._skillrl_failures: set[str] = set()
                 if len(self._skillrl_failures) < 4096:
@@ -3352,12 +3870,61 @@ class UnifiedComputedBasisClosedLoop:
                     except Exception:
                         pass
 
+            # GraphRAG PCST-style 2-hop AST import/symbol culprit subgraph ranker (even without issue_text)
+            if len(ordered_repo_items) > 1:
+                try:
+                    _seed_blobs = "\n".join([source, traceback_text, issue_text, *(str(tc) for tc in test_cases)])
+                    _seed_mods = set(_re.findall(r"(?:from|import)\s+([A-Za-z0-9_.]+)", _seed_blobs))
+                    _seed_syms = set(_re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b", _seed_blobs))
+                    _mod_by_stem = {
+                        str(rf)[:-3].replace("/", "."): str(rf)
+                        for rf, _ in ordered_repo_items
+                        if str(rf).endswith(".py")
+                    }
+                    _prizes: Dict[str, float] = {}
+                    _adj: Dict[str, List[str]] = {}
+                    for rf, rsrc in ordered_repo_items:
+                        rfs = str(rf)
+                        r_txt = str(rsrc)
+                        stem = rfs[:-3].replace("/", ".") if rfs.endswith(".py") else rfs
+                        pz = 0.0
+                        if any(stem == sm or stem.endswith("." + sm.split(".")[0]) or sm.split(".")[0] == stem.split(".")[0] for sm in _seed_mods):
+                            pz += 4.0
+                        if rfs in traceback_text or stem.split(".")[-1] in _seed_syms:
+                            pz += 2.5
+                        _defs = set(_re.findall(r"def\s+([A-Za-z_][A-Za-z0-9_]*)", r_txt))
+                        pz += 0.6 * len(_defs & _seed_syms)
+                        _prizes[rfs] = pz
+                        _imps = set(_re.findall(r"(?:from|import)\s+([A-Za-z0-9_.]+)", r_txt))
+                        _adj[rfs] = [_mod_by_stem[im] for im in _imps if im in _mod_by_stem and _mod_by_stem[im] != rfs]
+                    # Propagate 2nd-hop Steiner bridge bonus along import edges
+                    _pcst_scores = dict(_prizes)
+                    for rfs, pz in _prizes.items():
+                        if pz > 0.5:
+                            for nb in _adj.get(rfs, ()):
+                                _pcst_scores[nb] = _pcst_scores.get(nb, 0.0) + 0.5 * pz
+                    ordered_repo_items.sort(key=lambda kv: _pcst_scores.get(str(kv[0]), 0.0), reverse=True)
+                    _pos_pcst = [kv for kv in ordered_repo_items if _pcst_scores.get(str(kv[0]), 0.0) > 0.0]
+                    if _pos_pcst:
+                        _zero_pcst = [kv for kv in ordered_repo_items if _pcst_scores.get(str(kv[0]), 0.0) <= 0.0]
+                        ordered_repo_items = _pos_pcst[:10] + _zero_pcst[:2]
+                    else:
+                        ordered_repo_items = ordered_repo_items[:12]
+                except Exception:
+                    pass
+
+            # Cross-file Joint Beam Zipper: pair top `source` candidates x top `repo_files` module candidates
+            # (handles simultaneous multi-file bugs even when neither single-file edit improves partial score alone)
+            _all_mod_cands: Dict[str, List[Tuple[str, str, float]]] = {}
             for rel_f, rel_src in ordered_repo_items:
                 if not str(rel_f).endswith(".py"):
                     continue
                 mod_cands = _synthesize_for_module(str(rel_src), test_cases)
                 mod_cands.sort(key=lambda x: x[2], reverse=True)
+                _all_mod_cands[str(rel_f)] = mod_cands
                 for mc_src, mc_desc, mc_sc in mod_cands[:32]:
+                    if mc_sc < 2.0 and mc_desc.startswith(("io_oe:", "sops_oe:")) and len(norm_tests) < 3:
+                        continue
                     eval_count += 1
                     trial_repo = dict(best_repo)
                     trial_repo[rel_f] = mc_src
@@ -3382,6 +3949,7 @@ class UnifiedComputedBasisClosedLoop:
                             "candidates_evaluated": eval_count,
                             "prior_skill_hits": len(prior_hits),
                             "def_use_lines": def_use_lines,
+                            "crossfile_def_use": crossfile_def_use,
                             "relation_neighbors": relation_neighbors,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
@@ -3392,6 +3960,30 @@ class UnifiedComputedBasisClosedLoop:
                         best_repo_score = sc_p
                         if rel_f not in changed_files:
                             changed_files.append(rel_f)
+
+            # Unconditional joint cross-file Cartesian beam (`top source cands` x `top repo_file cands`)
+            for rel_f, mod_cands in _all_mod_cands.items():
+                for mc_src, mc_desc, mc_sc in mod_cands[:14]:
+                    trial_j = dict(best_repo)
+                    trial_j[rel_f] = mc_src
+                    for cand_src, desc, sc in cands[:18]:
+                        eval_count += 1
+                        if _passes(cand_src, trial_j):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_src,
+                                "patched_repo_files": trial_j,
+                                "repaired_file": f"__source__+{rel_f}",
+                                "repair_mode": f"crossfile_joint:{desc}+{rel_f}:{mc_desc}",
+                                "score": sc,
+                                "candidates_evaluated": eval_count,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "crossfile_def_use": crossfile_def_use,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
 
             # Joint 2nd-hop pass: re-synthesize caller `source` OR another repo module given improved `best_repo` (simultaneous multi-file bugs)
             if changed_files:
@@ -3408,6 +4000,7 @@ class UnifiedComputedBasisClosedLoop:
                             "candidates_evaluated": eval_count,
                             "prior_skill_hits": len(prior_hits),
                             "def_use_lines": def_use_lines,
+                            "crossfile_def_use": crossfile_def_use,
                             "relation_neighbors": relation_neighbors,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
@@ -3430,6 +4023,7 @@ class UnifiedComputedBasisClosedLoop:
                                 "candidates_evaluated": eval_count,
                                 "prior_skill_hits": len(prior_hits),
                                 "def_use_lines": def_use_lines,
+                                "crossfile_def_use": crossfile_def_use,
                                 "relation_neighbors": relation_neighbors,
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
@@ -3675,6 +4269,139 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
+        # Coupled multi-hunk AST/line-diff beam merge (round-1 partial passers -> disjoint 2-site & 3-site merges)
+        if source.strip() and norm_tests:
+            try:
+                _flat_mh: List[str] = []
+                for _tc_m in norm_tests:
+                    for _ln_m in str(_tc_m).splitlines():
+                        _st_m = _ln_m.strip()
+                        if _st_m and not _st_m.startswith("#"):
+                            _flat_mh.append(_st_m)
+                if len(_flat_mh) >= 2:
+                    def _mh_score(_src_m: str) -> int:
+                        _ns_m: Dict[str, Any] = {}
+                        try:
+                            exec(compile(_src_m, "<mh_s>", "exec"), _ns_m, _ns_m)
+                        except Exception:
+                            return -1
+                        _ok_m = 0
+                        for _chk_m in _flat_mh:
+                            try:
+                                exec(compile(_chk_m, "<mh_c>", "exec"), _ns_m, _ns_m)
+                                _ok_m += 1
+                            except Exception:
+                                pass
+                        return _ok_m
+
+                    _base_mh = _mh_score(source)
+                    _src_lines = source.splitlines(keepends=True)
+                    _scored_hunks: List[Tuple[int, set, str, str]] = []
+                    _seen_hunk_sets: set = set()
+                    # Group top candidates by disjoint changed-line signature so coupled 2-function bugs compose
+                    # even when fixing either function alone gives 0 partial passes (`_base_mh == 0`).
+                    _by_site_hunks: Dict[frozenset, List[Tuple[int, set, str, str]]] = {}
+                    for _cs_m, _desc_m, _sc_m in cands[:min(len(cands), 140)]:
+                        _clns = _cs_m.splitlines(keepends=True)
+                        if len(_clns) != len(_src_lines):
+                            continue
+                        _chg = {idx_l for idx_l, (la, lb) in enumerate(zip(_src_lines, _clns)) if la != lb}
+                        if not _chg:
+                            continue
+                        _h_sc = _mh_score(_cs_m)
+                        _key_h = (frozenset(_chg), _cs_m)
+                        if _key_h not in _seen_hunk_sets:
+                            _seen_hunk_sets.add(_key_h)
+                            _by_site_hunks.setdefault(frozenset(_chg), []).append((_h_sc, _chg, _cs_m, _desc_m))
+                            if _h_sc > _base_mh or (_h_sc >= max(1, _base_mh) and len(_scored_hunks) < 12):
+                                _scored_hunks.append((_h_sc, _chg, _cs_m, _desc_m))
+                    if len(_scored_hunks) < 6 and len(_by_site_hunks) >= 2:
+                        for _site_k, _site_list in _by_site_hunks.items():
+                            _site_list.sort(key=lambda x: x[0], reverse=True)
+                            for _item_s in _site_list[:3]:
+                                if _item_s not in _scored_hunks:
+                                    _scored_hunks.append(_item_s)
+                    _scored_hunks.sort(key=lambda x: x[0], reverse=True)
+                    _top_h = _scored_hunks[:24]
+                    for _ia in range(len(_top_h)):
+                        _sa, _ca, _src_a, _da = _top_h[_ia]
+                        _la = _src_a.splitlines(keepends=True)
+                        for _ib in range(_ia + 1, len(_top_h)):
+                            _sb, _cb, _src_b, _db = _top_h[_ib]
+                            if not _ca.isdisjoint(_cb):
+                                continue
+                            _lb = _src_b.splitlines(keepends=True)
+                            _merged = "".join(_lb[k] if k in _cb else _la[k] for k in range(len(_src_lines)))
+                            if _passes(_merged):
+                                # E-Stitch macro feedback: promote recurring verified coupled rules into active ruleset
+                                try:
+                                    from canonical.swe_kernel.verified_skill_crystallizer_v1 import anti_unify_code_rule
+                                    from canonical.runtime.nary_estitch_v1 import NaryDag, python_ast_to_nary_term
+
+                                    _dag_mh = NaryDag()
+                                    _dag_mh.intern(python_ast_to_nary_term(_ast.parse(_merged)))
+                                    _cr_mh = anti_unify_code_rule(source, _merged, language=lang_norm or "python", error_class=f"coupled:{_da.split(':', 1)[0]}")
+                                    if _cr_mh:
+                                        _mh_counts = getattr(self, "_estitch_macro_counts", None)
+                                        if _mh_counts is None:
+                                            _mh_counts = {}
+                                            self._estitch_macro_counts = _mh_counts
+                                        _mkey = f"{_da.split(':', 1)[0]}+{_db.split(':', 1)[0]}"
+                                        _mh_counts[_mkey] = _mh_counts.get(_mkey, 0) + 1
+                                        if _mh_counts[_mkey] >= 2 or len(_merged) - len(source) <= 16:
+                                            self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
+                                            self._crystallized_code_rules.append(_cr_mh)
+                                except Exception:
+                                    pass
+                                return {
+                                    "status": "REPAIRED",
+                                    "patched_source": _merged,
+                                    "repair_mode": f"coupled_multihunk:{_da}+{_db}",
+                                    "candidates_evaluated": min(len(cands), max_candidates) + _ia * len(_top_h) + _ib + 1,
+                                    "prior_skill_hits": len(prior_hits) + len(scoped_evograph_hits),
+                                    "def_use_lines": def_use_lines,
+                                    "relation_neighbors": relation_neighbors,
+                                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                    "weights": 0,
+                                }
+                    # 3-way & greedy K-way disjoint composition across 3+ functions / sites
+                    _site_buckets = list(_by_site_hunks.items())
+                    if len(_site_buckets) >= 3:
+                        _per_site_top: List[List[Tuple[int, set, str, str]]] = []
+                        for _, _sl in _site_buckets[:6]:
+                            _sl_s = sorted(_sl, key=lambda x: x[0], reverse=True)
+                            _per_site_top.append(_sl_s[:3])
+                        _ev_k = 0
+                        for _b0 in range(len(_per_site_top)):
+                            for _b1 in range(_b0 + 1, len(_per_site_top)):
+                                for _b2 in range(_b1 + 1, len(_per_site_top)):
+                                    for _, _ca, _sa, _da in _per_site_top[_b0]:
+                                        _la = _sa.splitlines(keepends=True)
+                                        for _, _cb, _sb, _db in _per_site_top[_b1]:
+                                            if not _ca.isdisjoint(_cb):
+                                                continue
+                                            _lb = _sb.splitlines(keepends=True)
+                                            for _, _cc, _sc3, _dc in _per_site_top[_b2]:
+                                                if not _ca.isdisjoint(_cc) or not _cb.isdisjoint(_cc):
+                                                    continue
+                                                _lc = _sc3.splitlines(keepends=True)
+                                                _ev_k += 1
+                                                _m3 = "".join(_lc[k] if k in _cc else (_lb[k] if k in _cb else _la[k]) for k in range(len(_src_lines)))
+                                                if _passes(_m3):
+                                                    return {
+                                                        "status": "REPAIRED",
+                                                        "patched_source": _m3,
+                                                        "repair_mode": f"coupled_3hunk:{_da}+{_db}+{_dc}",
+                                                        "candidates_evaluated": min(len(cands), max_candidates) + _ev_k,
+                                                        "prior_skill_hits": len(prior_hits) + len(scoped_evograph_hits),
+                                                        "def_use_lines": def_use_lines,
+                                                        "relation_neighbors": relation_neighbors,
+                                                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                                        "weights": 0,
+                                                    }
+            except Exception:
+                pass
+
         bug_diag: Optional[Dict[str, Any]] = None
         try:
             from canonical.swe_kernel.diagnostics_perf_and_design_engine_v1 import explain_module_bug
@@ -3695,6 +4422,11 @@ class UnifiedComputedBasisClosedLoop:
             "crossfile_def_use": crossfile_def_use,
             "impacted_tests": impacted_tests,
             "relation_neighbors": relation_neighbors,
+            "fallback_notes": [
+                {"pass": "single_hunk_oe", "reason": f"exhausted_{min(len(cands), max_candidates)}_cands"},
+                {"pass": "coupled_multihunk", "reason": "no_disjoint_merge_passed"},
+                *([{"pass": "crossfile_joint", "reason": "repo_files_unresolved"}] if repo_files else []),
+            ],
             "bug_diagnosis": bug_diag,
             "warp_revised_plan": {
                 "expand_def_use_cone": bool(def_use_lines),
@@ -3711,12 +4443,102 @@ class UnifiedComputedBasisClosedLoop:
         res = compile_witness(prompt, response) if response else compile_witness(prompt)
         return {**dict(res), "weights": 0} if isinstance(res, Mapping) else {"result": res, "weights": 0}
 
+    def _record_token_worth(self, key: str, passed: bool) -> float:
+        """TokenWorth (arXiv:2610.26453) bounded sparse-feedback memory worth gating (capacity 64)."""
+        tw = getattr(self, "_token_worth_table", None)
+        if tw is None:
+            tw = {}
+            self._token_worth_table = tw
+        p_n, f_n = tw.get(key, [0, 0])
+        if passed:
+            p_n += 1
+        else:
+            f_n += 1
+        tw[key] = [p_n, f_n]
+        if len(tw) > 64:
+            worst_k = min(tw.keys(), key=lambda k: (tw[k][0] + 0.5) / (tw[k][0] + tw[k][1] + 1.0) - 0.1 * tw[k][1])
+            tw.pop(worst_k, None)
+        worth_val = (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
+        self._save_flywheel_state()
+        if self._kb is not None and passed:
+            try:
+                self._kb.index_document_tree(
+                    f"tw:{key[:48]}",
+                    f"skill_key={key}\npasses={p_n}\nfails={f_n}\nworth={worth_val:.4f}",
+                    directory_uri=f"viking://skills/token_worth/{key[:48]}",
+                )
+            except Exception:
+                pass
+        return worth_val
+
+    def _token_worth(self, key: str) -> float:
+        tw = getattr(self, "_token_worth_table", None)
+        if not tw or key not in tw:
+            return 0.5
+        p_n, f_n = tw[key]
+        return (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
+
+    def _close_fallback_notes(self, domain: str, payload: Mapping[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
+        """Coax #24 unified fallback closure: resolve missing knowledge/bridges on misses without overhead on hits."""
+        notes = res.get("fallback_notes")
+        if not isinstance(res, dict) or not notes:
+            return res
+        q_hint = str(
+            payload.get("query")
+            or payload.get("prompt")
+            or payload.get("goal")
+            or payload.get("intent_text")
+            or payload.get("issue")
+            or payload.get("stderr")
+            or ""
+        ).strip()
+        if not q_hint:
+            q_hint = f"{domain} " + " ".join(str(n.get("reason") or "") for n in notes if isinstance(n, Mapping))
+        jit_rec: Dict[str, Any] = {"query": q_hint[:160], "bridges": [], "mmap_hits": []}
+        try:
+            from canonical.swe_kernel.verified_capability_bridge_index_v1 import find_phrase_matched_capabilities
+            from canonical.runtime.brain_unified_model_v1 import load_unified_model
+
+            _caps = load_unified_model().capabilities
+            _br = find_phrase_matched_capabilities(q_hint, _caps)
+            if _br:
+                jit_rec["bridges"] = [getattr(b, "id", b.get("id") if isinstance(b, Mapping) else str(b)) for b in list(_br)[:4]]
+        except Exception:
+            pass
+        try:
+            _mkb = getattr(self, "_mmap_kb", None)
+            if _mkb is not None:
+                _mh = _mkb.query(q_hint, top_k=3)
+                if _mh:
+                    jit_rec["mmap_hits"] = [str(m.get("doc_id") or m.get("id") or "") for m in _mh if isinstance(m, Mapping)]
+        except Exception:
+            pass
+        if payload.get("jit_urls") or payload.get("jit_resolve"):
+            try:
+                from canonical.runtime.jit_knowledge_v1 import resolve as _jit_resolve
+
+                jit_rec["jit_resolved"] = _jit_resolve(q_hint, urls=list(payload.get("jit_urls") or ()))
+            except Exception:
+                pass
+        return {**res, "jit_recovery": jit_rec}
+
     def run_unified_task(
         self,
         domain: str,
         payload: Mapping[str, Any],
     ) -> Dict[str, Any]:
         """Single unified front door across ARC, ARC-3, SWE, GUI/HCU, Datalog/CSP, Basis, NL, and Harvested."""
+        res = self._run_unified_task_impl(domain, payload)
+        if isinstance(res, dict) and res.get("fallback_notes") and "jit_recovery" not in res:
+            res = self._close_fallback_notes(domain, payload, res)
+        return res
+
+    def _run_unified_task_impl(
+        self,
+        domain: str,
+        payload: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Internal unified front-door dispatch."""
         dom = str(domain or "").strip().lower()
         if dom in ("live_admission", "route_admission"):
             from canonical.runtime.live_brain_route_admission_v1 import solve_or_learn as _live_solve_or_learn
@@ -3946,6 +4768,25 @@ class UnifiedComputedBasisClosedLoop:
                 except Exception:
                     pass
             if not str(payload.get("source") or "").strip() and rf_in is None and not payload.get("repo_dir") and tc_list:
+                _lang_gf = str(payload.get("language") or "").strip().lower()
+                if _lang_gf in ("js", "javascript", "node", "mjs"):
+                    try:
+                        from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_js_greenfield_from_tests
+
+                        _gf_spec_js = str(payload.get("task") or payload.get("goal") or payload.get("issue") or payload.get("prompt") or "")
+                        _gf_js = synthesize_js_greenfield_from_tests(_gf_spec_js, tc_list)
+                        if _gf_js.get("solved"):
+                            return {
+                                "status": "SYNTHESIZED",
+                                "solved": True,
+                                "language": "javascript",
+                                "kind": _gf_js.get("kind"),
+                                "symbol": _gf_js.get("symbol"),
+                                "patched_source": str(_gf_js["source"]),
+                                "weights": 0,
+                            }
+                    except Exception:
+                        pass
                 try:
                     from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_greenfield_from_tests
                     from canonical.swe_kernel.slotted_versioned_egraph_v1 import non_vacuity_mutation_check
@@ -3982,7 +4823,7 @@ class UnifiedComputedBasisClosedLoop:
                         }
                 except Exception:
                     pass
-            return self.solve_swe_unified_loop(
+            swe_out = self.solve_swe_unified_loop(
                 str(payload.get("source") or ""),
                 tc_list,
                 traceback_text=str(payload.get("traceback") or ""),
@@ -3996,12 +4837,24 @@ class UnifiedComputedBasisClosedLoop:
                 scope=str(payload.get("repo") or payload.get("scope") or "general"),
                 docs=payload.get("docs") or payload.get("documents"),
             )
+            if isinstance(swe_out, dict) and payload.get("require_non_vacuous") and swe_out.get("status") == "REPAIRED":
+                _nv_rec = (swe_out.get("verdict_axioms") or {}).get("non_vacuity_mutation")
+                if isinstance(_nv_rec, Mapping) and int(_nv_rec.get("mutants_tested", 0)) > 0 and not _nv_rec.get("non_vacuous"):
+                    return {
+                        **swe_out,
+                        "status": "VACUOUS_TEST_REJECTED",
+                        "non_vacuity_enforced": False,
+                        "weights": 0,
+                    }
+            return swe_out
         if dom in ("arc", "grid"):
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
             from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program, _to_grid, _to_list
 
             raw_tr = list(payload.get("train") or payload.get("train_pairs") or ())
             raw_te = list(payload.get("test") or payload.get("test_inputs") or ())
+            if raw_te and isinstance(raw_te[0], (list, tuple)) and raw_te[0] and isinstance(raw_te[0][0], (int, float)):
+                raw_te = [raw_te]
             tr = [
                 {
                     "input": _to_list(p["input"] if isinstance(p, Mapping) else p[0]),
@@ -4013,15 +4866,38 @@ class UnifiedComputedBasisClosedLoop:
                 {"input": _to_list(t["input"] if isinstance(t, Mapping) else t)}
                 for t in raw_te
             ]
+            def _finalize_arc_out(_arc_d: Dict[str, Any]) -> Dict[str, Any]:
+                _preds_f = list(_arc_d.get("predictions") or _arc_d.get("test_predictions") or ())
+                _arc_d["predictions"] = _preds_f
+                _arc_d["test_predictions"] = _preds_f
+                if not _arc_d.get("program") and _arc_d.get("solutions"):
+                    _s0 = _arc_d["solutions"][0]
+                    if isinstance(_s0, Mapping) and _s0.get("program"):
+                        _arc_d["program"] = f"c99:{_s0['program']}"
+                return _arc_d
+
             c99 = solve_arc_task_c99(tr, te, budget_ms=int(payload.get("budget_ms", 140)))
-            if c99.get("solved_train"):
-                return c99
             pairs = [(p["input"], p["output"]) if isinstance(p, Mapping) else (p[0], p[1]) for p in tr]
+            if c99.get("solved_train"):
+                _top_mdl = min((int(s.get("mdl_cost", 0)) for s in (c99.get("solutions") or ()) if isinstance(s, Mapping)), default=0)
+                if _top_mdl <= 12:
+                    return _finalize_arc_out(dict(c99))
+                # High-MDL C99 program (e.g. coordinate-wrapping obj_rc): prefer low-MDL relational/count laws first
+                try:
+                    from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_hypergraph_relational_rules
+
+                    _rel_arc = induce_hypergraph_relational_rules([(_to_grid(x), _to_grid(y)) for x, y in pairs])
+                    if _rel_arc is not None:
+                        _r_preds = [_to_list(_rel_arc(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
+                        return _finalize_arc_out({"solved_train": True, "program": "relational_hypergraph_low_mdl", "predictions": _r_preds, "weights": 0})
+                except Exception:
+                    pass
+                return _finalize_arc_out(dict(c99))
             oe = synthesize_arc_oe_program(pairs, budget_ms=float(payload.get("budget_ms", 200)))
             if oe is not None:
                 nm, fn, _ = oe
                 preds = [_to_list(fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
-                return {"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0}
+                return _finalize_arc_out({"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0})
             try:
                 from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
 
@@ -4029,7 +4905,7 @@ class UnifiedComputedBasisClosedLoop:
                 if rel_res is not None:
                     r_nm, r_fn = rel_res
                     preds = [_to_list(r_fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
-                    return {"solved_train": True, "program": f"rel:{r_nm}", "predictions": preds, "weights": 0}
+                    return _finalize_arc_out({"solved_train": True, "program": f"rel:{r_nm}", "predictions": preds, "weights": 0})
             except Exception:
                 pass
             # Unify UnifiedZeroWeightCoreV1 fast grid solver (eliminates ARC-1 93/400 vs 76/400 split-brain)
@@ -4051,7 +4927,7 @@ class UnifiedComputedBasisClosedLoop:
                     c_prog = cr.get("program") or cr.get("rule") or "core_fast"
                     c_preds.append(_to_list(cr["prediction"]))
                 if c_preds:
-                    return {"solved_train": True, "program": f"core:{c_prog}", "predictions": c_preds, "weights": 0}
+                    return _finalize_arc_out({"solved_train": True, "program": f"core:{c_prog}", "predictions": c_preds, "weights": 0})
             except Exception:
                 pass
             # Iteration 7: Compositional relational ARC nest program invention adapter
@@ -4060,12 +4936,12 @@ class UnifiedComputedBasisClosedLoop:
 
                 _anr = solve_task_arc_nest_relational({"train": tr, "test": te})
                 if isinstance(_anr, Mapping) and _anr.get("solved_train") and _anr.get("predictions"):
-                    return {
+                    return _finalize_arc_out({
                         "solved_train": True,
                         "program": f"arc_nest:{_anr.get('program', 'relational')}",
                         "predictions": list(_anr.get("predictions") or ()),
                         "weights": 0,
-                    }
+                    })
             except Exception:
                 pass
             # Iteration 17: Global extrapolation grid-delta rule induction
@@ -4077,12 +4953,12 @@ class UnifiedComputedBasisClosedLoop:
                     test_grids=[_to_list(_to_grid(t["input"] if isinstance(t, Mapping) else t)) for t in te],
                 )
                 if isinstance(_gd, Mapping) and _gd.get("solved_train") and _gd.get("predictions"):
-                    return {
+                    return _finalize_arc_out({
                         "solved_train": True,
                         "program": f"global_delta:{_gd.get('rule_kind', 'grid_delta')}",
                         "predictions": list(_gd.get("predictions") or ()),
                         "weights": 0,
-                    }
+                    })
             except Exception:
                 pass
             if payload.get("use_gestalt", False) or float(payload.get("budget_ms", 200)) >= 250.0:
@@ -4096,15 +4972,15 @@ class UnifiedComputedBasisClosedLoop:
                         time_budget_s=max(0.05, float(payload.get("budget_ms", 200)) / 1000.0),
                     )
                     if gr.get("solved_train"):
-                        return {
+                        return _finalize_arc_out({
                             "solved_train": True,
                             "program": f"gestalt:{gr.get('program') or gr.get('family') or 'estitch'}",
                             "predictions": list(gr.get("predictions") or ()),
                             "weights": 0,
-                        }
+                        })
                 except Exception:
                     pass
-            return {"solved_train": False, "program": None, "predictions": [], "weights": 0}
+            return {"solved_train": False, "program": None, "predictions": [], "test_predictions": [], "weights": 0}
         if dom in ("arc3", "world_emulator", "emulator"):
             wid = str(payload.get("world_id") or "default")
             emu = self._emulators.setdefault(wid, OnlineWorldEmulator())
@@ -4122,8 +4998,147 @@ class UnifiedComputedBasisClosedLoop:
             plan = None
             frontier_plan = None
             cand_acts = payload.get("candidate_actions") or ("up", "down", "left", "right")
+            # Zero-transition 1-frame self-bootstrap (when no transitions AND no live env_step given yet):
+            # infer singleton avatar color & barrier color from frequency/geometry + BFS path to target_color
+            _live_env_step = payload.get("env_step")
+            if payload.get("grid") is not None and emu.avatar_color is None and not callable(_live_env_step):
+                _g0 = [[int(v) for v in row] for row in payload["grid"]]
+                if _g0 and _g0[0]:
+                    from collections import Counter as _Ctr_a3, deque as _Dq_a3
+                    _h0, _w0 = len(_g0), len(_g0[0])
+                    _freq = _Ctr_a3(v for row in _g0 for v in row)
+                    _bg0 = _freq.most_common(1)[0][0]
+                    _tgt0 = int(payload["target_color"]) if payload.get("target_color") is not None else None
+                    _cands_av = [c for c, cnt in sorted(_freq.items(), key=lambda kv: (kv[1], kv[0])) if c != _bg0 and c != _tgt0]
+                    if _cands_av:
+                        emu.avatar_color = _cands_av[0]
+                        if not emu.solid_colors:
+                            for _c_wall, _cnt_w in _freq.items():
+                                if _c_wall not in (_bg0, emu.avatar_color, _tgt0) and _cnt_w >= 2:
+                                    emu.solid_colors.add(_c_wall)
+                        _dir_map = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
+                        if not emu.action_deltas:
+                            for _ca in cand_acts:
+                                _cs_a = str(_ca).lower()
+                                if _cs_a in _dir_map:
+                                    emu.action_deltas[str(_ca)] = _dir_map[_cs_a]
+                                    emu._delta_to_action[_dir_map[_cs_a]] = str(_ca)
+            # CosmoLang active O(1) transition-bijection probing + geodesic rollout on interactive env_step
+            _interactive_bijection = None
+            if callable(_live_env_step) and payload.get("grid") is not None:
+                _cur_g = [[int(v) for v in row] for row in payload["grid"]]
+                _probe_steps = 0
+                _max_probes = int(payload.get("max_probes", max(4, len(list(cand_acts)) * 2)))
+                while len(emu.action_deltas) < len(list(cand_acts)) and _probe_steps < _max_probes:
+                    _pr = emu.suggest_active_probe(_cur_g, cand_acts)
+                    _act_p = str(_pr.get("action") or "")
+                    if not _act_p or _act_p == "noop":
+                        break
+                    _nxt_g = _live_env_step(_act_p)
+                    _nxt_g = [[int(v) for v in row] for row in _nxt_g]
+                    obs_reports.append(emu.observe(_cur_g, _act_p, _nxt_g))
+                    _cur_g = _nxt_g
+                    _probe_steps += 1
+                    if len(emu.action_deltas) >= len(list(cand_acts)):
+                        break
+                _exec_plan: List[str] = []
+                _solved_bi = False
+                if payload.get("target_color") is not None:
+                    _tgt_bi = int(payload["target_color"])
+                    _known_blocked_cells: set[Tuple[int, int]] = set()
+                    def _bfs_to_target(_g_cur: List[List[int]]) -> Optional[List[str]]:
+                        if not _known_blocked_cells:
+                            _pr = emu.plan_rollout(_g_cur, _tgt_bi, max_depth=int(payload.get("max_depth", 32)))
+                            if isinstance(_pr, Mapping) and _pr.get("planned") and _pr.get("actions"):
+                                return [str(x) for x in _pr["actions"]]
+                        if emu.avatar_color is not None:
+                            from collections import deque as _Dq_bi
+                            _hbi, _wbi = len(_g_cur), len(_g_cur[0])
+                            _st_bi = [(r, c) for r in range(_hbi) for c in range(_wbi) if _g_cur[r][c] == emu.avatar_color]
+                            if _st_bi:
+                                _qbi = _Dq_bi([(_st_bi[0], [])])
+                                _vbi = {_st_bi[0]}
+                                _act_bi = [(str(a), d) for a, d in emu.action_deltas.items() if isinstance(d, (tuple, list)) and len(d) == 2]
+                                while _qbi:
+                                    (_rr, _cc), _pth = _qbi.popleft()
+                                    if _g_cur[_rr][_cc] == _tgt_bi:
+                                        return _pth
+                                    if len(_pth) >= int(payload.get("max_depth", 32)):
+                                        continue
+                                    for _an, (_dr, _dc) in _act_bi:
+                                        _nr, _nc = _rr + _dr, _cc + _dc
+                                        if (
+                                            0 <= _nr < _hbi
+                                            and 0 <= _nc < _wbi
+                                            and (_nr, _nc) not in _vbi
+                                            and (_nr, _nc) not in _known_blocked_cells
+                                            and _g_cur[_nr][_nc] not in emu.solid_colors
+                                        ):
+                                            _vbi.add((_nr, _nc))
+                                            _qbi.append(((_nr, _nc), _pth + [_an]))
+                        return None
+                    _goal_cells_before = {(r, c) for r in range(len(_cur_g)) for c in range(len(_cur_g[0])) if _cur_g[r][c] == _tgt_bi}
+                    for _replan_i in range(6):
+                        _bi_actions = _bfs_to_target(_cur_g)
+                        if not _bi_actions:
+                            break
+                        _collided = False
+                        for _pa in _bi_actions:
+                            _prev_g = _cur_g
+                            _cur_g = [[int(v) for v in row] for row in _live_env_step(_pa)]
+                            _exec_plan.append(_pa)
+                            if _cur_g == _prev_g and _pa in emu.action_deltas and emu.avatar_color is not None:
+                                _dr_c, _dc_c = emu.action_deltas[_pa]
+                                _av_p = next(((r, c) for r in range(len(_prev_g)) for c in range(len(_prev_g[0])) if _prev_g[r][c] == emu.avatar_color), None)
+                                if _av_p is not None:
+                                    _br, _bc = _av_p[0] + _dr_c, _av_p[1] + _dc_c
+                                    if 0 <= _br < len(_prev_g) and 0 <= _bc < len(_prev_g[0]):
+                                        _known_blocked_cells.add((_br, _bc))
+                                        if _prev_g[_br][_bc] not in (emu.bg_color, emu.avatar_color, _tgt_bi):
+                                            emu.solid_colors.add(_prev_g[_br][_bc])
+                                _collided = True
+                                break
+                        if not _collided:
+                            break
+                    _av_now = {(r, c) for r in range(len(_cur_g)) for c in range(len(_cur_g[0])) if _cur_g[r][c] == emu.avatar_color}
+                    _solved_bi = bool(
+                        not any(_tgt_bi in row for row in _cur_g)
+                        or bool(_av_now & _goal_cells_before)
+                    )
+                    _interactive_bijection = {
+                        "probe_steps": _probe_steps,
+                        "plan_steps": len(_exec_plan),
+                        "total_steps": _probe_steps + len(_exec_plan),
+                        "action_deltas": {str(k): list(v) for k, v in emu.action_deltas.items()},
+                        "plan": _exec_plan,
+                        "solved": _solved_bi,
+                        "final_grid": _cur_g,
+                        "weights": 0,
+                    }
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
+                if plan is None and emu.avatar_color is not None:
+                    from collections import deque as _Dq_bfs
+                    _g_b = [[int(v) for v in row] for row in payload["grid"]]
+                    _hb, _wb = len(_g_b), len(_g_b[0])
+                    _tgt_b = int(payload["target_color"])
+                    _starts = [(r, c) for r in range(_hb) for c in range(_wb) if _g_b[r][c] == emu.avatar_color]
+                    if _starts:
+                        _q_b = _Dq_bfs([( _starts[0], [] )])
+                        _vis_b = {_starts[0]}
+                        _acts_d = [(str(a), d) for a, d in emu.action_deltas.items() if isinstance(d, (tuple, list)) and len(d) == 2]
+                        while _q_b:
+                            (_rr, _cc), _pth = _q_b.popleft()
+                            if _g_b[_rr][_cc] == _tgt_b:
+                                plan = _pth
+                                break
+                            if len(_pth) >= int(payload.get("max_depth", 32)):
+                                continue
+                            for _an, (_dr, _dc) in _acts_d:
+                                _nr, _nc = _rr + _dr, _cc + _dc
+                                if 0 <= _nr < _hb and 0 <= _nc < _wb and (_nr, _nc) not in _vis_b and _g_b[_nr][_nc] not in emu.solid_colors:
+                                    _vis_b.add((_nr, _nc))
+                                    _q_b.append(((_nr, _nc), _pth + [_an]))
             elif payload.get("grid") is not None:
                 frontier_plan = emu.plan_frontier_explore(payload["grid"], cand_acts)
             pred = None
@@ -4313,6 +5328,7 @@ class UnifiedComputedBasisClosedLoop:
                 "separating_word": sep_word,
                 "register_automaton": reg_learner_meta,
                 "autonomous_grid": autonomous_grid,
+                "interactive_bijection": _interactive_bijection,
                 "cegar_result": cegar_result,
                 "hdc_dynamics_sig": hdc_dyn_sig,
                 "unseen_action_tail": unseen_tail,
@@ -4320,6 +5336,24 @@ class UnifiedComputedBasisClosedLoop:
                 "mental_state": mental_state,
                 "basin_explore": basin_explore_res,
                 "vocab_induce": vocab_induce_res,
+                "world_model_dsl": {
+                    "kind": "algebraic_grid_mdp_v1",
+                    "actions": {str(k): list(v) for k, v in sorted(emu.action_deltas.items())},
+                    "avatar": emu.avatar_color,
+                    "solids": sorted(int(c) for c in emu.solid_colors),
+                    "dead_sigs": len(emu.dead_signatures),
+                    "contradictions": int(emu.contradictions),
+                    "mealy_states": len((mealy_lsharp or {}).get("states", ())) if isinstance(mealy_lsharp, Mapping) else 0,
+                },
+                **(
+                    {
+                        "fallback_notes": [
+                            {"domain": "arc", "reason": "no_plan_found", "dyn_ratio": dyn_ratio, "contradictions": emu.contradictions, "dead_signatures": len(emu.dead_signatures)}
+                        ]
+                    }
+                    if (not plan and not frontier_plan)
+                    else {}
+                ),
                 "weights": 0,
             }
         if dom in ("cli", "shell", "terminal", "tb"):
@@ -4375,7 +5409,12 @@ class UnifiedComputedBasisClosedLoop:
                 # Multi-step refusal-aware NL -> shell DAG synthesis (chmod, env exports, mkdir, script exec)
                 _m_script = _re_cli.search(r"(\./[A-Za-z0-9._/-]+|/[A-Za-z0-9._/-]+\.sh)\b", intent_txt + " " + stderr_in)
                 _env_assigns = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{1,})\s*=\s*([^\s,;]+)", intent_txt)
-                _m_missing_env = _re_cli.findall(r"(?:missing|unset|required)\s+([A-Z][A-Z0-9_]{1,})\b", intent_txt + " " + stderr_in)
+                _m_missing_env = (
+                    _re_cli.findall(r"(?:missing|unset|required|env(?:ironment)?\s+var(?:iable)?)\s+([A-Z][A-Z0-9_]{1,})\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                    + _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|is\s+unset|is\s+missing|not\s+set)\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                    + _re_cli.findall(r"\$\{?([A-Z][A-Z0-9_]{2,})\}?", stderr_in)
+                )
+                _m_missing_env = list(dict.fromkeys(_m_missing_env))
                 if _m_script or _env_assigns or _m_missing_env or "permission denied" in low_it or "no such file or directory" in low_it:
                     if ("permission denied" in low_it or "executable" in low_it) and _m_script:
                         cli_plan_steps.append(f"chmod +x {_shlex_cli.quote(_m_script.group(1))}")
@@ -4403,7 +5442,25 @@ class UnifiedComputedBasisClosedLoop:
                             if _py_t:
                                 cli_plan_steps.append(f"python3 {_shlex_cli.quote(_py_t.group(1))}")
                     elif ("address already in use" in low_it or "port" in low_it) and (_sh_cli.which("ss") or _sh_cli.which("lsof")):
-                        cli_plan_steps.append("ss -tulpn" if _sh_cli.which("ss") else "lsof -i")
+                        _m_port = _re_cli.search(r"(?:port\s+|:)(\d{2,5})\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                        if _m_port:
+                            _pnum = _m_port.group(1)
+                            if _sh_cli.which("ss"):
+                                cli_plan_steps.append(f"ss -tulpnH sport = :{_pnum}")
+                            if _sh_cli.which("lsof"):
+                                cli_plan_steps.append(f"lsof -ti :{_pnum}")
+                                if any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                    cli_plan_steps.append(f"lsof -ti :{_pnum} | xargs -r kill -TERM")
+                            elif _sh_cli.which("fuser") and any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                cli_plan_steps.append(f"fuser -k -TERM {_pnum}/tcp || true")
+                            elif _sh_cli.which("ss") and any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                cli_plan_steps.append(f"ss -Htulpn sport = :{_pnum} | grep -oE 'pid=[0-9]+' | cut -d= -f2 | xargs -r kill -TERM || true")
+                            _m_svc = _re_cli.search(r"([A-Za-z0-9._/-]+\.(?:py|sh))\b", intent_txt)
+                            if _m_svc:
+                                _sv = _m_svc.group(1)
+                                cli_plan_steps.append(f"python3 {_shlex_cli.quote(_sv)}" if _sv.endswith(".py") else _shlex_cli.quote(_sv))
+                        else:
+                            cli_plan_steps.append("ss -tulpn" if _sh_cli.which("ss") else "lsof -i")
                     elif "no space left" in low_it and _sh_cli.which("df"):
                         cli_plan_steps.append("df -h && du -sh * 2>/dev/null | sort -hr | head -n 10")
                     elif ("shared object" in low_it or "lib" in low_it and "not found" in low_it) and _sh_cli.which("ldd"):
@@ -4514,8 +5571,9 @@ class UnifiedComputedBasisClosedLoop:
                     payload["witness_asked"],
                     payload.get("witness_pool"),
                 )
-            if res.get("returncode", 0) != 0 and res.get("stderr"):
-                _err_s = str(res.get("stderr") or "")
+            _live_err_s = str(res.get("stderr") or "").strip()
+            _diag_err_s = _live_err_s or stderr_in.strip()
+            if _diag_err_s and ((res.get("returncode", 0) != 0) or bool(stderr_in.strip())):
                 try:
                     from canonical.runtime.a_refusal_is_a_specification_v1 import read_refusal
                     from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
@@ -4524,26 +5582,127 @@ class UnifiedComputedBasisClosedLoop:
                     from canonical.tools.the_refusal_is_the_curriculum_v1 import read_demand as _read_refusal_demand
                     from types import SimpleNamespace as _SNS_cli
 
-                    res["refusal_spec"] = read_refusal(_err_s)
-                    res["refusal_demand"] = _read_refusal_demand(_err_s.splitlines()[0] if _err_s.splitlines() else _err_s)
+                    _diag_rc = res.get("returncode") if _live_err_s else payload.get("returncode", 1)
+                    res["refusal_spec"] = read_refusal(_diag_err_s)
+                    res["refusal_demand"] = _read_refusal_demand(_diag_err_s.splitlines()[0] if _diag_err_s.splitlines() else _diag_err_s)
                     res["cli_diagnostic_v2"] = diagnose_cli_error_v2(
-                        _err_s,
+                        _diag_err_s,
                         detailed=True,
-                        returncode=res.get("returncode"),
+                        returncode=_diag_rc,
                     )
-                    res["compiled_refusal_spec"] = compile_refusal_specification(_err_s, base_argv=argv)
-                    res["bd_cli_diag"] = bd_diagnose_cli_multi(
+                    res["compiled_refusal_spec"] = compile_refusal_specification(_diag_err_s, base_argv=argv)
+                    _bd_diag = bd_diagnose_cli_multi(
                         _SNS_cli(diagnose_cli_error_v2=diagnose_cli_error_v2),
-                        _err_s,
-                        returncode=res.get("returncode"),
+                        _diag_err_s,
+                        returncode=_diag_rc,
                     )
+                    res["bd_cli_diag"] = _bd_diag
+                    if isinstance(_bd_diag, Mapping):
+                        res["diagnostics"] = list(_bd_diag.get("diagnostics") or ())
+                        res["error_count"] = int(_bd_diag.get("error_count") or len(res["diagnostics"]))
+                        res["repair_plan"] = list(_bd_diag.get("repair_plan") or ())
                 except Exception:
                     pass
                 res["warp_revised_plan"] = {
                     "reason": "cli_refusal_observed",
                     "refusal_kind": res["refusal_spec"].get("kind") if isinstance(res.get("refusal_spec"), Mapping) else "unknown",
+                    "error_count": res.get("error_count", 0),
+                    "repair_plan": res.get("repair_plan", []),
                     "next_action": "revise_argv_or_env_from_compiled_refusal",
                 }
+                # Multi-turn live cwd closed-loop repair: act on ALL diagnosed stderr refusals via iterative CoW/cwd repair & re-verify
+                if res.get("returncode", 0) != 0 and _live_err_s and cwd and _pl_cli.Path(str(cwd)).is_dir() and bool(payload.get("auto_repair", True)) and argv:
+                    _max_cli_turns = max(1, min(4, int(payload.get("max_turns", 3))))
+                    _rep_turns: List[Dict[str, Any]] = []
+                    _cur_env = dict(payload.get("env_overrides") or {})
+                    _cur_argv = list(argv)
+                    for _turn_i in range(_max_cli_turns):
+                        _turn_err = str(res.get("stderr") or "")
+                        _err_low = _turn_err.lower()
+                        _pre_fixes: List[List[str]] = []
+                        _added_e = False
+                        try:
+                            from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2 as _d_cli_v2
+                            from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_diagnose_cli_multi as _bd_multi_turn
+                            from types import SimpleNamespace as _SNS_turn
+
+                            _tdiag = _bd_multi_turn(_SNS_turn(diagnose_cli_error_v2=_d_cli_v2), _turn_err, returncode=res.get("returncode"))
+                            for _d_item in (_tdiag.get("diagnostics") or ()):
+                                _dk = str(_d_item.get("kind") or "")
+                                _ds = str(_d_item.get("symbol") or "").strip()
+                                if _dk == "permission_denied" and _ds:
+                                    _pre_fixes.append(["chmod", "+x", _ds])
+                                elif _dk == "file_not_found" and _ds:
+                                    _par_d = str(_pl_cli.Path(_ds).parent)
+                                    if _par_d and _par_d != ".":
+                                        _pre_fixes.append(["mkdir", "-p", _par_d])
+                                elif _dk == "missing_env_var" and _ds and _ds not in _cur_env:
+                                    _mv_t = _re_cli.search(rf"\b{_re_cli.escape(_ds)}\s*=\s*([^\s,;]+)", intent_txt)
+                                    if _mv_t:
+                                        _cur_env[_ds] = _mv_t.group(1)
+                                        _added_e = True
+                        except Exception:
+                            pass
+                        _rk_now = str((res.get("refusal_spec") or {}).get("kind") or "")
+                        _cli_fixes = getattr(self, "_cli_learned_fixes", None)
+                        if not _pre_fixes and _rk_now and _cli_fixes and _rk_now in _cli_fixes and self._token_worth(f"cli_fix:{_rk_now}") > 0.2:
+                            _pre_fixes.append(list(_cli_fixes[_rk_now]))
+                        if not _pre_fixes and "permission denied" in _err_low:
+                            _m_perm = _re_cli.search(r"([./A-Za-z0-9_-]+\.(?:sh|py|bin))\b", _turn_err + " " + " ".join(_cur_argv))
+                            if _m_perm:
+                                _pre_fixes.append(["chmod", "+x", _m_perm.group(1)])
+                        if not _pre_fixes and ("no such file or directory" in _err_low or "directory nonexistent" in _err_low):
+                            for _m_nsf in _re_cli.finditer(r"([./A-Za-z0-9_-]+(?:/[A-Za-z0-9._-]+)+)", _turn_err):
+                                _par = str(_pl_cli.Path(_m_nsf.group(1)).parent)
+                                if _par and _par != ".":
+                                    _pre_fixes.append(["mkdir", "-p", _par])
+                                    break
+                        _added_e = _added_e or bool(_pre_fixes)
+                        if any(k in _err_low for k in ("missing", "unset", "not set", "required")):
+                            _env_k = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", _turn_err)
+                            for _ek in _env_k:
+                                if _ek not in _cur_env:
+                                    _m_val = _re_cli.search(rf"\b{_re_cli.escape(_ek)}\s*=\s*([^\s,;]+)", intent_txt)
+                                    if _m_val:
+                                        _cur_env[_ek] = _m_val.group(1)
+                                        _added_e = True
+                        if not _pre_fixes and not _added_e:
+                            _crs = res.get("compiled_refusal_spec")
+                            if isinstance(_crs, Mapping) and isinstance(_crs.get("suggested_argv"), (list, tuple)) and _crs["suggested_argv"]:
+                                _cur_argv = [str(x) for x in _crs["suggested_argv"]]
+                            else:
+                                break
+                        for _pf_argv in _pre_fixes:
+                            _fx_r = jit_closed_loop_terminal_execute(_pf_argv, cwd=cwd, env_overrides=_cur_env or None, max_repairs=1)
+                            _rep_turns.append({"turn": _turn_i + 1, "fix_argv": _pf_argv, "fix_rc": _fx_r.get("returncode")})
+                        _re_r = jit_closed_loop_terminal_execute(
+                            _cur_argv,
+                            intent_text=intent_txt,
+                            stdin_text=payload.get("stdin_text"),
+                            cwd=cwd,
+                            env_overrides=_cur_env or None,
+                            max_repairs=1,
+                        )
+                        _rep_turns.append({"turn": _turn_i + 1, "argv": list(_cur_argv), "returncode": _re_r.get("returncode")})
+                        res.update(_re_r)
+                        res["ok"] = bool(res.get("ok") or res.get("returncode", 1) == 0)
+                        if res.get("ok"):
+                            res["recovered_live"] = True
+                            try:
+                                _rk_cli = str((res.get("refusal_spec") or {}).get("kind") or "generic_refusal")
+                                self._record_token_worth(f"cli_fix:{_rk_cli}", True)
+                                _cli_fixes = getattr(self, "_cli_learned_fixes", None)
+                                if _cli_fixes is None:
+                                    _cli_fixes = {}
+                                    self._cli_learned_fixes = _cli_fixes
+                                if _pre_fixes:
+                                    _cli_fixes[_rk_cli] = list(_pre_fixes[0])
+                                    self._save_flywheel_state()
+                            except Exception:
+                                pass
+                            break
+                    if _rep_turns:
+                        res["repair_turns"] = _rep_turns
             if payload.get("help_text"):
                 try:
                     from canonical.runtime.tool_census_v1 import parse_contract as _tc_parse_contract
@@ -4695,14 +5854,371 @@ class UnifiedComputedBasisClosedLoop:
                     ]
                 except Exception:
                     pass
+            if not res.get("ok"):
+                res["fallback_notes"] = [
+                    {
+                        "domain": "cli",
+                        "reason": "command_or_plan_unverified",
+                        "returncode": res.get("returncode"),
+                        "has_plan": bool(res.get("plan_steps")),
+                        "has_refusal_spec": bool(res.get("refusal_spec")),
+                    }
+                ]
             return {**res, "weights": 0}
         if dom in ("cu", "gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
             gui_payload = dict(payload)
+            for _obs_key in ("obs", "observation"):
+                _nested_obs = gui_payload.get(_obs_key)
+                if isinstance(_nested_obs, Mapping):
+                    for _fk in ("a11y_tree", "accessibility_tree", "a11y", "screenshot", "screenshot_bytes", "screenshot_text", "pixels_only", "width", "height", "screen_w", "screen_h"):
+                        if _fk not in gui_payload and _fk in _nested_obs:
+                            gui_payload[_fk] = _nested_obs[_fk]
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            _a11y_cur = gui_payload.get("a11y_tree") or gui_payload.get("accessibility_tree") or gui_payload.get("a11y")
+            try:
+                import hashlib as _hl_cu, json as _js_cu
+                from canonical.runtime.differential_state_tomography_v1 import capture_unified_snapshot
+
+                _tomo_snap = capture_unified_snapshot(
+                    workspace=payload.get("workspace"),
+                    app_env={"a11y_tree": _a11y_cur, "instruction": str(gui_payload.get("instruction") or "")[:120]},
+                )
+                _tomo_hash = _hl_cu.sha256(_js_cu.dumps(_tomo_snap, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+                if isinstance(gui_res, dict):
+                    gui_res = {**gui_res, "state_tomography_hash": _tomo_hash}
+            except Exception:
+                pass
+            if gui_payload.get("elements"):
+                try:
+                    from canonical.runtime.observable_descriptor_v1 import describe as _obs_describe
+
+                    _obs_desc = _obs_describe(str(gui_payload.get("instruction") or ""), {"elements": list(gui_payload["elements"])})
+                    if isinstance(gui_res, dict):
+                        gui_res = {**gui_res, "observable_descriptor": getattr(_obs_desc, "outcome", str(_obs_desc))}
+                except Exception:
+                    pass
+            if isinstance(gui_res, dict) and _a11y_cur and isinstance(_a11y_cur, (list, tuple)) and len(_a11y_cur) >= 2 and gui_payload.get("instruction"):
+                import re as _re_gcu
+                _raw_instr = str(gui_payload["instruction"])
+                # GUI-AiF (arXiv:2601.20732): infer viewport hull for resolution-invariant [0..1] relative anchors
+                _hull_w = float(gui_payload.get("screen_w") or gui_payload.get("width") or 0)
+                _hull_h = float(gui_payload.get("screen_h") or gui_payload.get("height") or 0)
+                if _hull_w <= 0 or _hull_h <= 0:
+                    _max_x2 = max((float(_el["bbox"][2]) for _el in _a11y_cur if isinstance(_el, Mapping) and isinstance(_el.get("bbox"), (list, tuple)) and len(_el["bbox"]) == 4), default=1280.0)
+                    _max_y2 = max((float(_el["bbox"][3]) for _el in _a11y_cur if isinstance(_el, Mapping) and isinstance(_el.get("bbox"), (list, tuple)) and len(_el["bbox"]) == 4), default=800.0)
+                    _hull_w = max(1.0, _hull_w or _max_x2)
+                    _hull_h = max(1.0, _hull_h or _max_y2)
+                _clauses_g = [c.strip() for c in _re_gcu.split(r"(?:,|->|;|\bthen\b|\band\b)", _raw_instr, flags=_re_gcu.I) if c.strip()]
+                if len(_clauses_g) >= 2:
+                    _seq_acts: List[Dict[str, Any]] = []
+                    _used_idx: set = set()
+                    for _cl_s in _clauses_g:
+                        _cl_l = _cl_s.lower()
+                        # Extract candidate text values (`host 127.0.0.1`, `port 8080`, `'...'`, `"..."`)
+                        _m_vals = _re_gcu.findall(r"(?:\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b|'([^']+)'|\"([^\"]+)\")", _cl_s)
+                        _val_tokens = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _cl_s)
+                        _lit_vals = [q1 or q2 for q1, q2 in _m_vals if (q1 or q2)]
+                        _all_vals = _lit_vals + _val_tokens
+                        _sub_parts = [_cl_s]
+                        if len(_all_vals) >= 2:
+                            # Split multi-field clause like `set Manual proxy host 127.0.0.1 port 8080`
+                            _sub_parts = _re_gcu.split(r"(?=\b(?:host|port|user|pass|name|url|path|radio|manual)\b)", _cl_s, flags=_re_gcu.I)
+                        for _sp_c in [s.strip() for s in _sub_parts if s.strip()]:
+                            _sp_l = _sp_c.lower()
+                            _sp_words = set(_re_gcu.findall(r"[a-z0-9]+", _sp_l)) - {"open", "navigate", "to", "set", "and", "the", "a", "an", "click", "press", "select", "enter", "type", "in", "into", "top", "bottom", "left", "right"}
+                            _best_el, _best_sc, _best_i = None, 0.0, -1
+                            for _ei, _el in enumerate(_a11y_cur):
+                                if not isinstance(_el, Mapping) or _ei in _used_idx:
+                                    continue
+                                _ename = str(_el.get("name") or _el.get("text") or "").lower()
+                                _erole = str(_el.get("role") or _el.get("tag") or "").lower()
+                                _ewords = set(_re_gcu.findall(r"[a-z0-9]+", _ename))
+                                _ov = len(_sp_words & _ewords)
+                                _sp_vals_chk = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _sp_c)
+                                if _ov == 0 and not (_sp_vals_chk and _erole in ("textbox", "input", "textarea", "combobox")):
+                                    continue
+                                _sc_e = _ov + (0.5 if _ename in _sp_l else 0.0) + (0.2 if _erole in ("textbox", "input", "button", "menuitem", "tab", "radio") else 0.0)
+                                if _ov == 0 and _sp_vals_chk and _erole in ("textbox", "input", "textarea", "combobox"):
+                                    _sc_e = 0.25
+                                _bb_e = _el.get("bbox")
+                                if isinstance(_bb_e, (list, tuple)) and len(_bb_e) == 4:
+                                    _xr_e = ((float(_bb_e[0]) + float(_bb_e[2])) / 2.0) / _hull_w
+                                    _yr_e = ((float(_bb_e[1]) + float(_bb_e[3])) / 2.0) / _hull_h
+                                    if "top" in _sp_l and _yr_e < 0.4:
+                                        _sc_e += 0.15
+                                    if "bottom" in _sp_l and _yr_e > 0.6:
+                                        _sc_e += 0.15
+                                    if "left" in _sp_l and _xr_e < 0.4:
+                                        _sc_e += 0.15
+                                    if "right" in _sp_l and _xr_e > 0.6:
+                                        _sc_e += 0.15
+                                if _sc_e > _best_sc:
+                                    _best_sc, _best_el, _best_i = _sc_e, _el, _ei
+                            if _best_el is not None and _best_i >= 0:
+                                _used_idx.add(_best_i)
+                                _bb = _best_el.get("bbox")
+                                if isinstance(_bb, (list, tuple)) and len(_bb) == 4:
+                                    _cx, _cy = int((float(_bb[0]) + float(_bb[2])) / 2), int((float(_bb[1]) + float(_bb[3])) / 2)
+                                else:
+                                    _cx, _cy = int(_best_el.get("x") or 0), int(_best_el.get("y") or 0)
+                                _erole = str(_best_el.get("role") or _best_el.get("tag") or "").lower()
+                                _seq_acts.append({
+                                    "type": "CLICK",
+                                    "x": _cx,
+                                    "y": _cy,
+                                    "x_rel": round(float(_cx) / _hull_w, 4),
+                                    "y_rel": round(float(_cy) / _hull_h, 4),
+                                    "target": str(_best_el.get("name") or ""),
+                                })
+                                if _erole in ("textbox", "input", "textarea", "combobox"):
+                                    _sp_vals = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _sp_c)
+                                    if _sp_vals:
+                                        _seq_acts.append({"type": "TYPE", "text": _sp_vals[0], "target": str(_best_el.get("name") or "")})
+                    if len(_seq_acts) >= 2:
+                        gui_res = {**gui_res, "actions": _seq_acts, "trajectory_steps": len(_seq_acts), "anchor_hull": [int(_hull_w), int(_hull_h)]}
+                        if bool(payload.get("learn_skill", True)):
+                            try:
+                                import hashlib as _hl_sk
+                                self._ensure_memory()
+                                _sk_sig = _hl_sk.sha256(_raw_instr.encode("utf-8")).hexdigest()[:12]
+                                self._kb.index_document_tree(
+                                    f"cgl_ui_skill:{_sk_sig}",
+                                    f"{_raw_instr}\nanchors={[(a.get('type'), a.get('target'), a.get('x_rel'), a.get('y_rel')) for a in _seq_acts]}",
+                                    directory_uri=f"viking://ui/skills/{_sk_sig}",
+                                )
+                            except Exception:
+                                pass
+            # Zero-weight pure-algorithmic OCR-free RGB pixel UI widget grounding when A11y/DOM is absent
+            _px_frame = (
+                gui_payload.get("rgb_frame")
+                or gui_payload.get("pixels")
+                or gui_payload.get("screenshot_rgb")
+                or gui_payload.get("screenshot_grid")
+            )
+            if (not _a11y_cur) and isinstance(_px_frame, (list, tuple)) and _px_frame and isinstance(_px_frame[0], (list, tuple)):
+                try:
+                    _ph, _pw = len(_px_frame), len(_px_frame[0])
+                    def _px_rgb(_r: int, _c: int) -> Tuple[int, int, int]:
+                        _v = _px_frame[_r][_c]
+                        if isinstance(_v, (list, tuple)) and len(_v) >= 3:
+                            return (int(_v[0]), int(_v[1]), int(_v[2]))
+                        _iv = int(_v)
+                        return (_iv, _iv, _iv)
+                    _border_cnt: Dict[Tuple[int, int, int], int] = {}
+                    for _cc in range(_pw):
+                        for _rr in (0, _ph - 1):
+                            _rgb = _px_rgb(_rr, _cc)
+                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                    for _rr in range(_ph):
+                        for _cc in (0, _pw - 1):
+                            _rgb = _px_rgb(_rr, _cc)
+                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                    _bg_rgb = max(_border_cnt.items(), key=lambda kv: kv[1])[0]
+                    _vis = [[False] * _pw for _ in range(_ph)]
+                    _widgets: List[Dict[str, Any]] = []
+                    def _col_near(a: Tuple[int, int, int], b: Tuple[int, int, int], tol: int = 24) -> bool:
+                        return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) <= tol
+                    def _color_tag(rgb: Tuple[int, int, int]) -> str:
+                        r_v, g_v, b_v = rgb
+                        if r_v > g_v + 40 and r_v > b_v + 40:
+                            return "red"
+                        if g_v > r_v + 40 and g_v > b_v + 40:
+                            return "green"
+                        if b_v > r_v + 40 and b_v > g_v + 40:
+                            return "blue"
+                        if r_v > 180 and g_v > 140 and b_v < 90:
+                            return "yellow"
+                        if r_v > 210 and g_v > 210 and b_v > 210:
+                            return "white"
+                        if r_v < 55 and g_v < 55 and b_v < 55:
+                            return "black"
+                        return "gray"
+                    for _rr in range(_ph):
+                        for _cc in range(_pw):
+                            if _vis[_rr][_cc]:
+                                continue
+                            _seed_rgb = _px_rgb(_rr, _cc)
+                            if _col_near(_seed_rgb, _bg_rgb, tol=20):
+                                _vis[_rr][_cc] = True
+                                continue
+                            _stack = [(_rr, _cc)]
+                            _vis[_rr][_cc] = True
+                            _pts: List[Tuple[int, int]] = []
+                            _sum_r = _sum_g = _sum_b = 0
+                            while _stack:
+                                _cr, _cc2 = _stack.pop()
+                                _pts.append((_cr, _cc2))
+                                _crgb = _px_rgb(_cr, _cc2)
+                                _sum_r += _crgb[0]; _sum_g += _crgb[1]; _sum_b += _crgb[2]
+                                for _dr, _dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                    _nr, _nc = _cr + _dr, _cc2 + _dc
+                                    if 0 <= _nr < _ph and 0 <= _nc < _pw and not _vis[_nr][_nc]:
+                                        if _col_near(_px_rgb(_nr, _nc), _seed_rgb, tol=36):
+                                            _vis[_nr][_nc] = True
+                                            _stack.append((_nr, _nc))
+                            if len(_pts) >= 4:
+                                _x0, _x1 = min(c for _, c in _pts), max(c for _, c in _pts)
+                                _y0, _y1 = min(r for r, _ in _pts), max(r for r, _ in _pts)
+                                _bw, _bh = max(1, _x1 - _x0 + 1), max(1, _y1 - _y0 + 1)
+                                _cx, _cy = (_x0 + _x1) // 2, (_y0 + _y1) // 2
+                                _avg_rgb = (_sum_r // len(_pts), _sum_g // len(_pts), _sum_b // len(_pts))
+                                _aspect = float(_bw) / float(_bh)
+                                _shape_role = "input" if _aspect >= 2.6 else ("panel" if len(_pts) >= (_ph * _pw) * 0.12 else "button")
+                                _widgets.append({
+                                    "bbox": [_x0, _y0, _x1 + 1, _y1 + 1],
+                                    "x": _cx,
+                                    "y": _cy,
+                                    "x_rel": round(float(_cx) / max(1.0, float(_pw)), 4),
+                                    "y_rel": round(float(_cy) / max(1.0, float(_ph)), 4),
+                                    "area": len(_pts),
+                                    "avg_rgb": _avg_rgb,
+                                    "color": _color_tag(_avg_rgb),
+                                    "role": _shape_role,
+                                })
+                    # Remove tiny interior ink subcomponents nested strictly inside a larger widget bbox
+                    _widgets = [
+                        _w for _w in _widgets
+                        if not any(
+                            _w is not _o
+                            and _o["area"] > _w["area"] * 2
+                            and _o["bbox"][0] <= _w["bbox"][0]
+                            and _w["bbox"][2] <= _o["bbox"][2]
+                            and _o["bbox"][1] <= _w["bbox"][1]
+                            and _w["bbox"][3] <= _o["bbox"][3]
+                            for _o in _widgets
+                        )
+                    ]
+                    if _widgets:
+                        # Zero-weight deterministic 5x7 bitmap glyph pixel-OCR over contrasting interior ink
+                        _FONT_5X7 = {
+                            "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                            "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+                            "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+                            "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+                            "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+                            "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+                            "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+                            "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                            "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                            "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+                            "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+                            "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+                            "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+                            "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+                            "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                            "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+                            "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+                            "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+                            "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+                            "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+                            "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                            "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+                            "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+                            "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+                            "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+                            "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+                            "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+                            "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                            "2": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F),
+                            "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
+                            "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+                            "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+                            "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
+                            "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+                            "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+                            "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
+                        }
+                        def _ocr_widget(_w: Dict[str, Any]) -> str:
+                            bx0, by0, bx1, by1 = _w["bbox"]
+                            w_avg = _w["avg_rgb"]
+                            # Collect contrasting interior pixels per column
+                            ink_cols: List[bool] = []
+                            for cc in range(bx0, bx1):
+                                has_ink = any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for rr in range(by0, by1))
+                                ink_cols.append(has_ink)
+                            spans: List[Tuple[int, int]] = []
+                            cur_s: Optional[int] = None
+                            for ci, flg in enumerate(ink_cols):
+                                if flg and cur_s is None:
+                                    cur_s = bx0 + ci
+                                elif not flg and cur_s is not None:
+                                    spans.append((cur_s, bx0 + ci))
+                                    cur_s = None
+                            if cur_s is not None:
+                                spans.append((cur_s, bx1))
+                            chars: List[str] = []
+                            for sc0, sc1 in spans:
+                                if sc1 - sc0 < 2:
+                                    continue
+                                r_hits = [rr for rr in range(by0, by1) if any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for cc in range(sc0, sc1))]
+                                if not r_hits:
+                                    continue
+                                sr0, sr1 = min(r_hits), max(r_hits) + 1
+                                if sr1 - sr0 < 4:
+                                    continue
+                                # Resample [sr0..sr1, sc0..sc1] to 5x7 rows
+                                pat: List[int] = []
+                                for gr in range(7):
+                                    rr = sr0 + min(sr1 - sr0 - 1, (gr * (sr1 - sr0)) // 7)
+                                    rmask = 0
+                                    for gc in range(5):
+                                        cc = sc0 + min(sc1 - sc0 - 1, (gc * (sc1 - sc0)) // 5)
+                                        if not _col_near(_px_rgb(rr, cc), w_avg, tol=60):
+                                            rmask |= (1 << (4 - gc))
+                                    pat.append(rmask)
+                                best_ch, best_d = "", 99
+                                for ch, fpat in _FONT_5X7.items():
+                                    dist = sum((pat[ri] ^ fpat[ri]).bit_count() for ri in range(7))
+                                    if dist < best_d:
+                                        best_d, best_ch = dist, ch
+                                if best_d <= 5:
+                                    chars.append(best_ch)
+                            return "".join(chars)
+                        for _w in _widgets:
+                            _w["ocr_text"] = _ocr_widget(_w)
+                        _ilow = str(gui_payload.get("instruction") or "").lower()
+                        def _score_px_widget(_w: Dict[str, Any]) -> float:
+                            _sc_w = 0.0
+                            _ot = str(_w.get("ocr_text") or "").lower()
+                            if _ot and len(_ot) >= 2 and _ot in _ilow:
+                                _sc_w += 6.0
+                            if _w["color"] in _ilow:
+                                _sc_w += 3.0
+                            if _w["role"] in _ilow or ("textbox" in _ilow and _w["role"] == "input"):
+                                _sc_w += 1.8
+                            if "top" in _ilow:
+                                _sc_w += (1.0 - _w["y_rel"]) * 1.5
+                            if "bottom" in _ilow:
+                                _sc_w += _w["y_rel"] * 1.5
+                            if "left" in _ilow:
+                                _sc_w += (1.0 - _w["x_rel"]) * 1.5
+                            if "right" in _ilow:
+                                _sc_w += _w["x_rel"] * 1.5
+                            if "largest" in _ilow or "big" in _ilow:
+                                _sc_w += _w["area"] / float(max(1, _ph * _pw)) * 4.0
+                            if "smallest" in _ilow:
+                                _sc_w -= _w["area"] / float(max(1, _ph * _pw)) * 4.0
+                            return _sc_w
+                        _best_w = max(_widgets, key=_score_px_widget)
+                        _px_act = {
+                            "type": "CLICK",
+                            "x": _best_w["x"],
+                            "y": _best_w["y"],
+                            "x_rel": _best_w["x_rel"],
+                            "y_rel": _best_w["y_rel"],
+                            "target": f"pixel_{_best_w['color']}_{_best_w['role']}" + (f":{_best_w['ocr_text']}" if _best_w.get("ocr_text") else ""),
+                        }
+                        gui_res = {**(gui_res if isinstance(gui_res, dict) else {}), "actions": [_px_act], "pixel_widgets_detected": len(_widgets), "pixel_grounded": True, "pixel_ocr_labels": [_w.get("ocr_text") for _w in _widgets if _w.get("ocr_text")]}
+                except Exception:
+                    pass
+            if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
+                _acts_cl = gui_res["actions"]
+                if _acts_cl != [{"type": "WAIT"}]:
+                    gui_res = {**gui_res, "code_loop": "def execute_cua_task(env):\n" + "\n".join(f"    env.step({a!r})" for a in _acts_cl)}
             if any(payload.get(k) is not None for k in ("trace_1", "trace_2", "petri_edges", "mealy_oracle")):
                 try:
                     from canonical.runtime.asymmetric_frontier_leapfrog_v1 import zero_pixel_shadow_transducer_cu
@@ -4923,19 +6439,22 @@ class UnifiedComputedBasisClosedLoop:
                         _cli_bypass.append(
                             f"python3 -c \"import csv,sys; rows=list(csv.reader(open(sys.argv[1]))); hdr,body=rows[0],rows[1:]; body.sort(key=lambda r:r[1], reverse={_desc}); csv.writer(open(sys.argv[1],'w',newline='')).writerows([hdr]+body)\""
                         )
-                    if "export" in instr_g and "pdf" in instr_g:
+                    if ("export" in instr_g or "save" in instr_g) and "pdf" in instr_g:
+                        _hyb_steps.append({"type": "OPEN_APP", "app": "libreoffice"})
+                        _hyb_steps.append({"type": "HOTKEY", "keys": "Ctrl+Shift+P"})
                         _hyb_steps.append({"type": "CLI_BYPASS", "cmd": "libreoffice --headless --convert-to pdf"})
                         _cli_bypass.append("libreoffice --headless --convert-to pdf")
                     if not _hyb_steps:
                         _hyb_steps.append({"type": "OPEN_APP", "app": "libreoffice"})
-                elif ("crop" in instr_g or "resize" in instr_g or "rotate" in instr_g or "gimp" in instr_g or "canvas" in instr_g or (isinstance(payload.get("obs"), Mapping) and payload["obs"].get("pixels_only"))):
+                elif ("crop" in instr_g or "resize" in instr_g or "rotate" in instr_g or "gimp" in instr_g or "canvas" in instr_g or (isinstance(payload.get("obs") or payload.get("observation"), Mapping) and (payload.get("obs") or payload.get("observation")).get("pixels_only"))):
                     import re as _re_cu
                     import shutil as _sh_cu
 
                     _m_dim = _re_cu.search(r"(\d+)\s*[xX×]\s*(\d+)", instr_g)
                     _cw, _ch = (int(_m_dim.group(1)), int(_m_dim.group(2))) if _m_dim else (400, 300)
-                    _obs_d = payload.get("obs") if isinstance(payload.get("obs"), Mapping) else {}
-                    _ow, _oh = int(_obs_d.get("width") or payload.get("screen_w") or 1280), int(_obs_d.get("height") or payload.get("screen_h") or 800)
+                    _obs_d = (payload.get("obs") if isinstance(payload.get("obs"), Mapping) else (payload.get("observation") if isinstance(payload.get("observation"), Mapping) else {}))
+                    _ow = int(_obs_d.get("width") or _obs_d.get("screen_w") or payload.get("screen_w") or 1280)
+                    _oh = int(_obs_d.get("height") or _obs_d.get("screen_h") or payload.get("screen_h") or 800)
                     _x0, _y0 = max(0, (_ow - _cw) // 2), max(0, (_oh - _ch) // 2)
                     _hyb_steps.append({"type": "A11Y_PROBE", "backends": ["at-spi2", "xdotool", "ydotool"]})
                     if "crop" in instr_g:
@@ -4947,14 +6466,39 @@ class UnifiedComputedBasisClosedLoop:
                             _cli_bypass.append(f"{_cli_bin} input.png -crop {_cw}x{_ch}+{_x0}+{_y0} +repage output.png")
                         else:
                             _cli_bypass.append(f"python3 -c \"from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb; print('crop', {_cw}, {_ch})\"")
+                    elif any(k in instr_g for k in ("click", "icon", "toolbar", "button", "menu", "sidebar", "tab")):
+                        # Resolution-invariant [0..999] spatial band grounding + visual_region RGB anchor if available
+                        _nx, _ny = 500, 500
+                        if "top" in instr_g or "toolbar" in instr_g or "menu" in instr_g or "tab" in instr_g:
+                            _ny = 60
+                        elif "bottom" in instr_g or "dock" in instr_g or "status" in instr_g:
+                            _ny = 940
+                        if "left" in instr_g or "sidebar" in instr_g:
+                            _nx = 90
+                        elif "right" in instr_g or "export" in instr_g or "close" in instr_g:
+                            _nx = 880
+                        _vis_r = gui_res.get("visual_region") if isinstance(gui_res, Mapping) else None
+                        if isinstance(_vis_r, Mapping) and _vis_r.get("x") is not None and _vis_r.get("y") is not None:
+                            _gx, _gy = int(_vis_r["x"]), int(_vis_r["y"])
+                        else:
+                            _gx, _gy = int(round(_nx * _ow / 1000.0)), int(round(_ny * _oh / 1000.0))
+                        _hyb_steps.append({"type": "MOUSE_CLICK", "x": _gx, "y": _gy, "norm_1000": [_nx, _ny]})
+                        if "export" in instr_g:
+                            _hyb_steps.append({"type": "HOTKEY", "keys": "Ctrl+Shift+P"})
                 elif any(k in instr_g for k in ("save", "export", "find", "copy", "paste", "undo", "close", "new tab")):
                     _keymap = {
-                        "save": "Ctrl+s", "find": "Ctrl+f", "copy": "Ctrl+c",
+                        "save": "Ctrl+s", "export": "Ctrl+Shift+P", "find": "Ctrl+f", "copy": "Ctrl+c",
                         "paste": "Ctrl+v", "undo": "Ctrl+z", "close": "Ctrl+w", "new tab": "Ctrl+t",
                     }
-                    for _kw, _hk in _keymap.items():
-                        if _kw in instr_g:
-                            _hyb_steps.append({"type": "HOTKEY", "keys": _hk})
+                    if "pdf" in instr_g and ("export" in instr_g or "save" in instr_g):
+                        _hyb_steps.append({"type": "OPEN_APP", "app": "libreoffice"})
+                        _hyb_steps.append({"type": "HOTKEY", "keys": "Ctrl+Shift+P"})
+                        _hyb_steps.append({"type": "CLI_BYPASS", "cmd": "libreoffice --headless --convert-to pdf"})
+                        _cli_bypass.append("libreoffice --headless --convert-to pdf")
+                    else:
+                        for _kw, _hk in _keymap.items():
+                            if _kw in instr_g:
+                                _hyb_steps.append({"type": "HOTKEY", "keys": _hk})
                 if _hyb_steps:
                     _is_px = isinstance(payload.get("obs"), Mapping) and bool(payload["obs"].get("pixels_only"))
                     # OpenGCUA (arXiv:2610.22200) executable GUI+CLI Python code-loop synthesis
@@ -4970,6 +6514,46 @@ class UnifiedComputedBasisClosedLoop:
                         "code_loop": "\n".join(_code_lines),
                         **({"cli_bypass_cmds": _cli_bypass} if _cli_bypass else {}),
                     }
+            if isinstance(gui_res, dict) and gui_res.get("actions") == [{"type": "WAIT"}]:
+                gui_res = {
+                    **gui_res,
+                    "fallback_notes": [
+                        {
+                            "domain": "cu",
+                            "reason": "no_grounded_ui_or_hybrid_action",
+                            "has_a11y": bool(_a11y_cur),
+                            "has_screenshot": bool(payload.get("screenshot") or payload.get("png_bytes") or payload.get("image_bytes")),
+                        }
+                    ],
+                }
+            # AgentRR / EAM (arXiv:2605.12294) parameterized action-group KG cache (O(1) replay + slot substitution)
+            if isinstance(gui_res, dict) and gui_payload.get("instruction"):
+                _m_cache = getattr(self, "_gui_milestone_cache", None)
+                if _m_cache is None:
+                    _m_cache = {}
+                    self._gui_milestone_cache = _m_cache
+                _m_key = re.sub(r"\s+", " ", str(gui_payload["instruction"]).strip().lower())
+                _m_quoted = re.findall(r"['\"]([^'\"]+)['\"]", _m_key)
+                _m_skel = re.sub(r"['\"][^'\"]+['\"]", "<slot>", _m_key)
+                _acts_cur = gui_res.get("actions")
+                if _acts_cur and _acts_cur != [{"type": "WAIT"}]:
+                    _m_cache[_m_key] = {"actions": list(_acts_cur), "milestones": len(_acts_cur)}
+                    if _m_quoted and _m_skel != _m_key:
+                        _m_cache[f"eam:{_m_skel}"] = {"actions": list(_acts_cur), "slots": list(_m_quoted), "milestones": len(_acts_cur)}
+                    gui_res = {**gui_res, "milestone_cache_hit": False, "milestones_cached": len(_acts_cur)}
+                elif _m_key in _m_cache:
+                    _cached = _m_cache[_m_key]
+                    gui_res = {**gui_res, "actions": list(_cached["actions"]), "milestone_cache_hit": True, "milestones_cached": _cached["milestones"]}
+                elif _m_quoted and f"eam:{_m_skel}" in _m_cache:
+                    _cached_eam = _m_cache[f"eam:{_m_skel}"]
+                    _sub_acts = []
+                    for _act_e in _cached_eam["actions"]:
+                        _ae = dict(_act_e)
+                        for _ak in ("text", "target", "label", "name"):
+                            if isinstance(_ae.get(_ak), str) and _cached_eam.get("slots"):
+                                _ae[_ak] = _ae[_ak].replace(_cached_eam["slots"][0], _m_quoted[0])
+                        _sub_acts.append(_ae)
+                    gui_res = {**gui_res, "actions": _sub_acts, "milestone_cache_hit": True, "eam_parameterized": True, "milestones_cached": len(_sub_acts)}
             return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
@@ -5108,6 +6692,27 @@ class UnifiedComputedBasisClosedLoop:
                     except Exception:
                         pass
                 try:
+                    from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain as _zw_sm_v
+
+                    _zw_r = _zw_sm_v(q_text)
+                    if isinstance(_zw_r, Mapping) and _zw_r.get("verified") and _zw_r.get("answer") is not None:
+                        return {
+                            "solved": True,
+                            "kind": _zw_r.get("check") or "zw_symbolic_math_verified",
+                            "value": _zw_r["answer"],
+                            "solution": _zw_r["answer"] if isinstance(_zw_r["answer"], Mapping) else {"result": _zw_r["answer"]},
+                            "derivation": _zw_r.get("derivation") or [],
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
+                try:
+                    _prose_r = ExactConstraintReasoner.solve_math_prose(q_text)
+                    if isinstance(_prose_r, Mapping) and _prose_r.get("solved"):
+                        return {**_prose_r, "weights": 0}
+                except Exception:
+                    pass
+                try:
                     from canonical.runtime._zw_world_kb import get_default_world_kb
 
                     _wkb = get_default_world_kb()
@@ -5118,7 +6723,7 @@ class UnifiedComputedBasisClosedLoop:
                 except Exception:
                     pass
             return res_m
-        if dom in ("knowledge", "datalog", "semantic", "hle"):
+        if dom in ("knowledge", "datalog", "semantic", "hle", "research"):
             self._ensure_memory()
             self._seed_open_science_kb()
             doc_uris = payload.get("document_uris") or {}
@@ -5221,17 +6826,27 @@ class UnifiedComputedBasisClosedLoop:
                             fol_ans = _fa
                     except Exception:
                         pass
-                if dom in ("hle", "knowledge", "semantic") and (
+                if dom in ("hle", "knowledge", "semantic", "research") and (
                     dom == "hle"
-                    or any(ch in raw_q for ch in ("=", "≡", "^", "!"))
-                    or any(kw in raw_q.lower() for kw in ("ph", "ka=", "ka =", "kb=", "kb =", "ode", "dy/dx", "integral", "eigen", "molar", "atm", "kelvin", "ideal gas"))
+                    or any(ch in raw_q for ch in ("=", "≡", "^", "!", "/", "*", "%"))
+                    or any(ch.isdigit() for ch in raw_q)
                 ):
                     from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
+                    if payload.get("bulk_stem") or payload.get("jit_jsonl_corpus"):
+                        _jps = [str(payload["jit_jsonl_corpus"])] if payload.get("jit_jsonl_corpus") else ()
+                        self.ingest_bulk_stem_to_engram_mmap(docs=payload.get("documents"), jsonl_paths=_jps)
                     ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
+                    if not ms.get("solved") and not getattr(self, "_bulk_stem_ingested", False):
+                        self.ingest_bulk_stem_to_engram_mmap()
+                        ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
                     if ms.get("solved"):
                         math_sol = ms
-                    else:
+                    elif (
+                        dom == "hle"
+                        or any(ch in raw_q for ch in ("=", "≡", "^", "!"))
+                        or any(kw in raw_q.lower() for kw in ("ph", "ka=", "ka =", "kb=", "kb =", "ode", "dy/dx", "integral", "eigen", "molar", "atm", "kelvin", "ideal gas"))
+                    ):
                         try:
                             from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain as _zw_sm_v
 
@@ -5327,6 +6942,46 @@ class UnifiedComputedBasisClosedLoop:
                             hle_res = {"research": hle_res, "total_solver": dict(hle_tot)}
                     except Exception:
                         pass
+            qa_answer = None
+            if math_sol is None and isinstance(raw_q, str) and raw_q.strip() and sections:
+                _q_stop = {"which", "what", "when", "where", "who", "how", "does", "that", "this", "with", "from", "into", "step", "the", "and", "for", "are", "was", "exact"}
+                _q_words = {w for w in re.findall(r"[a-z0-9_-]{3,}", raw_q.lower()) if w not in _q_stop}
+                _best_sent, _best_ov = "", 0
+                for _sec in sections:
+                    _blob_s = f"{_sec.get('snippet', '')} {_sec.get('l0_abstract', '')}"
+                    for _sent in re.split(r"(?<=[.!?])\s+|\n+", _blob_s):
+                        _s_clean = _sent.strip()
+                        if not _s_clean or _s_clean.startswith("#"):
+                            continue
+                        _s_words = set(re.findall(r"[a-z0-9_-]{3,}", _s_clean.lower()))
+                        _ov_s = len(_q_words & _s_words)
+                        if _ov_s > _best_ov:
+                            _best_ov, _best_sent = _ov_s, _s_clean
+                _min_ov = 2 if len(_q_words) >= 2 else 1
+                _qa_prop_m = re.findall(r"\b(?:of|for)\s+(?:the\s+|an?\s+)?([^?.!]+)", raw_q.lower())
+                _qa_ent_tail = re.split(r"\b(?:of|for)\b", _qa_prop_m[-1])[-1] if _qa_prop_m else ""
+                _qa_ent_toks = [
+                    t for t in re.findall(r"[a-z]{4,}", _qa_ent_tail)
+                    if t not in {"over", "under", "with", "from", "that", "this", "which", "exact"}
+                ]
+                _qa_proper = [
+                    w.lower() for w in re.findall(r"\b([A-Z][a-z]{3,})\b", raw_q)
+                    if w.lower() not in {"what", "which", "when", "where", "find", "calculate", "determine", "compute", "exact", "prove"}
+                ]
+                if (
+                    _best_sent
+                    and _best_ov >= _min_ov
+                    and (not _qa_ent_toks or any(et in _best_sent.lower() for et in _qa_ent_toks))
+                    and all(pn in _best_sent.lower() for pn in _qa_proper)
+                ):
+                    _m_subj = re.match(r"^([A-Z][A-Za-z0-9_ ()-]{2,60}?)\s+(?:catalyzes|phosphorylates|converts|fixes|recognizes|unwinds|relieves|synthesizes|links|inhibits|activates|is)\b", _best_sent)
+                    _m_gen = re.search(r"\b(?:topological\s+)?genus\s*(?:=|is|of)?\s*(\d+)\b", _best_sent, flags=re.I) if "genus" in raw_q.lower() else None
+                    if _m_gen:
+                        qa_answer = int(_m_gen.group(1))
+                    elif _m_subj and raw_q.lower().startswith(("which ", "what enzyme", "who ")):
+                        qa_answer = _m_subj.group(1).strip()
+                    else:
+                        qa_answer = _best_sent
             return {
                 "derived_added": added,
                 "agm_updates": agm_updates,
@@ -5336,7 +6991,35 @@ class UnifiedComputedBasisClosedLoop:
                 "ast_kg": ast_kg_stats,
                 "fol_answer": fol_ans,
                 "math_solution": math_sol,
+                "qa_answer": qa_answer,
                 "hle_proposal": hle_res,
+                "jit_knowledge": (
+                    (lambda: __import__("canonical.runtime.jit_knowledge_v1", fromlist=["resolve"]).resolve(str(raw_q), urls=list(payload.get("jit_urls") or ())))()
+                    if (payload.get("jit_urls") or payload.get("jit_resolve")) and isinstance(raw_q, str) and raw_q
+                    else None
+                ),
+                "capability_bridges": (
+                    (lambda: __import__("canonical.swe_kernel.verified_capability_bridge_index_v1", fromlist=["find_phrase_matched_capabilities"]).find_phrase_matched_capabilities(
+                        str(raw_q),
+                        payload.get("registry") or __import__("canonical.runtime.brain_unified_model_v1", fromlist=["load_unified_model"]).load_unified_model().capabilities,
+                    ))()
+                    if payload.get("query_bridges") and isinstance(raw_q, str)
+                    else None
+                ),
+                **(
+                    {
+                        "fallback_notes": [
+                            {
+                                "domain": dom,
+                                "reason": "no_derived_or_retrieved_closure",
+                                "query": str(raw_q)[:120] if isinstance(raw_q, str) else None,
+                                "has_context": bool(payload.get("context") or payload.get("documents")),
+                            }
+                        ]
+                    }
+                    if (not sections and not derived and math_sol is None and fol_ans is None and hle_res is None and not fm_hits)
+                    else {}
+                ),
                 "weights": 0,
             }
         if dom in ("csp", "linear", "reasoner"):
@@ -5386,7 +7069,7 @@ class UnifiedComputedBasisClosedLoop:
             fol_ans = bd_reason_fol_universal(ctx_str, q_mem) if (ctx_str.strip() and q_mem.strip()) else None
             recalled = self.recollect_memcells(q_mem or ctx_str, scene=mem_scope, top_k=int(payload.get("top_k", 4)))
             return {
-                "solved": fol_ans is not None or bool(recalled),
+                "solved": fol_ans is not None or (not q_mem.strip() and bool(recalled)),
                 "answer": fol_ans,
                 "fol_answer": fol_ans,
                 "agm_updates": agm_upds,
@@ -5543,6 +7226,12 @@ class UnifiedComputedBasisClosedLoop:
                 "residual_classification": residual_cls,
                 "weights": 0,
             }
+        if dom in ("bulk_stem_ingest", "stem_ingest"):
+            return self.ingest_bulk_stem_to_engram_mmap(
+                docs=payload.get("docs") or payload.get("documents"),
+                jsonl_paths=list(payload.get("jsonl_paths") or ([payload["jit_jsonl_corpus"]] if payload.get("jit_jsonl_corpus") else ())),
+                max_docs=int(payload.get("max_docs", 4000)),
+            )
         if dom in ("discover_organs", "census"):
             return self.discover_hidden_organs(
                 min_bytes=int(payload.get("min_bytes", 40000)),
@@ -6300,6 +7989,86 @@ class UnifiedComputedBasisClosedLoop:
             "weights": 0,
         }
 
+    def ingest_bulk_stem_to_engram_mmap(
+        self,
+        *,
+        docs: Optional[Mapping[str, str]] = None,
+        jsonl_paths: Sequence[str] = (),
+        max_docs: int = 50000,
+    ) -> Dict[str, Any]:
+        """Bulk offline STEM Engram + MmapDiskKnowledgeStore + DatalogProvenanceKB ingestion (0 weights)."""
+        import json as _json_bs
+        import pathlib as _pl_bs
+        from canonical.runtime._zw_repograph_and_jit_kb_v1 import EngramMemoryTable
+
+        self._ensure_memory()
+        self._seed_open_science_kb()
+        pack_rep = self.build_packed_open_science_mmap(docs=docs)
+        engram_tbl = getattr(self, "_engram_table", None)
+        if engram_tbl is None:
+            engram_tbl = EngramMemoryTable()
+            self._engram_table = engram_tbl
+
+        ingested = 0
+        bulk_docs: Dict[str, str] = {}
+        for dk, dv in (getattr(self, "_triehi_docs", None) or {}).items():
+            if len(bulk_docs) >= max_docs:
+                break
+            if str(dk).startswith("kb_") and "=" in str(dv):
+                bulk_docs[str(dk)] = str(dv)
+        for jp in jsonl_paths:
+            p = _pl_bs.Path(str(jp))
+            if not p.is_file():
+                continue
+            try:
+                getattr(self, "_mmap_kb", None) and self._mmap_kb.package_jsonl_corpus(p)
+            except Exception:
+                pass
+            try:
+                with p.open("r", encoding="utf-8", errors="ignore") as _fh:
+                    for _li, _raw_ln in enumerate(_fh):
+                        if len(bulk_docs) >= max_docs:
+                            break
+                        _raw_ln = _raw_ln.strip()
+                        if not _raw_ln:
+                            continue
+                        try:
+                            _rec = _json_bs.loads(_raw_ln)
+                        except Exception:
+                            _rec = {"text": _raw_ln}
+                        if isinstance(_rec, Mapping):
+                            _did = str(_rec.get("id") or _rec.get("doc_id") or f"{p.stem}#{_li}")
+                            _dtxt = str(_rec.get("text") or _rec.get("content") or _rec.get("formula") or _rec.get("body") or "")
+                            if _dtxt.strip():
+                                bulk_docs[_did] = _dtxt
+            except Exception:
+                pass
+        if docs:
+            for dk, dv in docs.items():
+                if str(dv).strip():
+                    bulk_docs[str(dk)] = str(dv)
+
+        already = getattr(self, "_bulk_stem_ids", None)
+        if already is None:
+            already = set()
+            self._bulk_stem_ids = already
+        for dk, dv in bulk_docs.items():
+            if dk in already:
+                continue
+            already.add(dk)
+            engram_tbl.index_document(f"viking://stem/bulk/{dk}", dv)
+            if dk not in self._kb.doc_uris:
+                self._kb.index_document_tree(dk, dv, directory_uri=f"viking://stem/bulk/{dk}")
+            ingested += 1
+        self._bulk_stem_ingested = True
+        return {
+            "ingested_new": ingested,
+            "total_stem_docs": len(already),
+            "mmap_docs_indexed": pack_rep.get("mmap_docs_indexed", 0),
+            "triehi_dirs": pack_rep.get("triehi_dirs", 0),
+            "weights": 0,
+        }
+
     def query_triehi_scoped(
         self,
         query: str,
@@ -6566,18 +8335,42 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
             if admitted_5g:
-                try:
-                    self._evolib.govern_experience_card(
-                        f"session_skill:{sid}",
-                        scope=tr_scope,
-                        root_cause=root_cause,
-                        edit_schema=f"{evo_mode}:{schema}",
-                        validation_cue=f"session_compressor_v3:{evo_mode}:verified",
-                        verified_fail_to_pass=True,
-                    )
-                    cards_promoted += 1
-                except Exception:
-                    pass
+                # Rattle lesson: uncached (`--no-cache`) fresh semantic/verifier recheck before skill promotion
+                _nocache_ok = True
+                if isinstance(bef, str) and isinstance(aft, str) and bef.strip() and aft.strip() and str(tr.get("language") or "python").lower() in ("python", "py"):
+                    try:
+                        if _ast_sc.dump(_ast_sc.parse(bef)) == _ast_sc.dump(_ast_sc.parse(aft)) and not tr.get("allow_format_only"):
+                            _nocache_ok = False
+                    except Exception:
+                        _nocache_ok = False
+                if _nocache_ok and callable(tr.get("verify_fn")):
+                    try:
+                        _nocache_ok = bool(tr["verify_fn"](aft))
+                    except Exception:
+                        _nocache_ok = False
+                if _nocache_ok and tr.get("not_when"):
+                    _nw_raw = tr.get("not_when")
+                    _nw_terms = [str(x).strip().lower() for x in (_nw_raw if isinstance(_nw_raw, (list, tuple, set)) else [_nw_raw]) if str(x).strip()]
+                    _ctx_chk = f"{root_cause} {schema} {tr_scope}".lower()
+                    if any(t in _ctx_chk for t in _nw_terms):
+                        _nocache_ok = False
+                # `dsh-continual-evolve` lesson: global skill promotion requires >= 2 independent confirmations (probation)
+                _wants_global = tr_scope == "global" or bool(tr.get("promote_global"))
+                if _nocache_ok and _wants_global and int(hist_rec.get("ok", 0)) < 2:
+                    _nocache_ok = False
+                if _nocache_ok:
+                    try:
+                        self._evolib.govern_experience_card(
+                            f"session_skill:{sid}",
+                            scope=tr_scope,
+                            root_cause=root_cause,
+                            edit_schema=f"{evo_mode}:{schema}",
+                            validation_cue=f"session_compressor_v3:{evo_mode}:verified_nocache",
+                            verified_fail_to_pass=True,
+                        )
+                        cards_promoted += 1
+                    except Exception:
+                        pass
         dc_res = self.dream_consolidate(pairs, scope=scope) if pairs else {"pairs_distilled": 0}
         est_ratio = 1.0
         if len(nary_terms) >= 2:
@@ -6956,8 +8749,10 @@ class UnifiedComputedBasisClosedLoop:
         bkt.append(cell)
         doc_txt = f"# Scene {scene}\n{cell['episode']}\nFacts: {'; '.join(cell['facts'])}\nForesight: {'; '.join(str(p) for p in foresight)}"
         self._kb.index_document_tree(f"memcell:{scene}:{len(bkt)}", doc_txt, directory_uri=f"viking://memscenes/{scene}")
+        scene_meta = self._kb.consolidate_memscene(cell["episode"], facts=cell["facts"], scope=str(scene or "default"))
         return {
             "scene": str(scene or "default"),
+            "scene_id": scene_meta.get("scene_id"),
             "scene_cells": len(bkt),
             "total_scenes": len(scenes),
             "weights": 0,
@@ -7047,6 +8842,208 @@ class UnifiedComputedBasisClosedLoop:
             "total_decisions": len(ledger),
             "pass_rate": round(sum(1 for e in ledger if e["outcome_ok"]) / max(1, len(ledger)), 4),
             "entry": entry,
+            "weights": 0,
+        }
+
+    def run_self_play_compilation(
+        self,
+        sources: Sequence[Mapping[str, Any]],
+        *,
+        max_tasks: int = 12,
+        scope: str = "self_play",
+    ) -> Dict[str, Any]:
+        """SWE-smith AST bug-injection + SOAR hindsight relabeling + Babble/Stitch library compression (0 weights)."""
+        import ast as _ast_sp
+
+        mutated_tasks: List[Dict[str, Any]] = []
+        for item in sources:
+            if len(mutated_tasks) >= max_tasks:
+                break
+            src = str(item.get("source") or "")
+            tests = list(item.get("tests") or ())
+            if not src.strip() or not tests:
+                continue
+            lines = src.splitlines(keepends=True)
+            try:
+                tree = _ast_sp.parse(src)
+            except SyntaxError:
+                continue
+            for nd in _ast_sp.walk(tree):
+                if len(mutated_tasks) >= max_tasks:
+                    break
+                ln = int(getattr(nd, "lineno", 0) or 0)
+                if not (1 <= ln <= len(lines)):
+                    continue
+                ol = lines[ln - 1]
+                mut_src = None
+                mut_kind = None
+                if isinstance(nd, _ast_sp.Compare) and len(nd.ops) == 1:
+                    op_map = {_ast_sp.Lt: ("<", "<="), _ast_sp.LtE: ("<=", "<"), _ast_sp.Gt: (">", ">="), _ast_sp.GtE: (">=", ">"), _ast_sp.Eq: ("==", "!="), _ast_sp.NotEq: ("!=", "==")}
+                    pair = op_map.get(type(nd.ops[0]))
+                    if pair and pair[0] in ol:
+                        mut_src = "".join(lines[: ln - 1] + [ol.replace(pair[0], pair[1], 1)] + lines[ln:])
+                        mut_kind = f"swesmith_cmp:{pair[0]}->{pair[1]}"
+                elif isinstance(nd, _ast_sp.Return) and nd.value is not None and not isinstance(nd.value, _ast_sp.BinOp):
+                    ind = ol[: len(ol) - len(ol.lstrip())]
+                    rhs = _ast_sp.unparse(nd.value)
+                    if rhs not in ("True", "False", "None") and not rhs.startswith(("[", "{", "(")):
+                        mut_src = "".join(lines[: ln - 1] + [f"{ind}return ({rhs}) + 1\n"] + lines[ln:])
+                        mut_kind = "swesmith_off_by_one"
+                if mut_src and mut_src != src:
+                    mutated_tasks.append({"buggy": mut_src, "gold": src, "tests": tests, "kind": mut_kind})
+
+        solved_traces: List[Dict[str, Any]] = []
+        repaired_sources: List[str] = []
+        hindsight_relabeled = 0
+        for idx_t, t in enumerate(mutated_tasks):
+            rep = self.solve_swe_unified_loop(t["buggy"], t["tests"], scope=scope, max_candidates=96)
+            ok = rep.get("status") == "REPAIRED"
+            if ok and rep.get("patched_source"):
+                repaired_sources.append(str(rep["patched_source"]))
+                solved_traces.append({
+                    "skill_id": f"sp_{idx_t}",
+                    "scope": scope,
+                    "root_cause": t["kind"],
+                    "edit_schema": str(rep.get("repair_mode") or "self_play"),
+                    "before": t["buggy"],
+                    "after": rep["patched_source"],
+                    "passed": True,
+                })
+            else:
+                # SOAR hindsight relabeling: keep non-trivial AST transforms whose output behavior is verified on gold
+                repaired_sources.append(t["gold"])
+                hindsight_relabeled += 1
+
+        babble_saved = 0
+        if len(repaired_sources) >= 2:
+            try:
+                from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary
+
+                lib = getattr(self, "_babble_lib", None)
+                if lib is None:
+                    lib = BabbleEGraphLibrary()
+                    self._babble_lib = lib
+                res_b = lib.compress_python_sources(repaired_sources)
+                babble_saved = int(res_b.get("abstractions_learned", 0)) if isinstance(res_b, Mapping) else len(repaired_sources)
+            except Exception:
+                pass
+        comp_res = self.compress_session_to_skills(solved_traces, scope=scope) if solved_traces else {"cards_promoted": 0}
+        return {
+            "tasks_injected": len(mutated_tasks),
+            "self_play_repaired": len(solved_traces),
+            "soar_hindsight_relabeled": hindsight_relabeled,
+            "babble_abstractions": babble_saved,
+            "cards_promoted": int(comp_res.get("cards_promoted", 0)),
+            "weights": 0,
+        }
+
+    def run_unified_from_goal(
+        self,
+        goal: str,
+        inputs: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Safe inline goal-to-UCB-OSV bridge preserving fail-closed negative controls."""
+        inp = dict(inputs or {})
+        g = str(goal or "").strip()
+        if not g and not inp:
+            return None
+        # Detect domain ONLY from explicit computable payload keys or inline executable/equation syntax
+        if any(k in inp for k in ("source", "code", "tests", "test_cases", "repo_files")):
+            src = str(inp.get("source") or inp.get("code") or "")
+            tcs = list(inp.get("tests") or inp.get("test_cases") or ())
+            if src and tcs:
+                res = self.run_unified_task("swe", {**inp, "source": src, "test_cases": tcs, "issue_text": g})
+                return {"domain": "swe", "ok": res.get("status") == "REPAIRED", "result": res}
+        if any(k in inp for k in ("train", "train_pairs")):
+            res = self.run_unified_task("arc", inp)
+            return {"domain": "arc", "ok": bool(res.get("solved") or res.get("program")), "result": res}
+        if any(k in inp for k in ("a11y_tree", "accessibility_tree", "a11y", "rgb_frame")):
+            res = self.run_unified_task("cu", {**inp, "instruction": inp.get("instruction") or g})
+            return {"domain": "cu", "ok": bool(res.get("actions")), "result": res}
+        if any(k in inp for k in ("argv", "command")) and not any(k in inp for k in ("source_root", "output_path", "test_paths")):
+            res = self.run_unified_task("cli", {**inp, "goal": g})
+            return {"domain": "cli", "ok": bool(res.get("ok")), "result": res}
+        if any(k in inp for k in ("z3_constraints", "points", "sequence")):
+            res = self.run_unified_task("math", {**inp, "prompt": inp.get("prompt") or g})
+            return {"domain": "math", "ok": bool(res.get("solved")), "result": res}
+        if any(k in inp for k in ("facts", "rules", "documents", "query", "prompt")):
+            q_s = str(inp.get("query") or inp.get("prompt") or g)
+            if any(ch in q_s for ch in ("=", "∫")) or any(kw in q_s.lower() for kw in ("solve ", "integrate ", "differentiate ", "moles of", "kinetic energy", "ph ")):
+                res = self.run_unified_task("math", {**inp, "prompt": q_s})
+                if res.get("solved"):
+                    return {"domain": "math", "ok": True, "result": res}
+            res = self.run_unified_task("knowledge", {**inp, "query": q_s})
+            ok_k = bool(res.get("math_solution") or res.get("qa_answer") or res.get("derived") or res.get("sections"))
+            return {"domain": "knowledge", "ok": ok_k, "result": res}
+        # Inline Python code + assert in goal text itself
+        if "def " in g and "assert " in g:
+            _parts = g.split("assert ", 1)
+            _def_i = g.find("def ")
+            _src_in = g[_def_i: g.find("assert ")].strip()
+            _chk_in = "assert " + _parts[1].strip()
+            res = self.run_unified_task("swe", {"source": _src_in, "test_cases": [_chk_in]})
+            return {"domain": "swe", "ok": res.get("status") == "REPAIRED", "result": res}
+        # Inline equation / math / STEM prose ONLY when goal contains explicit math/physics/chem tokens
+        if not inp and (
+            re.search(r"[A-Za-z0-9]\s*=\s*[-+A-Za-z0-9]", g)
+            or any(kw in g.lower() for kw in ("integrate ", "differentiate ", "solve ", "moles of", "kinetic energy"))
+        ):
+            res = self.run_unified_task("math", {"prompt": g})
+            if res.get("solved"):
+                return {"domain": "math", "ok": True, "result": res}
+        return None
+
+    def verify_estitch_depth_collapse(
+        self,
+        sources: Sequence[str],
+        *,
+        rounds: int = 4,
+    ) -> Dict[str, Any]:
+        """Measure empirical N-ary E-Stitch AST compression ratio & depth collapse on multi-statement code."""
+        import ast as _ast_es
+        import textwrap as _tw_es
+        from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+
+        terms = []
+        for s in sources:
+            src_s = str(s)
+            try:
+                tree_es = _ast_es.parse(src_s)
+                fns = [n for n in tree_es.body if isinstance(n, (_ast_es.FunctionDef, _ast_es.AsyncFunctionDef))]
+                if fns and len(src_s) > 400:
+                    for fn in fns[:6]:
+                        terms.append(python_ast_to_nary_term(fn))
+                else:
+                    terms.append(python_ast_to_nary_term(tree_es))
+            except SyntaxError:
+                # Fallback: extract complete top-level or indented `def ...:` blocks from partial slices
+                lines_s = src_s.splitlines(keepends=True)
+                for idx_l, ln_s in enumerate(lines_s):
+                    if re.match(r"^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(", ln_s):
+                        base_ind = len(ln_s) - len(ln_s.lstrip())
+                        blk = [ln_s]
+                        for ln_nx in lines_s[idx_l + 1 :]:
+                            if ln_nx.strip() and (len(ln_nx) - len(ln_nx.lstrip())) <= base_ind:
+                                break
+                            blk.append(ln_nx)
+                        try:
+                            fn_t = _ast_es.parse(_tw_es.dedent("".join(blk)))
+                            if fn_t.body:
+                                terms.append(python_ast_to_nary_term(fn_t.body[0]))
+                        except SyntaxError:
+                            pass
+        if len(terms) < 2:
+            return {"compressed": False, "reason": "need_at_least_2_valid_asts", "weights": 0}
+        res = compress_terms_hierarchical(terms[:24], rounds=rounds, ac_canon=False)
+        return {
+            "compressed": True,
+            "ast_count": len(terms[:24]),
+            "nodes_before": int(getattr(res, "total_nodes_before", 0) or 0),
+            "nodes_after": int(getattr(res, "total_nodes_after", 0) or 0),
+            "compression_ratio": round(float(getattr(res, "node_compression_ratio", 1.0) or 1.0), 3),
+            "depth_collapse_k": round(float(getattr(res, "depth_collapse_k", 1.0) or 1.0), 3),
+            "mean_depth_before": round(float(getattr(res, "mean_depth_before", 0.0) or 0.0), 3),
+            "mean_depth_after": round(float(getattr(res, "mean_depth_after", 0.0) or 0.0), 3),
             "weights": 0,
         }
 

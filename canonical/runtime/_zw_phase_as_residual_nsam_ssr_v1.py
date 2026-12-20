@@ -3505,6 +3505,47 @@ class UnifiedAddSynthesizer:
                                 _dnm = self._norm_cached(_dc_cand)
                                 if _dnm is not None:
                                     aux_cands.append((_dc_cand, _dnm[0], "local_bytes_decode", 3, 2.25))
+                # General Python 3.10+ AST modernizations on target/local lines (PEP 604 Union, PEP 585 generics, except tuple widening, re.VERBOSE)
+                _scan_lns = list(at_target_exact) + list(local_ctx_lines[:10])
+                for _tln in _scan_lns:
+                    if not _tln or len(_tln) > 220:
+                        continue
+                    _m_un = _re_exc.search(r"(?:(?:_?t|typing)\.)?Union\[([^,\[\]]+),\s*([^,\[\]]+)\]", _tln)
+                    if _m_un:
+                        _u_cand = _tln[: _m_un.start()] + f"{_m_un.group(1).strip()} | {_m_un.group(2).strip()}" + _tln[_m_un.end() :]
+                        if _u_cand not in at_target_exact:
+                            _unm = self._norm_cached(_u_cand)
+                            if _unm is not None:
+                                aux_cands.append((_u_cand, _unm[0], "pep604_union", 3, 2.55))
+                    _m_op = _re_exc.search(r"(?:(?:_?t|typing)\.)?Optional\[([^\[\]]+)\]", _tln)
+                    if _m_op:
+                        _o_cand = _tln[: _m_op.start()] + f"{_m_op.group(1).strip()} | None" + _tln[_m_op.end() :]
+                        if _o_cand not in at_target_exact:
+                            _onm = self._norm_cached(_o_cand)
+                            if _onm is not None:
+                                aux_cands.append((_o_cand, _onm[0], "pep604_union", 3, 2.50))
+                    _m_g5 = _re_exc.search(r"(?:(?:_?t|typing)\.)?(Tuple|List|Dict|Set|FrozenSet|Type)\[", _tln)
+                    if _m_g5:
+                        _g_cand5 = _tln[: _m_g5.start()] + f"{_m_g5.group(1).lower()}[" + _tln[_m_g5.end() :]
+                        if _g_cand5 not in at_target_exact:
+                            _gnm5 = self._norm_cached(_g_cand5)
+                            if _gnm5 is not None:
+                                aux_cands.append((_g_cand5, _gnm5[0], "pep585_generic", 3, 2.40))
+                    _m_ex = _re_exc.match(r"^except\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?:\s*$", _tln)
+                    if _m_ex:
+                        _e_base, _e_as = _m_ex.group(1), _m_ex.group(2)
+                        _e_sib = "OSError" if _e_base == "ValueError" else ("ValueError" if _e_base in ("TypeError", "OSError") else "TypeError")
+                        _ex_cand = f"except ({_e_base}, {_e_sib})" + (f" as {_e_as}:" if _e_as else ":")
+                        if _ex_cand not in at_target_exact:
+                            _exnm = self._norm_cached(_ex_cand)
+                            if _exnm is not None:
+                                aux_cands.append((_ex_cand, _exnm[0], "exc_tuple_widen", 3, 2.55))
+                    if "re.compile(" in _tln and "flags=" not in _tln and _tln.rstrip().endswith(")"):
+                        _rc_cand = _tln.rstrip()[:-1] + ", flags=re.VERBOSE)"
+                        if _rc_cand not in at_target_exact:
+                            _rcnm = self._norm_cached(_rc_cand)
+                            if _rcnm is not None:
+                                aux_cands.append((_rc_cand, _rcnm[0], "re_verbose_flag", 3, 2.35))
         except Exception:
             pass
 
@@ -3706,6 +3747,11 @@ class UnifiedAddSynthesizer:
                     "pragma_no_cover_import",
                     "typing_import_member",
                     "kwarg_none_guard",
+                    "pep604_union",
+                    "pep585_generic",
+                    "exc_tuple_widen",
+                    "re_verbose_flag",
+                    "format_to_fstring",
                 )
                 if not _exempt_alpha and picked_alpha.get(row[2], 0) >= cap_a:
                     continue
@@ -6209,39 +6255,40 @@ class BipartiteGetafixEditBank:
             f_lit = f"f{qch}{''.join(out_parts)}{qch}"
             return stmt_txt[:m_fmt.start()] + f_lit + stmt_txt[m_fmt.end():]
 
-        for raw_ln in pre_lines[:12]:
+        for _line_idx, raw_ln in enumerate(pre_lines[:12]):
             d = raw_ln.strip()
             if not d:
                 continue
+            _idx_pen = 0.12 * _line_idx
             # Schema 0a: Universal `.format(...)` -> `f"..."` AST lowering
             if ".format(" in d:
                 f_cand = _format_to_fstring(d)
                 if f_cand and f_cand != d and (validator is None or validator(f_cand)):
-                    scored.append((-7.5, f_cand, ("__FMT__", "fstr"), 1, 2))
+                    scored.append((-7.5 + _idx_pen, f_cand, ("__FMT__", "fstr"), 1, 2))
             # Schema 0b: Universal PEP 3134 exception chaining (`except E:` + `raise R()` -> `as e` / `from e`)
             if has_except_line and has_raise_line:
                 if d.startswith("except ") and " as " not in d and d.endswith(":"):
                     cand_ex = d[:-1].rstrip() + " as e:"
                     if validator is None or validator(cand_ex):
-                        scored.append((-7.0, cand_ex, ("__EXC__", "as e"), 1, 2))
+                        scored.append((-7.0 + _idx_pen, cand_ex, ("__EXC__", "as e"), 1, 2))
                 if d.startswith("raise ") and " from " not in d:
                     cand_rs = d + " from e"
                     if validator is None or validator(cand_rs):
-                        scored.append((-7.0, cand_rs, ("__EXC__", "from e"), 1, 2))
+                        scored.append((-7.0 + _idx_pen, cand_rs, ("__EXC__", "from e"), 1, 2))
             # Schema 0c: Universal PEP 484 explicit re-export (`from M import S` -> `from M import S as S`)
             if self.reexport_evidence >= 1 or not cross_repo_only:
                 m_reexp = _re.match(r"^(from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*)$", d)
                 if m_reexp:
                     cand_re = f"{m_reexp.group(1)}{m_reexp.group(2)} as {m_reexp.group(2)}"
                     if validator is None or validator(cand_re):
-                        scored.append((-6.8, cand_re, ("__REEXP__", "as"), 1, max(1, self.reexport_evidence)))
+                        scored.append((-6.8 + _idx_pen, cand_re, ("__REEXP__", "as"), 1, max(1, self.reexport_evidence)))
             # Schema 0d: Universal private module alias (`import M` -> `import M as _M`)
             m_impalias = _re.match(r"^import\s+([A-Za-z_][A-Za-z0-9_]*)$", d)
             if m_impalias:
                 mod_n = m_impalias.group(1)
                 cand_ia = f"import {mod_n} as _{mod_n}"
                 if validator is None or validator(cand_ia):
-                    scored.append((-6.2, cand_ia, ("__ALIAS__", f"_{mod_n}"), 1, 1))
+                    scored.append((-6.2 + _idx_pen, cand_ia, ("__ALIAS__", f"_{mod_n}"), 1, 1))
             # Schema 1: Intra-hunk deleted-import dependency-list pruning (e.g. `from X...` deleted -> prune `"X"` from list literal)
             for pkg in deleted_pkgs:
                 for q in ('"', "'"):
@@ -6249,9 +6296,15 @@ class BipartiteGetafixEditBank:
                         if pat in d:
                             cand_p = d.replace(pat, "", 1).strip()
                             if cand_p and cand_p != d and (validator is None or validator(cand_p)):
-                                scored.append((-9.5, cand_p, (pat, ""), 1, 1))
-            # Schema 2: Corpus-induced sequential version/numeric suffix increment (`n -> n+1`) + learned PEP 440 cycle
-            if not cross_repo_only and self.inc_evidence >= 1 and ("version" in d.lower() or "release" in d.lower()) and "=" in d:
+                                scored.append((-9.5 + _idx_pen, cand_p, (pat, ""), 1, 1))
+            # Schema 2: Corpus-induced sequential version/numeric assignment increment (`n -> n+1`) + learned PEP 440 cycle
+            if (
+                not cross_repo_only
+                and self.inc_evidence >= 1
+                and ("version" in d.lower() or "release" in d.lower())
+                and not d.startswith(("if ", "elif ", "assert ", "while ", "return "))
+                and _re.search(r"(?<![=!<>])=(?![=])", d)
+            ):
                 m_ver = _re.search(r"""(['"])([0-9]+(?:\.[0-9]+)*)((?:\.[A-Za-z]+\d*|[A-Za-z]+\d*)?)\1""", d)
                 if m_ver:
                     qch, vbase, vsuf = m_ver.group(1), m_ver.group(2), m_ver.group(3)
@@ -6260,7 +6313,7 @@ class BipartiteGetafixEditBank:
                         bumped_base = f"{m_tail.group(1)}{int(m_tail.group(2)) + 1}"
                         cand_v = d[:m_ver.start()] + f"{qch}{bumped_base}{vsuf}{qch}" + d[m_ver.end():]
                         if cand_v != d and (validator is None or validator(cand_v)):
-                            scored.append((-8.5, cand_v, ("__INC__", "+1"), 1, self.inc_evidence))
+                            scored.append((-8.5 + _idx_pen, cand_v, ("__INC__", "+1"), 1, self.inc_evidence))
                         # Also apply repo-observed (and symmetric PEP 440) version suffix transitions
                         v_opts = list(self.repo_ver_transitions.get(repo, ()))
                         for o_s, n_s in list(v_opts):
@@ -6271,7 +6324,7 @@ class BipartiteGetafixEditBank:
                                 for base_opt in (bumped_base, vbase):
                                     cand_vt = d[:m_ver.start()] + f"{qch}{base_opt}{new_s}{qch}" + d[m_ver.end():]
                                     if cand_vt != d and (validator is None or validator(cand_vt)):
-                                        scored.append((-8.3, cand_vt, ("__VER_TRANS__", f"{old_s}->{new_s}"), 1, self.inc_evidence))
+                                        scored.append((-8.3 + _idx_pen, cand_vt, ("__VER_TRANS__", f"{old_s}->{new_s}"), 1, self.inc_evidence))
 
             for (os_, ns_), gcnt in self.global_counts.items():
                 if os_ not in d:
@@ -6397,23 +6450,34 @@ class BipartiteGetafixEditBank:
                         and _sub_c.func.attr == "format"
                         and isinstance(_sub_c.func.value, _ast_g.Constant)
                         and isinstance(_sub_c.func.value.value, str)
-                        and _sub_c.args
-                        and not _sub_c.keywords
+                        and (_sub_c.args or _sub_c.keywords)
                     ):
                         import re as _re_fmt
                         _tmpl_s = _sub_c.func.value.value
-                        _phs = list(_re_fmt.finditer(r"\{(?:([0-9]*)(![rsa])?(?::([^}]*))?)?\}", _tmpl_s))
-                        if len(_phs) == len(_sub_c.args):
+                        _kw_map = {
+                            _kw.arg: (_ast_g.get_source_segment(_d_for_ast, _kw.value) or _ast_g.unparse(_kw.value))
+                            for _kw in _sub_c.keywords
+                            if _kw.arg is not None
+                        }
+                        _phs = list(_re_fmt.finditer(r"\{(?:([A-Za-z_][A-Za-z0-9_]*|[0-9]*)(![rsa])?(?::([^}]*))?)?\}", _tmpl_s))
+                        if _phs and (len(_phs) == len(_sub_c.args) or (not _sub_c.args and _kw_map)):
                             _parts: list[str] = []
                             _pos_f = 0
                             _ok_f = True
                             for _pi_f, _pm_f in enumerate(_phs):
                                 _parts.append(_tmpl_s[_pos_f : _pm_f.start()])
-                                _aidx = int(_pm_f.group(1)) if _pm_f.group(1) else _pi_f
-                                if _aidx >= len(_sub_c.args):
-                                    _ok_f = False
-                                    break
-                                _a_txt = _ast_g.get_source_segment(_d_for_ast, _sub_c.args[_aidx]) or _ast_g.unparse(_sub_c.args[_aidx])
+                                _key_f = _pm_f.group(1) or ""
+                                if _key_f and not _key_f.isdigit():
+                                    if _key_f not in _kw_map:
+                                        _ok_f = False
+                                        break
+                                    _a_txt = _kw_map[_key_f]
+                                else:
+                                    _aidx = int(_key_f) if _key_f else _pi_f
+                                    if _aidx >= len(_sub_c.args):
+                                        _ok_f = False
+                                        break
+                                    _a_txt = _ast_g.get_source_segment(_d_for_ast, _sub_c.args[_aidx]) or _ast_g.unparse(_sub_c.args[_aidx])
                                 _conv = _pm_f.group(2) or ""
                                 _spec = f":{_pm_f.group(3)}" if _pm_f.group(3) else ""
                                 _parts.append("{" + _a_txt + _conv + _spec + "}")
@@ -6428,7 +6492,11 @@ class BipartiteGetafixEditBank:
                                 if _orig_call and _orig_call in d:
                                     _c_fstr = d.replace(_orig_call, _fstr_txt, 1).strip()
                                     if _c_fstr != d and (validator is None or validator(_c_fstr)):
-                                        scored.append((-5.6, _c_fstr, ("format_to_fstring", _fstr_txt), 1, 2))
+                                        scored.append((-5.6 + _idx_pen, _c_fstr, ("format_to_fstring", _fstr_txt), 1, 2))
+                if "distutils.util.get_platform()" in d:
+                    _c_sys = d.replace("distutils.util.get_platform()", "sysconfig.get_platform()").strip()
+                    if validator is None or validator(_c_sys):
+                        scored.append((-5.4 + _idx_pen, _c_sys, ("distutils_to_sysconfig", "sysconfig.get_platform()"), 1, 2))
                 if isinstance(_nd_d, _ast_g.ImportFrom) and _nd_d.module is not None:
                     _lvl = "." * int(getattr(_nd_d, "level", 0) or 0)
                     _mod_s = _lvl + str(_nd_d.module or "")
@@ -6453,9 +6521,29 @@ class BipartiteGetafixEditBank:
                         scored.append((-3.9, _c_ar, ("assert_to_guard", _c_ar), 1, 2))
                 if "Optional[" in d:
                     import re as _re_opt
-                    _c_opt = _re_opt.sub(r"Optional\[([^\[\]]+)\]", r"\1 | None", d)
+                    _c_opt = _re_opt.sub(r"(?:(?:_?t|typing)\.)?Optional\[([^\[\]]+)\]", r"\1 | None", d)
                     if _c_opt != d and (validator is None or validator(_c_opt)):
                         scored.append((-4.4, _c_opt, ("pep604_optional", _c_opt), 1, 2))
+                if "Union[" in d:
+                    import re as _re_un
+                    _c_un = _re_un.sub(r"(?:(?:_?t|typing)\.)?Union\[([^,\[\]]+),\s*([^,\[\]]+)\]", r"\1 | \2", d)
+                    if _c_un != d and (validator is None or validator(_c_un)):
+                        scored.append((-4.6, _c_un, ("pep604_union", _c_un), 1, 2))
+                for _g_old in ("Tuple", "List", "Dict", "Set", "FrozenSet", "Type"):
+                    if f"{_g_old}[" in d:
+                        import re as _re_g5
+                        _c_g5 = _re_g5.sub(rf"(?:(?:_?t|typing)\.)?{_g_old}\[", f"{_g_old.lower()}[", d)
+                        if _c_g5 != d and (validator is None or validator(_c_g5)):
+                            scored.append((-4.5, _c_g5, ("pep585_generic", _g_old), 1, 2))
+                if "isinstance(" in d:
+                    import re as _re_isi
+                    _c_isi = _re_isi.sub(r"isinstance\(([^,]+),\s*\(([^()]+,\s*[^()]+)\)\)", lambda m: f"isinstance({m.group(1)}, {' | '.join(x.strip() for x in m.group(2).split(','))})", d)
+                    if _c_isi != d and (validator is None or validator(_c_isi)):
+                        scored.append((-4.4, _c_isi, ("pep604_isinstance", _c_isi), 1, 2))
+                if "from six.moves.urllib import " in d:
+                    _c_six = d.replace("from six.moves.urllib import ", "from urllib import ")
+                    if validator is None or validator(_c_six):
+                        scored.append((-5.2, _c_six, ("six_urllib_py3", _c_six), 1, 2))
                 if isinstance(_nd_d, _ast_g.Assign) and len(_nd_d.targets) == 1 and isinstance(_nd_d.targets[0], _ast_g.Name):
                     _lhs_nm = _nd_d.targets[0].id
                     if isinstance(_nd_d.value, _ast_g.Call) and isinstance(_nd_d.value.func, _ast_g.Attribute) and _nd_d.value.func.attr in ("get", "pop"):
@@ -6519,12 +6607,68 @@ class BipartiteGetafixEditBank:
                                 _c_v2 = d.replace(_mv2.group(0), _bv, 1)
                                 if _c_v2 != d and (validator is None or validator(_c_v2)):
                                     scored.append((-4.8, _c_v2, ("pep440_minor_bump", _bv), 1, 2))
+                # General AST UnaryOp(Not) unwrap: `x = not y` -> `x = y`, `if not x:` -> `if x:`
+                if isinstance(_nd_d, _ast_g.Assign) and isinstance(_nd_d.value, _ast_g.UnaryOp) and isinstance(_nd_d.value.op, _ast_g.Not):
+                    _arg_s = _ast_g.get_source_segment(_d_for_ast, _nd_d.value.operand) or _ast_g.unparse(_nd_d.value.operand)
+                    _lhs_s = " = ".join((_ast_g.get_source_segment(_d_for_ast, _t) or _ast_g.unparse(_t)) for _t in _nd_d.targets)
+                    _c_unot = f"{_lhs_s} = {_arg_s}"
+                    if _c_unot != d and (validator is None or validator(_c_unot)):
+                        scored.append((-7.8, _c_unot, ("ast_unwrap_not", _c_unot), 1, 2))
+                if isinstance(_nd_d, _ast_g.If) and isinstance(_nd_d.test, _ast_g.UnaryOp) and isinstance(_nd_d.test.op, _ast_g.Not):
+                    _cond_s = _ast_g.get_source_segment(_d_for_ast, _nd_d.test.operand) or _ast_g.unparse(_nd_d.test.operand)
+                    _c_ifnot = f"if {_cond_s}:"
+                    if _c_ifnot != d and (validator is None or validator(_c_ifnot)):
+                        scored.append((-6.4, _c_ifnot, ("ast_if_unwrap_not", _c_ifnot), 1, 2))
+                # General AST parameter None-guard proposal: `lhs = expr(p=p)` or `return expr(p=p)` -> `if p is None:`
+                _call_node = _nd_d.value if isinstance(_nd_d, (_ast_g.Assign, _ast_g.Return)) else None
+                if isinstance(_call_node, _ast_g.Call):
+                    for _kw in _call_node.keywords:
+                        if _kw.arg and isinstance(_kw.value, _ast_g.Name) and _kw.arg == _kw.value.id:
+                            _c_pguard = f"if {_kw.arg} is None:"
+                            if validator is None or validator(_c_pguard):
+                                scored.append((-6.9, _c_pguard, ("ast_param_none_guard", _kw.arg), 1, 2))
+        # Filter syntactically broken candidates when source line was valid AST (prevents `if in found:` / unbalanced quotes)
+        def _parses_py_line(ln_s: str) -> bool:
+            try:
+                import ast as _ast_chk
+                _s = ln_s.strip()
+                if not _s or _s.startswith(("#", ":", "-", '"', "'")):
+                    return False
+                if _s.startswith(("elif ", "else:", "except", "finally:")):
+                    _ast_chk.parse("if True:\n    pass\n" + _s + ("\n    pass" if _s.endswith(":") else ""))
+                elif _s.endswith(":"):
+                    _ast_chk.parse(_s + "\n    pass")
+                else:
+                    _ast_chk.parse(_s)
+                return True
+            except SyntaxError:
+                return False
+
+        _any_d_ok = any(_parses_py_line(_rl) for _rl in pre_lines[:8])
+
+        def _cand_syntax_ok(cand_s: str, rule_t: Tuple[str, str]) -> bool:
+            if validator is not None:
+                return True
+            if cand_s.count('"') % 2 != 0 and "'" not in cand_s:
+                return False
+            if cand_s.count("(") != cand_s.count(")") or cand_s.count("[") != cand_s.count("]") or cand_s.count("{") != cand_s.count("}"):
+                return False
+            # Prevent itertools `.from_iterable` hallucination on unrelated attribute calls
+            if isinstance(rule_t, tuple) and len(rule_t) == 2 and ".from_iterable(" in str(rule_t[1]) and "chain(" not in cand_s:
+                return False
+            if _any_d_ok and not cand_s.endswith(("(", "[", "{", ",")):
+                if not _parses_py_line(cand_s):
+                    return False
+            return True
+
         scored.sort(key=lambda x: (x[0], x[1]))
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
         rule_counts: Dict[Tuple[str, str], int] = {}
         for neg_sc, cand, rule, rc, gcnt in scored:
             if cand in seen:
+                continue
+            if not _cand_syntax_ok(cand, rule):
                 continue
             if rule_counts.get(rule, 0) >= 2:
                 continue

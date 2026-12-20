@@ -309,14 +309,24 @@ def jit_repair_cli_from_refusal(
     intent_text: str = "",
     *,
     help_text: Optional[str] = None,
+    cwd: Optional[Union[str, Path]] = None,
 ) -> Dict[str, object]:
     """Compile `<command> --help` JIT on refusal and propose a repaired CLI invocation."""
     import subprocess
 
     t0 = time.perf_counter()
     if help_text is None:
-        proc = subprocess.run([command, "--help"], capture_output=True, text=True, check=False)
-        help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        try:
+            proc = subprocess.run(
+                [command, "--help"],
+                cwd=str(cwd) if cwd is not None else None,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        except OSError:
+            help_text = ""
     dom = compile_cli_help_jit(command, help_text)
 
     bad_match = _BAD_FLAG_RE.search(stderr_text or "")
@@ -373,7 +383,7 @@ def jit_closed_loop_terminal_execute(
     cur_env = dict(os.environ)
     history: List[Dict[str, object]] = []
     repairs_applied: List[str] = []
-    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)", re.I)
+    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)|\b([A-Z][A-Z0-9_]{2,}):\s*(?:unset|not\s+set|unbound\s+variable|parameter\s+null\s+or\s+not\s+set)", re.I)
 
     for attempt in range(1, max_repairs + 2):
         try:
@@ -389,6 +399,8 @@ def jit_closed_loop_terminal_execute(
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         except PermissionError as exc:
             rc, out, err = 126, "", f"Permission denied: {exc}"
+        except FileNotFoundError as exc:
+            rc, out, err = 127, "", f"No such file or directory: {exc}"
 
         history.append({"attempt": attempt, "argv": list(cur_argv), "returncode": rc})
         if rc == 0:
@@ -430,14 +442,14 @@ def jit_closed_loop_terminal_execute(
         # Stateful Repair 2: Missing env var -> inject from env_overrides
         env_m = _env_re.search(combined_err)
         if env_m and env_overrides:
-            var_name = env_m.group(1) or env_m.group(2)
+            var_name = env_m.group(1) or env_m.group(2) or env_m.group(3)
             if var_name and var_name in env_overrides and cur_env.get(var_name) != env_overrides[var_name]:
                 cur_env[var_name] = env_overrides[var_name]
                 repairs_applied.append(f"env:{var_name}")
                 continue
 
         # Stateful Repair 3: Unknown CLI flag -> JIT `--help` compilation
-        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text)
+        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text, cwd=cwd)
         next_argv = list(rep["repaired_argv"])
         if next_argv == cur_argv:
             return {
@@ -1180,6 +1192,9 @@ class DatalogProvenanceKB:
         self._chunk_entities: Dict[Tuple[str, int], set[str]] = {}
         self._entity_chunks: Dict[str, set[Tuple[str, int]]] = {}
         self._chunks: Dict[Tuple[str, int], Tuple[str, str]] = {}
+        # DeepSeek Engram O(1) 4-head deterministic N-gram hash conditional memory + EverMemOS MemScenes
+        self.engram_tables: Tuple[Dict[int, set[str]], Dict[int, set[str]], Dict[int, set[str]], Dict[int, set[str]]] = ({}, {}, {}, {})
+        self.memscenes: Dict[str, Dict[str, Any]] = {}
 
     _FUNCTIONAL_ATTRS = frozenset({
         "version", "price", "port", "status", "count", "value", "owner", "role", "state", "team", "in_team",
@@ -1307,7 +1322,73 @@ class DatalogProvenanceKB:
             self._chunk_entities[ck] = ents
             for e in ents:
                 self._entity_chunks.setdefault(e, set()).add(ck)
+            self._index_engram_text(str(doc_id), f"{sp} {body}")
         return len(sections)
+
+    @staticmethod
+    def _engram_hashes(tokens: Sequence[str]) -> List[Tuple[int, int]]:
+        """DeepSeek Engram (arXiv:2601.07372) deterministic 4-head bigram/trigram hashes for O(1) lookup."""
+        out: List[Tuple[int, int]] = []
+        n = len(tokens)
+        primes = (1315423911, 2654435761, 2246822519, 3266489917)
+        for i in range(n):
+            for span in (2, 3):
+                if i + span <= n:
+                    gram = " ".join(tokens[i : i + span])
+                    base = hash(gram)
+                    for h_idx, pm in enumerate(primes):
+                        out.append((h_idx, (base ^ (pm * (h_idx + 1))) & 0xFFFFFFFF))
+        return out
+
+    def _index_engram_text(self, doc_id: str, text: str) -> None:
+        toks = [t for t in re.findall(r"[a-z0-9_]+", text.lower()) if len(t) >= 2]
+        if len(toks) < 2:
+            return
+        for h_idx, h_val in self._engram_hashes(toks[:240]):
+            self.engram_tables[h_idx].setdefault(h_val, set()).add(doc_id)
+
+    def retrieve_engram_o1(self, query: str, *, top_k: int = 4, scope_prefix: Optional[str] = None) -> List[Tuple[str, float]]:
+        """O(1) multi-head N-gram hash lookup across arbitrarily many documents (zero weights)."""
+        toks = [t for t in re.findall(r"[a-z0-9_]+", query.lower()) if len(t) >= 2]
+        if len(toks) < 2:
+            return []
+        scope = str(scope_prefix or "")
+        doc_votes: Dict[str, int] = {}
+        for h_idx, h_val in self._engram_hashes(toks):
+            for doc_id in self.engram_tables[h_idx].get(h_val, ()):
+                if scope:
+                    uri = self.doc_uris.get(doc_id, f"viking://resources/{doc_id}")
+                    if not (uri.startswith(scope) or doc_id.startswith(scope)):
+                        continue
+                doc_votes[doc_id] = doc_votes.get(doc_id, 0) + 1
+        ranked = sorted(doc_votes.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        denom = float(max(1, len(toks) * 4))
+        return [(d, round(v / denom, 4)) for d, v in ranked]
+
+    def consolidate_memscene(self, cell_text: str, *, facts: Sequence[str] = (), scope: str = "general") -> Dict[str, Any]:
+        """EverMemOS (arXiv:2601.02163) incremental MemCell -> MemScene semantic consolidation."""
+        toks = {t for t in re.findall(r"[a-z0-9_]{3,}", cell_text.lower()) if t not in {"the", "and", "for", "with", "that", "this", "from", "into"}}
+        best_sid, best_ov = None, 0
+        for sid, sc in self.memscenes.items():
+            if sc.get("scope") != scope:
+                continue
+            ov = len(toks & sc.get("tokens", set()))
+            if ov >= 2 and ov > best_ov:
+                best_sid, best_ov = sid, ov
+        if best_sid is None:
+            best_sid = f"{scope}_{len(self.memscenes)}"
+            self.memscenes[best_sid] = {"scope": scope, "tokens": set(toks), "cells": [], "facts": []}
+        scene = self.memscenes[best_sid]
+        scene["tokens"].update(toks)
+        scene["cells"].append(str(cell_text))
+        for f in facts:
+            if str(f) not in scene["facts"]:
+                scene["facts"].append(str(f))
+        scene_doc = f"# MemScene {best_sid}\n" + "\n".join(scene["cells"][-16:])
+        if scene["facts"]:
+            scene_doc += "\n## Consolidated Facts\n" + "\n".join(scene["facts"][-16:])
+        self.index_document_tree(f"memscene:{best_sid}", scene_doc, directory_uri=f"viking://scenes/{scope}/{best_sid}")
+        return {"scene_id": best_sid, "cell_count": len(scene["cells"]), "merged": best_ov >= 2, "weights": 0}
 
     def retrieve_minirag(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         """MiniRAG-style 2-hop heterogeneous entity-chunk graph retrieval (zero embeddings)."""
@@ -1385,14 +1466,17 @@ class DatalogProvenanceKB:
                 "doc_id": ck[0],
                 "section_path": sp,
                 "score": round(sc, 6),
-                "snippet": body[:360],
+                "snippet": body[:1200],
                 "retrieval": "hipporag2_ppr",
             })
         return out
 
     def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4, scope_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
         """Hierarchical L0 -> L1 -> L2 + TrieHI directory scoping + VikingRAG retrieval-trace reuse."""
-        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
+        _VIKING_STOP = {"what", "is", "are", "was", "were", "the", "and", "or", "for", "with", "from", "into", "to", "in", "of", "on", "at", "an", "as", "by", "its", "it", "this", "that", "how", "many", "which"}
+        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2 and t not in _VIKING_STOP}
+        if not q_toks:
+            q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
         if not q_toks:
             return []
         scope = str(scope_prefix or "")
@@ -1400,6 +1484,7 @@ class DatalogProvenanceKB:
         cached_trace = self._retrieval_traces.get(trace_key)
         if cached_trace is not None:
             return [dict(row, trace_reused=True) for row in cached_trace[:top_k]]
+        engram_boost = dict(self.retrieve_engram_o1(query, top_k=max(6, top_k * 2), scope_prefix=scope_prefix))
         doc_scores: List[Tuple[float, str]] = []
         for doc_id in self.pages:
             if scope:
@@ -1408,7 +1493,7 @@ class DatalogProvenanceKB:
                     continue
             l0_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l0.get(doc_id, "").lower()))
             l1_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l1.get(doc_id, "").lower()))
-            sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks)
+            sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks) + 1.5 * engram_boost.get(doc_id, 0.0)
             if sc > 0:
                 doc_scores.append((sc / len(q_toks), doc_id))
         doc_scores.sort(key=lambda x: -x[0])
@@ -1424,7 +1509,7 @@ class DatalogProvenanceKB:
                         "section_path": sp,
                         "l0_abstract": self.viking_l0.get(doc_id, ""),
                         "score": round(0.5 * d_sc + s_sc, 4),
-                        "snippet": body[:320],
+                        "snippet": body[:1200],
                     })
         hits.sort(key=lambda r: -r["score"])
         res = hits[:top_k]
@@ -1715,9 +1800,67 @@ class ExactConstraintReasoner:
                 "integrate", "antiderivative", "differentiate", "derivative", "taylor",
                 "d/dx", "limit", "joule", "newton", "momentum", "kinetic energy", "volt",
                 "balance", "->", "km/h", "mph", "interest", "compound",
-                "electron", "configuration", "atomic number",
+                "electron", "configuration", "atomic number", "moles", "burn", "combust",
             )
         ):
+            _low_r0 = raw.lower()
+            if any(dw in _low_r0 for dw in ("km/h", "mph", "average speed", "travels", "runs")) and not any(
+                pk in _low_r0 for pk in ("kinetic energy", "joule", "momentum", "force", "newton", "power", "watt")
+            ):
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                    _dim_early = be_solve_dimensional_word_problem(raw)
+                    if _dim_early is not None:
+                        return {
+                            "solved": True,
+                            "kind": "dimensional_word_problem",
+                            "value": _dim_early,
+                            "solution": {"result": _dim_early},
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
+            # General exact atom-balance matrix stoichiometry (combustion & balanced reactions over Q)
+            if any(sk in _low_r0 for sk in ("mole", "moles", "burn", "combust", "stoich", "excess o2")):
+                _m_given = re.search(r"(-?\d+(?:\.\d+)?)\s*moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw)
+                _m_target = re.search(r"(?:how\s+many|find|calculate|determine)\s+moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw, flags=re.I)
+                if not _m_target:
+                    _all_mols = re.findall(r"moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw, flags=re.I)
+                    if len(_all_mols) >= 2:
+                        _m_target = re.search(r"moles?\s+of\s+(" + re.escape(_all_mols[-1]) + r")\b", raw)
+                if _m_given and _m_target:
+                    def _parse_formula_atoms(chem: str) -> Dict[str, int]:
+                        atoms: Dict[str, int] = {}
+                        for el, cnt in re.findall(r"([A-Z][a-z]?)(\d*)", chem):
+                            if el:
+                                atoms[el] = atoms.get(el, 0) + (int(cnt) if cnt else 1)
+                        return atoms
+
+                    _g_mol = Fraction(str(_m_given.group(1)))
+                    _g_chem = _m_given.group(2)
+                    _t_chem = _m_target.group(1)
+                    _g_atoms = _parse_formula_atoms(_g_chem)
+                    if _g_atoms and set(_g_atoms.keys()) <= {"C", "H", "O"} and ("burn" in _low_r0 or "combust" in _low_r0 or "o2" in _low_r0):
+                        # Complete combustion: 1 * C_a H_b O_c + x * O2 -> y * CO2 + z * H2O
+                        _a_c = Fraction(_g_atoms.get("C", 0))
+                        _b_h = Fraction(_g_atoms.get("H", 0))
+                        _c_o = Fraction(_g_atoms.get("O", 0))
+                        _y_co2 = _a_c
+                        _z_h2o = _b_h / 2
+                        _x_o2 = (_y_co2 * 2 + _z_h2o - _c_o) / 2
+                        _stoich_map = {_g_chem: Fraction(1), "O2": _x_o2, "CO2": _y_co2, "H2O": _z_h2o}
+                        if _t_chem in _stoich_map and _x_o2 > 0:
+                            _ans_q = _g_mol * _stoich_map[_t_chem]
+                            _ans_v: Any = int(_ans_q) if _ans_q.denominator == 1 else round(float(_ans_q), 6)
+                            return {
+                                "solved": True,
+                                "kind": "atom_balance_stoichiometry",
+                                "value": _ans_v,
+                                "solution": {_t_chem: _ans_v, "result": _ans_v},
+                                "derivation": [f"atom_balance: {_g_chem} + {_x_o2} O2 -> {_y_co2} CO2 + {_z_h2o} H2O"],
+                                "weights": 0,
+                            }
             try:
                 from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
 
@@ -1733,6 +1876,63 @@ class ExactConstraintReasoner:
                     }
             except Exception:
                 pass
+
+        # 0b. Linear Sturm-Liouville / Separation-of-Variables ODE/PDE Spectral Solver
+        # Covers 1D heat diffusion (`u_t = alpha * u_xx`, decay rate = alpha * (n*pi/L)**2),
+        # 1D wave equation (`u_tt = c**2 * u_xx`, angular freq = c*n*pi/L), and Dirichlet/Neumann modes.
+        _q_low_pde = raw.lower()
+        if any(k in _q_low_pde for k in ("u_t =", "u_t=", "u_tt =", "u_tt=", "heat diffusion", "heat equation", "wave equation", "dirichlet")):
+            _m_n = re.search(r"\bn\s*=\s*(\d+)\b", raw)
+            _n_mode = int(_m_n.group(1)) if _m_n else (1 if "fundamental" in _q_low_pde or "ground" in _q_low_pde else None)
+            _m_len = re.search(r"\[\s*0\s*,\s*([A-Za-z0-9_.]+)\s*\]|length\s+([A-Za-z0-9_.]+)", raw)
+            _L_sym = (_m_len.group(1) or _m_len.group(2)) if _m_len else "L"
+            if ("u_t" in _q_low_pde or "heat" in _q_low_pde or "diffusion" in _q_low_pde) and ("decay rate" in _q_low_pde or "eigenvalue" in _q_low_pde):
+                _m_a = re.search(r"u_t\s*=\s*([A-Za-z0-9_.]+)\s*\*?\s*u_xx", raw)
+                _alpha = _m_a.group(1) if _m_a else ("D" if re.search(r"\bD\b", raw) else "alpha")
+                if _n_mode is not None:
+                    _n2 = _n_mode ** 2
+                    _coeff_s = f"{_n2} * " if _n2 != 1 else ""
+                    _formula = f"{_alpha} * ({_coeff_s}pi**2) / {_L_sym}**2"
+                    # Try numeric evaluation if both _alpha and _L_sym are numeric
+                    try:
+                        _av = float(_alpha)
+                        _lv = float(_L_sym)
+                        _val = round(_av * _n2 * (math.pi ** 2) / (_lv ** 2), 6)
+                        return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _val, "solution": {"decay_rate": _val, "formula": _formula}, "weights": 0}
+                    except ValueError:
+                        return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _formula, "solution": {"decay_rate": _formula, "formula": _formula}, "weights": 0}
+            if ("u_tt" in _q_low_pde or "wave" in _q_low_pde) and ("frequency" in _q_low_pde or "mode" in _q_low_pde):
+                _m_c = re.search(r"u_tt\s*=\s*([A-Za-z0-9_.]+)(?:\^2|\*\*2)?\s*\*?\s*u_xx", raw)
+                _c_sym = _m_c.group(1) if _m_c else "c"
+                if _n_mode is not None:
+                    _coeff_s = f"{_n_mode} * " if _n_mode != 1 else ""
+                    _formula = f"{_coeff_s}{_c_sym} * pi / {_L_sym}"
+                    return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _formula, "solution": {"frequency": _formula, "formula": _formula}, "weights": 0}
+            # Initial-value Dirichlet 1D heat PDE evaluation: u_t = alpha u_xx on (0, L), u(x,0)=sin(k*x), Find u(x0, t0)
+            _m_ivp = re.search(r"u_t\s*=\s*([0-9.]+)\s*\*?\s*u_xx", raw)
+            _m_ic = re.search(r"u\s*\(\s*x\s*,\s*0\s*\)\s*=\s*(?:([0-9.]+)\s*\*?\s*)?sin\s*\(\s*([0-9.]+)?\s*\*?\s*x\s*\)", raw)
+            _eval_hits = re.findall(r"(?:find|evaluate|compute|value\s+of)\s+u\s*\(\s*([^,]+)\s*,\s*([0-9.]+)\s*\)", raw, flags=re.I)
+            _m_eval = _eval_hits[-1] if _eval_hits else None
+            if _m_ivp and _m_ic and _m_eval:
+                try:
+                    _alpha_v = float(_m_ivp.group(1))
+                    _c_ic = float(_m_ic.group(1)) if _m_ic.group(1) else 1.0
+                    _k_ic = float(_m_ic.group(2)) if _m_ic.group(2) else 1.0
+                    _x_expr = _m_eval[0].strip().replace("pi", str(math.pi))
+                    _x_val = float(eval(_x_expr, {"__builtins__": {}}, {}))  # noqa: S307
+                    _t_val = float(_m_eval[1])
+                    _u_val = _c_ic * math.exp(-_alpha_v * (_k_ic ** 2) * _t_val) * math.sin(_k_ic * _x_val)
+                    _exact_exp = f"{_c_ic:g}*exp(-{_alpha_v * (_k_ic ** 2) * _t_val:g})*sin({_k_ic:g}*({_m_eval[0].strip()}))"
+                    return {
+                        "solved": True,
+                        "kind": "pde_heat_ivp_spectral",
+                        "value": round(_u_val, 10),
+                        "formula": _exact_exp,
+                        "solution": {"u": round(_u_val, 10), "formula": _exact_exp},
+                        "weights": 0,
+                    }
+                except Exception:
+                    pass
 
         # Normalize unicode operators & implicit multiplication (`2x` -> `2*x`, `)(` -> `)*(`)
         s = (
@@ -1794,6 +1994,7 @@ class ExactConstraintReasoner:
             all_vars: set[str] = set()
             quad_eq: Optional[Tuple[str, Fraction, Fraction, Fraction]] = None
             parse_ok = True
+            _trivial_single_assign = False
 
             def _eval_linear_ast(node: ast.AST) -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
                 if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
@@ -1850,6 +2051,12 @@ class ExactConstraintReasoner:
                 lv = _eval_linear_ast(lt)
                 rv = _eval_linear_ast(rt)
                 if lv is not None and rv is not None:
+                    if (
+                        len(eq_parts) == 1
+                        and isinstance(lt, ast.Name)
+                        and (isinstance(rt, ast.Constant) or (isinstance(rt, ast.UnaryOp) and isinstance(rt.operand, ast.Constant)))
+                    ):
+                        _trivial_single_assign = True
                     coeffs: Dict[str, Fraction] = {}
                     for k, v in lv[0].items():
                         coeffs[k] = coeffs.get(k, Fraction(0)) + v
@@ -1894,10 +2101,12 @@ class ExactConstraintReasoner:
                     r2 = (-float(b_c) - sd) / (2.0 * float(a_c))
                     roots = sorted({int(r) if abs(r - round(r)) < 1e-9 else round(r, 6) for r in (r1, r2)})
                     return {"solved": True, "kind": "quadratic", "solution": {vn: roots}, "roots": roots, "weights": 0}
-            if parse_ok and lin_eqs and all_vars:
+            if parse_ok and lin_eqs and all_vars and not (_trivial_single_assign and len(raw.split()) > 3):
                 res = ExactConstraintReasoner.solve_linear_system(lin_eqs)
                 if res.get("solved"):
-                    return {**res, "kind": "linear_system"}
+                    _sol_d = res.get("solution") or {}
+                    _val_out = next(iter(_sol_d.values())) if len(_sol_d) == 1 else _sol_d
+                    return {**res, "value": _val_out, "kind": "linear_system"}
 
         # 3. Direct safe arithmetic / combinatorics expression evaluation
         expr_clean = re.sub(r"([A-Za-z0-9_]+)\s*!", r"factorial(\1)", _insert_implicit_mul(cleaned.strip(" ?.")))
@@ -1929,6 +2138,20 @@ class ExactConstraintReasoner:
             return {"solved": True, "kind": "cas_eval", "value": val, "solution": {"result": val}, "weights": 0}
         except Exception:
             try:
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                _dim_ans = be_solve_dimensional_word_problem(raw)
+                if _dim_ans is not None:
+                    return {
+                        "solved": True,
+                        "kind": "dimensional_word_problem",
+                        "value": _dim_ans,
+                        "solution": {"result": _dim_ans},
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
+            try:
                 from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
 
                 cas_res = solve_math_verified_or_abstain(raw)
@@ -1958,21 +2181,121 @@ class ExactConstraintReasoner:
 
         q = str(query).strip()
         q_low = q.lower()
-        secs = kb.retrieve_hipporag_ppr(q, top_k=5) + kb.retrieve_viking_l0_l1_l2(q, top_k=5)
+        secs = kb.retrieve_hipporag_ppr(q, top_k=8) + kb.retrieve_viking_l0_l1_l2(q, top_k=8)
+        try:
+            _seen_dids = {str(s.get("doc_id")) for s in secs if isinstance(s, Mapping)}
+            for _edoc, _esc in kb.retrieve_engram_o1(q, top_k=4):
+                if str(_edoc) not in _seen_dids:
+                    _seen_dids.add(str(_edoc))
+                    for (_cdoc, _cidx), (_csp, _cbody) in getattr(kb, "_chunks", {}).items():
+                        if str(_cdoc) == str(_edoc):
+                            secs.append({
+                                "doc_id": _cdoc,
+                                "section_path": _csp,
+                                "score": _esc,
+                                "snippet": _cbody[:1200],
+                                "retrieval": "engram_o1",
+                            })
+        except Exception:
+            pass
         if not secs:
             return {"solved": False, "reason": "no_kb_hits", "weights": 0}
 
-        # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, etc.)
+        # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, `[S] = 15`, `delta_H = -50000`, etc.)
         named_vals: Dict[str, float] = {}
-        for m_nv in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
-            named_vals[m_nv.group(1)] = float(m_nv.group(2))
+        _nv_val_spans: List[Tuple[int, int]] = []
+        _SI_UNIT_SCALE: Dict[str, Tuple[float, str]] = {
+            "km/h": (1.0 / 3.6, "m/s"),
+            "mph": (0.44704, "m/s"),
+            "kHz": (1e3, "Hz"),
+            "MHz": (1e6, "Hz"),
+            "GHz": (1e9, "Hz"),
+            "km": (1e3, "m"),
+            "cm": (1e-2, "m"),
+            "mm": (1e-3, "m"),
+            "ms": (1e-3, "s"),
+            "mF": (1e-3, "F"),
+            "uF": (1e-6, "F"),
+            "nF": (1e-9, "F"),
+            "kW": (1e3, "W"),
+            "MW": (1e6, "W"),
+            "kJ": (1e3, "J"),
+            "kPa": (1e3, "Pa"),
+            "mV": (1e-3, "V"),
+            "mA": (1e-3, "A"),
+            "kohm": (1e3, "ohm"),
+        }
+        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*(km/h|mph|kHz|MHz|GHz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm))?", q):
+            _vname = (m_nv.group(1) or m_nv.group(2) or "").strip()
+            _vval = float(m_nv.group(3))
+            _vunit = (m_nv.group(4) or "").strip()
+            if _vunit in _SI_UNIT_SCALE:
+                _vval *= _SI_UNIT_SCALE[_vunit][0]
+            if not _vname:
+                continue
+            _nv_val_spans.append(m_nv.span(3))
+            named_vals[_vname] = _vval
+            if m_nv.group(1):
+                _clean_b = re.sub(r"[+-]+$", "", _vname)
+                if _clean_b:
+                    named_vals.setdefault(_clean_b, _vval)
+                    named_vals.setdefault(f"{_clean_b}_conc", _vval)
+            if _vname.startswith("delta_") and len(_vname) > 6:
+                named_vals.setdefault("d" + _vname[6:], _vval)
+            elif len(_vname) == 2 and _vname.startswith("d") and _vname[1].isupper():
+                named_vals.setdefault("delta_" + _vname[1], _vval)
 
-        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
-        # Never capture dimension tags (`1D`, `3D`) or subscript indices (`E_1`) as scalar inputs!
+        # 1b. Symbolic ratio bindings in query (e.g. `[A-] = 2*[HA]` or `A = 2 * B`)
+        ratio_bindings: List[Tuple[str, float, str]] = []
+        for m_rat in re.finditer(r"\[?([A-Za-z][A-Za-z0-9_+-]*)\]?\s*=\s*(\d+(?:\.\d+)?)\s*\*?\s*\[?([A-Za-z][A-Za-z0-9_+-]*)\]?", q):
+            ratio_bindings.append((m_rat.group(1).lower(), float(m_rat.group(2)), m_rat.group(3).lower()))
+
+        # 1c. Contextual entity constants in retrieved KB text (e.g. `Acetic acid (CH3COOH) has pKa = 4.76`)
+        # Never split decimals like `4.76` at `.`; rank by highest word overlap with query so `formic acid` beats `acetic acid`.
+        kb_entity_consts: Dict[str, float] = {}
+        kb_entity_scores: Dict[str, int] = {}
+        _q_ent_words = set(re.findall(r"[a-z]{4,}", q_low)) - {"what", "when", "with", "from", "that", "this", "have"}
+        for sec in secs:
+            _stxt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
+            for sent in re.split(r"(?<!\d)\.(?!\d)|[;\n]+", _stxt):
+                s_low = sent.lower()
+                for m_ec in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", sent):
+                    prefix_words = set(re.findall(r"[a-z]{4,}", s_low[:m_ec.start()])) - {"what", "when", "with", "from", "that", "this", "have"}
+                    ov = len(prefix_words & _q_ent_words)
+                    var_n = m_ec.group(1)
+                    if ov >= 1 and ov > kb_entity_scores.get(var_n, 0):
+                        kb_entity_scores[var_n] = ov
+                        kb_entity_consts[var_n] = float(m_ec.group(2))
+
+        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `72 km/h`)
+        # Never capture dimension tags (`1D`, `3D`), chemical nomenclature indices (`fructose-1,6-bisphosphate`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
-            num_units.append((float(m_nu.group(1)), (m_nu.group(2) or "").strip()))
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_(-])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(km/h|mph|kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ/mol|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_),-])", q):
+            _s0, _s1 = m_nu.span(1)
+            if any(a <= _s0 and _s1 <= b for a, b in _nv_val_spans):
+                continue
+            if _s0 > 0 and q[_s0 - 1] in (",", "-") and not q[_s0 - 1: _s0 + 1].startswith("-"):
+                continue
+            _uv_raw = float(m_nu.group(1))
+            _us_raw = (m_nu.group(2) or "").strip()
+            if _us_raw in _SI_UNIT_SCALE:
+                _sc_f, _us_raw = _SI_UNIT_SCALE[_us_raw]
+                _uv_raw *= _sc_f
+            num_units.append((_uv_raw, _us_raw))
 
+        math_funcs: Dict[str, Any] = {
+            "log10": math.log10,
+            "log2": math.log2,
+            "log": math.log,
+            "ln": math.log,
+            "sqrt": math.sqrt,
+            "exp": math.exp,
+            "abs": abs,
+            "sin": math.sin,
+            "cos": math.cos,
+            "tan": math.tan,
+            "radians": math.radians,
+        }
         phys_consts: Dict[str, float] = {
             "pi": math.pi,
             "e": math.e,
@@ -1983,41 +2306,74 @@ class ExactConstraintReasoner:
             "k_B": 1.380649e-23,
             "N_A": 6.02214076e23,
             "ln2": math.log(2.0),
-            "log10": math.log10,  # type: ignore[dict-item]
-            "log": math.log,      # type: ignore[dict-item]
-            "ln": math.log,       # type: ignore[dict-item]
-            "sqrt": math.sqrt,    # type: ignore[dict-item]
-            "exp": math.exp,      # type: ignore[dict-item]
-            "abs": abs,           # type: ignore[dict-item]
+            "G_grav": 6.67430e-11,
+            "sigma": 5.670374419e-8,
+            "sigma_sb": 5.670374419e-8,
+            "mu_0": 1.25663706212e-6,
+            "eps_0": 8.8541878128e-12,
+            "F_faraday": 96485.33212,
+            "k_e": 8.9875517923e9,
+            "g_acc": 9.80665,
+            "e_charge": 1.602176634e-19,
+            "m_e": 9.1093837015e-31,
+            "m_p": 1.67262192369e-27,
         }
 
         # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
-        eq_pat = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
+        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=\.(?!\d)|[;,\n=]|\s+\([a-z]{2,}|$)")
         seen_eqs: set[str] = set()
+        _STOP_Q = {"what", "when", "where", "which", "with", "from", "that", "this", "have", "for", "and", "the", "are", "was", "is", "in", "of", "to", "by", "on", "at", "an", "as", "calculate", "compute", "find", "determine", "given"}
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
-        _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any]]] = []
+        q_content_words = q_words - _STOP_Q
+        _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any], set[str]]] = []
         for sec in secs:
             txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
             for m_eq in eq_pat.finditer(txt):
                 lhs = m_eq.group(1).strip()
                 rhs_raw = m_eq.group(2).strip().replace("^", "**")
+                # Trim trailing English prose tokens (e.g. "3 * f + 1 replicas to tolerate...") before AST parse
+                _MATH_WORD_ALLOW = {"log", "log2", "log10", "ln", "sqrt", "exp", "abs", "sin", "cos", "tan", "radians", "pi", "hbar", "mu_0", "eps_0", "k_B", "N_A", "ln2", "and", "or", "not", "mod"}
+                _toks_rhs = rhs_raw.split()
+                for _ti, _tk in enumerate(_toks_rhs):
+                    if _ti > 0 and re.fullmatch(r"\(?[a-z]{2,}", _tk) and _tk.lstrip("(") not in _MATH_WORD_ALLOW:
+                        # Stop before multi-char English prose word (or parenthetical note) unless preceded by an arithmetic operator
+                        if _toks_rhs[_ti - 1] not in ("+", "-", "*", "/", "**", "%", "("):
+                            rhs_raw = " ".join(_toks_rhs[:_ti]).strip()
+                            break
                 eq_sig = f"{lhs}={rhs_raw}"
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue
                 seen_eqs.add(eq_sig)
-                # Score local sentence prefix around equation + LHS symbol match against query
+                # Score local sentence prefix around equation + LHS symbol + bound-variable overlap
                 _sent_start = max(txt.rfind(".", 0, m_eq.start()), txt.rfind("\n", 0, m_eq.start())) + 1
                 _local_ctx = txt[_sent_start: m_eq.end()].lower()
                 _local_words = set(re.findall(r"[a-z0-9_]{2,}", _local_ctx))
                 sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
-                if not (q_words & sec_words):
+                if not (q_content_words & sec_words) and not (q_words & sec_words):
                     continue
-                _score = len(q_words & _local_words) * 3 + len(q_words & sec_words)
-                if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_words:
+                _rhs_names = set(re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", rhs_raw))
+                _nv_overlap = sum(1 for _vn in _rhs_names if _vn in named_vals)
+                _unit_bonus = 0
+                for _uv, _us in num_units:
+                    if _us == "F" and "C_farad" in _rhs_names: _unit_bonus += 4
+                    elif _us == "ohm" and "R_ohm" in _rhs_names: _unit_bonus += 4
+                    elif _us == "Hz" and (_rhs_names & {"B_hz", "f_max", "f_res", "nu"}): _unit_bonus += 4
+                    elif _us == "kg" and (_rhs_names & {"M_body", "M_central", "M_bh", "m", "m_0"}): _unit_bonus += 3
+                    elif _us == "m" and (_rhs_names & {"r_body", "L", "L_char", "h_height", "r", "a_semi", "dx"}): _unit_bonus += 3
+                    elif _us == "mol" and ("n_mol" in _rhs_names or "n" in _rhs_names): _unit_bonus += 4
+                    elif _us in ("K", "C", "°C") and ("T" in _rhs_names or "T_c" in _rhs_names or "T_h" in _rhs_names): _unit_bonus += 3
+                _score = len(q_content_words & _local_words) * 4 + len(q_content_words & sec_words) + _nv_overlap * 5 + _unit_bonus
+                if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_content_words:
                     _score += 5
-                _cand_eqs.append((_score, lhs, rhs_raw, txt, sec))
+                # Guard against false-positive physics formulas with zero local/symbol/named-var match
+                if not (q_content_words & _local_words) and _nv_overlap == 0 and lhs.lower() not in q_low and lhs.split("_")[0].lower() not in q_content_words:
+                    continue
+                _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
-        for _, lhs, rhs_raw, txt, sec in _cand_eqs:
+        _deferred_eqs: List[Tuple[str, str, Any, List[str], Dict[str, Any], Mapping[str, Any]]] = []
+        _derived_lhs: Dict[str, Tuple[Any, str]] = {}
+        _first_hop_fallback: Optional[Dict[str, Any]] = None
+        for _, lhs, rhs_raw, txt, sec, _local_words in _cand_eqs:
             eq_sig = f"{lhs}={rhs_raw}"
             try:
                 tree = ast.parse(rhs_raw, mode="eval")
@@ -2025,27 +2381,79 @@ class ExactConstraintReasoner:
                 continue
             free_vars = []
             for n in ast.walk(tree):
-                if isinstance(n, ast.Name) and n.id not in phys_consts and n.id not in free_vars:
+                if isinstance(n, ast.Name) and n.id not in math_funcs and (n.id not in phys_consts or n.id in named_vals) and n.id not in free_vars:
                     free_vars.append(n.id)
             if not free_vars:
                 continue
-            env: Dict[str, Any] = dict(phys_consts)
+            env: Dict[str, Any] = {**phys_consts, **math_funcs}
             for fv in free_vars:
                 if fv in named_vals:
                     env[fv] = named_vals[fv]
+                elif fv in kb_entity_consts:
+                    env[fv] = kb_entity_consts[fv]
+            # Bind ratio expressions (e.g. `A_conc / HA_conc` from `[A-] = 2*[HA]`)
+            if ratio_bindings:
+                for sub_n in ast.walk(tree):
+                    if isinstance(sub_n, ast.BinOp) and isinstance(sub_n.op, ast.Div) and isinstance(sub_n.left, ast.Name) and isinstance(sub_n.right, ast.Name):
+                        ln, rn = sub_n.left.id, sub_n.right.id
+                        if ln not in env and rn not in env:
+                            for r_lhs, r_fac, r_rhs in ratio_bindings:
+                                if (ln.lower()[0] == r_lhs[0] and rn.lower()[0] == r_rhs[0]) or len(ratio_bindings) == 1:
+                                    env[ln] = r_fac
+                                    env[rn] = 1.0
+                                    break
+            # Unit-typed binding for remaining physical quantities (`2 mol` -> `n_mol`, `300 K` -> `T`, `1000 Hz` -> `B_hz`, `5.972e24 kg` -> `M_body`, etc.)
+            _UNIT_VAR_MAP = {
+                "mol": ("n_mol", "n"),
+                "K": ("T",),
+                "C": ("T",),
+                "°C": ("T",),
+                "ohm": ("R_ohm", "R1", "R2"),
+                "F": ("C_farad", "C1", "C2"),
+                "H": ("L_h", "L1", "L2"),
+                "Hz": ("B_hz", "f_max", "f_res", "nu"),
+                "m": ("r_body", "L", "L_char", "h_height", "r", "a_semi", "dx"),
+                "kg": ("M_body", "M_central", "M_bh", "m", "m_0"),
+                "s": ("t_elapsed", "t_half", "T_orb", "dt"),
+                "m/s": ("v", "v_esc"),
+                "V": ("V", "E_ion"),
+                "A": ("I",),
+                "Pa": ("P", "P_gas"),
+                "W": ("P_rad",),
+                "J": ("dG", "dH", "E_a", "K_kin", "W_iso"),
+            }
+            _bound_nu_idx: set[int] = set()
+            for _nu_i, (_u_val, _u_sym) in enumerate(num_units):
+                if _u_sym in _UNIT_VAR_MAP:
+                    for _cand_vn in _UNIT_VAR_MAP[_u_sym]:
+                        if _cand_vn in free_vars and _cand_vn not in env:
+                            env[_cand_vn] = _u_val + 273.15 if (_u_sym.endswith("C") and _cand_vn == "T") else _u_val
+                            _bound_nu_idx.add(_nu_i)
+                            break
+            _rem_nu = [nu for _nu_i, nu in enumerate(num_units) if _nu_i not in _bound_nu_idx]
             missing = [fv for fv in free_vars if fv not in env]
             _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
-            if missing and not _is_sym_query:
-                # Physical temperature pairing invariant: T_c <= T_h
-                if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
-                    t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
+            _eq_relevant = bool(_local_words & q_content_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_content_words)
+            if missing and not _is_sym_query and _eq_relevant:
+                # Physical temperature pairing invariant: T_c <= T_h (only dimensionless or K/C units!)
+                if set(missing) == {"T_c", "T_h"} and sum(1 for _, u in _rem_nu if u in ("", "K", "C", "°C")) >= 2:
+                    _t_cands = [(v, u) for v, u in _rem_nu if u in ("", "K", "C", "°C")][:2]
+                    t_vals = [v + 273.15 if u.endswith("C") else v for v, u in _t_cands]
                     env["T_c"] = min(t_vals)
                     env["T_h"] = max(t_vals)
                     missing = []
-                elif len(missing) == len(num_units) and len(num_units) > 0:
-                    for fv, (nv, _) in zip(missing, num_units):
-                        env[fv] = nv
-                    missing = []
+                elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
+                    _has_strong_intent = (
+                        any(u != "" for _, u in _rem_nu)
+                        or len(_local_words & q_content_words) >= 2
+                        or lhs.lower() in q_low
+                        or lhs.split("_")[0].lower() in q_content_words
+                        or bool(named_vals)
+                    )
+                    if _has_strong_intent and all((u == "" or u not in _UNIT_VAR_MAP or any(fv.lower().startswith(c.lower().split("_")[0]) for c in _UNIT_VAR_MAP[u])) for fv, (_, u) in zip(missing, _rem_nu)):
+                        for fv, (nv, _) in zip(missing, _rem_nu):
+                            env[fv] = nv
+                        missing = []
             if missing:
                 # Symbolic derivation mode: e.g. "ground state energy E_1 in terms of hbar, m, and L", "[x, p_x]", "harmonic oscillator"
                 _m_sub = re.search(r"\b([A-Za-z]+)_(\d+)\b", q)
@@ -2086,15 +2494,21 @@ class ExactConstraintReasoner:
                         "doc_id": sec.get("doc_id"),
                         "weights": 0,
                     }
+                if _eq_relevant and not _is_sym_query:
+                    _deferred_eqs.append((lhs, eq_sig, tree, missing, env, sec))
                 continue
             try:
                 val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
-                    if abs(val - round(val)) < 1e-9:
+                    if val == 0 or (abs(val) >= 1e-6 and abs(val - round(val)) < 1e-9):
                         val = int(round(val))
-                    else:
+                    elif abs(val) >= 1e-4:
                         val = round(float(val), 6)
-                    return {
+                    else:
+                        val = float(val)
+                    _derived_lhs.setdefault(lhs, (val, eq_sig))
+                    _lhs_wanted = (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_content_words)
+                    _res_1h = {
                         "solved": True,
                         "kind": "kb_formula_cas",
                         "formula": eq_sig,
@@ -2104,33 +2518,115 @@ class ExactConstraintReasoner:
                         "doc_id": sec.get("doc_id"),
                         "weights": 0,
                     }
+                    if _lhs_wanted:
+                        return _res_1h
+                    if _first_hop_fallback is None:
+                        _first_hop_fallback = _res_1h
             except Exception:
                 continue
 
+        # 2b. 2-Hop Compositional Formula Chaining (use derived LHS values to close deferred formulas)
+        if _derived_lhs and _deferred_eqs:
+            for _dlhs, _deq, _dtree, _dmiss, _denv, _dsec in _deferred_eqs:
+                _chained = []
+                _d_env = dict(_denv)
+                for _mv in _dmiss:
+                    if _mv in _derived_lhs:
+                        _dv, _ds = _derived_lhs[_mv]
+                        _d_env[_mv] = _dv
+                        _chained.append(_ds)
+                    elif _mv.split("_")[0] in {k.split("_")[0]: k for k in _derived_lhs}:
+                        _mk = next(k for k in _derived_lhs if k.split("_")[0] == _mv.split("_")[0])
+                        _dv, _ds = _derived_lhs[_mk]
+                        _d_env[_mv] = _dv
+                        _chained.append(_ds)
+                if all(mv in _d_env for mv in _dmiss):
+                    try:
+                        _val2 = eval(compile(_dtree, "<kb_formula_2hop>", "eval"), {"__builtins__": {}}, _d_env)
+                        if isinstance(_val2, (int, float)) and not isinstance(_val2, bool) and math.isfinite(_val2):
+                            if _val2 == 0 or (abs(_val2) >= 1e-6 and abs(_val2 - round(_val2)) < 1e-9):
+                                _val2 = int(round(_val2))
+                            elif abs(_val2) >= 1e-4:
+                                _val2 = round(float(_val2), 6)
+                            return {
+                                "solved": True,
+                                "kind": "kb_formula_cas_2hop",
+                                "formula": " -> ".join(_chained + [_deq]),
+                                "bindings": {k: _d_env[k] for k in _d_env if not callable(_d_env[k]) and k not in phys_consts},
+                                "value": _val2,
+                                "solution": {_dlhs: _val2, "result": _val2},
+                                "doc_id": _dsec.get("doc_id"),
+                                "weights": 0,
+                            }
+                    except Exception:
+                        pass
+        if _first_hop_fallback is not None:
+            return _first_hop_fallback
+
         # 3. Direct fact-value extraction from top retrieved snippet (e.g. "pKa of acetic acid is 4.76")
-        q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius"}]
+        q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius", "exact", "over"}]
+        _prop_m = re.search(r"(?:what\s+is\s+(?:the\s+)?|find\s+(?:the\s+)?|calculate\s+(?:the\s+)?)(?:[a-z0-9_-]+\s+){0,3}?([a-z0-9_]{3,})\s+(?:of|for)\s+(?:the\s+|an?\s+)?(.+)$", q_low)
+        _target_prop = _prop_m.group(1) if _prop_m else ""
+        _ent_tail = re.split(r"\b(?:of|for)\b", _prop_m.group(2))[-1] if _prop_m else ""
+        _ent_toks = (
+            [t for t in re.findall(r"[a-z]{4,}", _ent_tail) if t not in {"over", "under", "with", "from", "that", "this", "which", "exact"}]
+            if _prop_m else []
+        )
+        _proper_nouns = [
+            w.lower() for w in re.findall(r"\b([A-Z][a-z]{3,})\b", q)
+            if w.lower() not in {"what", "which", "when", "where", "find", "calculate", "determine", "compute", "exact", "prove"}
+        ]
+        _best_fact: Optional[Tuple[int, str, float, Mapping[str, Any]]] = None
         for sec in secs:
             txt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
             t_low = txt.lower()
             if sum(1 for qt in q_toks if qt in t_low) >= min(2, len(q_toks)):
-                m_fact = re.search(
-                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~)\s*(-?\d+(?:\.\d+)?)",
+                for m_fact in re.finditer(
+                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~|\s)\s*(-?\d+(?:\.\d+)?)(?![.\d\s*/+\-^]*[A-Za-z_])",
                     txt,
                     re.I,
-                )
-                if m_fact:
+                ):
+                    _after_fact = txt[m_fact.end(): m_fact.end() + 24]
+                    if re.match(r"^\s*[.*/+\-^]", _after_fact):
+                        continue
+                    _sent_s = max(txt.rfind(".", 0, m_fact.start()), txt.rfind("\n", 0, m_fact.start())) + 1
+                    _sent_ctx_low = txt[_sent_s: m_fact.end()].lower()
+                    if _ent_toks and not any(et in _sent_ctx_low for et in _ent_toks):
+                        continue
+                    if _proper_nouns and not all(pn in _sent_ctx_low for pn in _proper_nouns):
+                        continue
+                    _between = txt[m_fact.start(): m_fact.start(2)]
+                    # Avoid grabbing polynomial RHS inside parenthetical equations like `(x^3 y + ... = 0)`
+                    if "(" in _between and ")" not in _between and "^" in _between:
+                        continue
+                    _m_term = m_fact.group(1).lower()
+                    # Require explicit relational cue (`is`, `=`, `approximately`, `~`) unless `_m_term` is the requested target property (`genus 3`)
+                    _has_rel = bool(re.search(r"\b(?:is|approximately)\b|[=~]", _between, re.I))
+                    if not _has_rel and _m_term != _target_prop:
+                        continue
+                    _f_score = 1
+                    if _target_prop and _m_term == _target_prop:
+                        _f_score += 5
+                    if _has_rel:
+                        _f_score += 2
+                    if "^" not in _between:
+                        _f_score += 1
                     raw_num = float(m_fact.group(2))
-                    val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
-                    return {
-                        "solved": True,
-                        "kind": "kb_factual_extraction",
-                        "matched_term": m_fact.group(1),
-                        "value": val,
-                        "solution": {"result": val},
-                        "snippet": sec.get("snippet"),
-                        "doc_id": sec.get("doc_id"),
-                        "weights": 0,
-                    }
+                    if _best_fact is None or _f_score > _best_fact[0]:
+                        _best_fact = (_f_score, m_fact.group(1), raw_num, sec)
+        if _best_fact is not None:
+            _, _bt, raw_num, _bsec = _best_fact
+            val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
+            return {
+                "solved": True,
+                "kind": "kb_factual_extraction",
+                "matched_term": _bt,
+                "value": val,
+                "solution": {"result": val},
+                "snippet": _bsec.get("snippet"),
+                "doc_id": _bsec.get("doc_id"),
+                "weights": 0,
+            }
         return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
 

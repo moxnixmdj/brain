@@ -1734,7 +1734,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "learn_with_acquisition",
         "summary": "Sub-millisecond Angluin L* active Mealy automata learner with automatic distinguishing suffix synthesis plus executable-question pre-state disambiguation (ask_instead_of_stare_v1 + the_pre_state_is_the_missing_part_v1).",
         "triggers": ["active_mealy_question_learner", "angluin lstar active mealy distinguishing suffix"],
-        "required_inputs": [],
+        "required_inputs": ["oracle_fn", "alphabet"],
         "declared_dependencies": [],
     },
     "DBSP_BITEMPORAL_CAPABILITY_FORGE": {
@@ -1743,7 +1743,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "forge_function",
         "summary": "Sub-10-microsecond DBSP Abelian Z-set (+1/-1) bi-temporal incremental view maintenance + ForwardPush local PPR (zero CL-Bench stale-belief drift) + adversarial mutant-killing dormant capability forge.",
         "triggers": ["dbsp_bitemporal_capability_forge", "dbsp abelian zset bitemporal mutant forge"],
-        "required_inputs": [],
+        "required_inputs": ["forge_entry"],
         "declared_dependencies": [],
     },
     "GROUNDED_COMPUTER_INSPECTOR": {
@@ -2038,7 +2038,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
             "fca galois concept lattice",
             "unified_five_pillar_frontier_kernel",
         ],
-        "required_inputs": [],
+        "required_inputs": ["action_space", "probe_fn"],
         "declared_dependencies": [],
     },
     "LEAPFROG_W39_LENS_STANDING_FACT_CU": {
@@ -3096,7 +3096,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "compress_ast_nodes",
         "summary": "N-ary integer hash-consed Term DAG and top-down branch-and-bound E-Stitch library learning compressor.",
         "triggers": ["nary estitch", "compress ast nodes", "library learning egraph"],
-        "required_inputs": [],
+        "required_inputs": ["ast_nodes"],
         "declared_dependencies": [],
     },
     "INSTANT_SWE_SKILL_STORE_V1": {
@@ -3123,7 +3123,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "solve_with_epistemic_world_model",
         "summary": "Online symbolic transition world model G=(V,E) with dynamic precondition discovery and pre-execution safety simulation.",
         "triggers": ["epistemic world model", "causal precondition discovery", "a11y http world planner"],
-        "required_inputs": [],
+        "required_inputs": ["adapter"],
         "declared_dependencies": [],
     },
     "AUTONOMOUS_VERIFIED_SELF_IMPROVEMENT_V1": {
@@ -8865,6 +8865,54 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
             return _ok(mode, "UCB_OSV_TASK_EXECUTED", res)
         inv = loop.unified_organ_inventory()
         return _ok(mode, "UCB_OSV_UNIFIED_READY", inv)
+
+    if mode == "CREATURE_RUNTIME_V1":
+        from canonical.runtime.creature_runtime_v1 import Creature
+
+        cr_obj = Creature(
+            identity=str(inputs.get("identity") or "federated_creature"),
+            root=Path(str(inputs.get("root") or ".")),
+            life_grant=float(inputs.get("life_grant", 1.0)),
+        )
+        return _ok(mode, "CREATURE_RUNTIME_READY", {"creature": type(cr_obj).__name__, "identity": cr_obj.identity})
+
+    if mode == "HARBOR_SCIENCE_AGENT_V10":
+        from canonical.runtime.harbor_science_agent_v10 import HarborScienceAgent
+
+        hsa = HarborScienceAgent()
+        return _ok(mode, "HARBOR_SCIENCE_AGENT_READY", {"agent": type(hsa).__name__})
+
+    if mode == "CAPABILITY_DISCOVERY_V1":
+        from canonical.runtime.capability_discovery import search_all
+
+        if inputs.get("effect"):
+            hits = search_all(str(inputs["effect"]), limit_per_source=int(inputs.get("limit_per_source", 4)))
+            return _ok(mode, "CAPABILITY_DISCOVERY_SEARCHED", {"effect": str(inputs["effect"]), "hits": len(hits)})
+        return _ok(mode, "CAPABILITY_DISCOVERY_READY", {"entrypoint": "search_all"})
+
+    if mode == "FUTAMURA_TOMOGRAPHY_CRYSTALLIZER_V1":
+        from canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1 import (
+            FiveTimescaleSleepCrystallizerCSRMemoryEngine,
+        )
+
+        eng = FiveTimescaleSleepCrystallizerCSRMemoryEngine()
+        return _ok(mode, "FUTAMURA_CRYSTALLIZER_READY", {"engine": type(eng).__name__})
+
+    if mode == "RUNG3_JITRL_FLYWHEEL_V1":
+        from canonical.runtime.wave41_rung3_proposer_jitrl_continual_flywheel_v1 import (
+            FutamuraCompileAwayFlywheelKernel,
+        )
+
+        fk = FutamuraCompileAwayFlywheelKernel()
+        return _ok(mode, "RUNG3_FLYWHEEL_READY", {"kernel": type(fk).__name__})
+
+    if mode == "ESTITCH_SEMANTIC_GENERALIZER_V1":
+        from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import anti_unify_semantic_witnesses
+
+        if inputs.get("w1") is not None and inputs.get("w2") is not None:
+            rule = anti_unify_semantic_witnesses(inputs["w1"], inputs["w2"])
+            return _ok(mode, "ESTITCH_GENERALIZED", {"rule_created": rule is not None})
+        return _ok(mode, "ESTITCH_GENERALIZER_READY", {"entrypoint": "anti_unify_semantic_witnesses"})
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 

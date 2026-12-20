@@ -50,7 +50,7 @@ def _load_lib() -> Optional[ctypes.CDLL]:
                 _BUILD_ERR = "no_c_compiler"
                 return None
             tmp_so = Path(tempfile.gettempdir()) / f"brain_arc_fs_{sha}_{os.getpid()}.tmp.so"
-            cmd = [cc, "-O3", "-std=c99", "-shared", "-fPIC", str(_C_SRC), "-o", str(tmp_so)]
+            cmd = [cc, "-O2", "-std=c99", "-shared", "-fPIC", str(_C_SRC), "-o", str(tmp_so)]
             try:
                 cp = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0)
                 if cp.returncode != 0:
@@ -787,6 +787,423 @@ def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional
             if all(_recolor_extremum(x) == y for x, y in train_pairs):
                 return _recolor_extremum
 
+    # Object/Color-count -> prefix bar / sorted-component bars (low-MDL relational summary)
+    for count_kind in ("comp_count", "fg_cell_count", "unique_color_count"):
+        for orient in ("row0", "col0"):
+            for bar_col in new_colors[:4]:
+                def _count_to_bar(g, _ck: str = count_kind, _or: str = orient, _bc: int = bar_col):
+                    b = _bg_c(g)
+                    h, w = len(g), len(g[0])
+                    if _ck == "comp_count":
+                        cnt = len(_comps(g, b))
+                    elif _ck == "fg_cell_count":
+                        cnt = sum(1 for row in g for v in row if v != b)
+                    else:
+                        cnt = len({v for row in g for v in row if v != b})
+                    out = [[b] * w for _ in range(h)]
+                    if _or == "row0":
+                        for idx in range(min(cnt, h * w)):
+                            out[idx // w][idx % w] = _bc
+                    else:
+                        for idx in range(min(cnt, h * w)):
+                            out[idx % h][idx // h] = _bc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_count_to_bar(x) == y for x, y in train_pairs):
+                    return _count_to_bar
+
+    # Example-parameterized object-relational combinators (induced directly from train_pairs, zero hardcoded tasks):
+    # 1) Object property -> color map inferred from (x_i, y_i)
+    if all(len(x) == len(y) and len(x[0]) == len(y[0]) for x, y in train_pairs):
+        for prop_name in ("is_square", "rank_area", "has_hole"):
+            prop_to_col: Dict[Any, int] = {}
+            consistent = True
+            for x, y in train_pairs:
+                bx = _bg_c(x)
+                comps_x = _comps(x, bx)
+                if not comps_x:
+                    continue
+                areas_sorted = sorted(range(len(comps_x)), key=lambda i: len(comps_x[i]))
+                rank_of = {idx: rk for rk, idx in enumerate(areas_sorted)}
+                for ci, cp in enumerate(comps_x):
+                    r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+                    c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+                    bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                    if prop_name == "is_square":
+                        pv: Any = (bh == bw and len(cp) == bh * bw)
+                    elif prop_name == "rank_area":
+                        pv = 0 if rank_of[ci] == 0 else (-1 if rank_of[ci] == len(comps_x) - 1 else 1)
+                    else:
+                        pv = len(cp) < bh * bw
+                    y_cols = {y[r][c] for r, c in cp}
+                    if len(y_cols) != 1:
+                        consistent = False
+                        break
+                    yc = next(iter(y_cols))
+                    if pv in prop_to_col and prop_to_col[pv] != yc:
+                        consistent = False
+                        break
+                    prop_to_col[pv] = yc
+                if not consistent:
+                    break
+            if consistent and len(prop_to_col) >= 1:
+                def _apply_prop_recolor(g, _pn: str = prop_name, _mp: Dict[Any, int] = dict(prop_to_col)):
+                    bx = _bg_c(g)
+                    comps_g = _comps(g, bx)
+                    if not comps_g:
+                        return g
+                    areas_sorted = sorted(range(len(comps_g)), key=lambda i: len(comps_g[i]))
+                    rank_of = {idx: rk for rk, idx in enumerate(areas_sorted)}
+                    out = [list(row) for row in g]
+                    for ci, cp in enumerate(comps_g):
+                        r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+                        c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+                        bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                        if _pn == "is_square":
+                            pv: Any = (bh == bw and len(cp) == bh * bw)
+                        elif _pn == "rank_area":
+                            pv = 0 if rank_of[ci] == 0 else (-1 if rank_of[ci] == len(comps_g) - 1 else 1)
+                        else:
+                            pv = len(cp) < bh * bw
+                        if pv in _mp:
+                            nc = _mp[pv]
+                            for r, c in cp:
+                                out[r][c] = nc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_apply_prop_recolor(x) == y for x, y in train_pairs):
+                    return _apply_prop_recolor
+
+        # 2) Same-color aligned object connector (horizontal/vertical bridge between matching components)
+        for bridge_mode in ("same", *(f"const:{c}" for c in new_colors[:4])):
+            def _connect_aligned(g, _bm: str = bridge_mode):
+                bx = _bg_c(g)
+                h, w = len(g), len(g[0])
+                comps_g = _comps(g, bx)
+                out = [list(row) for row in g]
+                for i in range(len(comps_g)):
+                    ci_col = g[comps_g[i][0][0]][comps_g[i][0][1]]
+                    rows_i = {r for r, _ in comps_g[i]}
+                    cols_i = {c for _, c in comps_g[i]}
+                    for j in range(i + 1, len(comps_g)):
+                        cj_col = g[comps_g[j][0][0]][comps_g[j][0][1]]
+                        if ci_col != cj_col:
+                            continue
+                        fill_c = ci_col if _bm == "same" else int(_bm.split(":")[1])
+                        rows_j = {r for r, _ in comps_g[j]}
+                        cols_j = {c for _, c in comps_g[j]}
+                        for r in rows_i & rows_j:
+                            cs = [c for rr, c in comps_g[i] if rr == r] + [c for rr, c in comps_g[j] if rr == r]
+                            for cc in range(min(cs), max(cs) + 1):
+                                if out[r][cc] == bx:
+                                    out[r][cc] = fill_c
+                        for c in cols_i & cols_j:
+                            rs = [r for r, cc in comps_g[i] if cc == c] + [r for r, cc in comps_g[j] if cc == c]
+                            for rr in range(min(rs), max(rs) + 1):
+                                if out[rr][c] == bx:
+                                    out[rr][c] = fill_c
+                return tuple(tuple(row) for row in out)
+
+            if all(_connect_aligned(x) == y for x, y in train_pairs):
+                return _connect_aligned
+
+        # 3) Per-object 1px bounding-box frame
+        for frame_col in new_colors[:4]:
+            def _frame_objects(g, _fc: int = frame_col):
+                bx = _bg_c(g)
+                h, w = len(g), len(g[0])
+                comps_g = _comps(g, bx)
+                out = [list(row) for row in g]
+                for cp in comps_g:
+                    r0, r1 = max(0, min(r for r, _ in cp) - 1), min(h - 1, max(r for r, _ in cp) + 1)
+                    c0, c1 = max(0, min(c for _, c in cp) - 1), min(w - 1, max(c for _, c in cp) + 1)
+                    for rr in range(r0, r1 + 1):
+                        for cc in range(c0, c1 + 1):
+                            if rr in (r0, r1) or cc in (c0, c1):
+                                if out[rr][cc] == bx:
+                                    out[rr][cc] = _fc
+                return tuple(tuple(row) for row in out)
+
+            if all(_frame_objects(x) == y for x, y in train_pairs):
+                return _frame_objects
+
+        # 4) MLA-Learning v4 ADJACENT relation: recolor objects touching another object (4/8-conn)
+        for diag_adj in (False, True):
+            adj_map: Dict[bool, int] = {}
+            ok_adj = True
+            for x, y in train_pairs:
+                bx = _bg_c(x)
+                comps_x = _comps(x, bx)
+                if len(comps_x) < 2:
+                    continue
+                cell_owner = {pt: ci for ci, cp in enumerate(comps_x) for pt in cp}
+                nbr_ds = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)) if diag_adj else ((-1, 0), (1, 0), (0, -1), (0, 1))
+                for ci, cp in enumerate(comps_x):
+                    touches_other = any(
+                        cell_owner.get((r + dr, c + dc), ci) != ci
+                        for r, c in cp
+                        for dr, dc in nbr_ds
+                    )
+                    y_cols = {y[r][c] for r, c in cp}
+                    if len(y_cols) != 1:
+                        ok_adj = False
+                        break
+                    yc = next(iter(y_cols))
+                    if touches_other in adj_map and adj_map[touches_other] != yc:
+                        ok_adj = False
+                        break
+                    adj_map[touches_other] = yc
+                if not ok_adj:
+                    break
+            if ok_adj and len(adj_map) == 2 and len(set(adj_map.values())) == 2:
+                def _recolor_adjacent(g, _da: bool = diag_adj, _mp: Dict[bool, int] = dict(adj_map)):
+                    bx = _bg_c(g)
+                    comps_g = _comps(g, bx)
+                    cell_owner = {pt: ci for ci, cp in enumerate(comps_g) for pt in cp}
+                    nbr_ds = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)) if _da else ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    out = [list(row) for row in g]
+                    for ci, cp in enumerate(comps_g):
+                        touches_other = any(
+                            cell_owner.get((r + dr, c + dc), ci) != ci
+                            for r, c in cp
+                            for dr, dc in nbr_ds
+                        )
+                        nc = _mp.get(touches_other)
+                        if nc is not None:
+                            for r, c in cp:
+                                out[r][c] = nc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_recolor_adjacent(x) == y for x, y in train_pairs):
+                    return _recolor_adjacent
+
+        # 5) MLA-Learning v4 CAVITY_COUNT / NEST_DEPTH topological recolor
+        def _obj_cavity_count(g, cp, bx):
+            r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+            c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+            sub_h, sub_w = r1 - r0 + 3, c1 - c0 + 3
+            cp_set = set(cp)
+            sub = [[0] * sub_w for _ in range(sub_h)]
+            for r, c in cp:
+                sub[r - r0 + 1][c - c0 + 1] = 1
+            ext = [[False] * sub_w for _ in range(sub_h)]
+            q = deque([(0, 0)])
+            ext[0][0] = True
+            while q:
+                cr, cc = q.popleft()
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nr, nc = cr + dr, cc + dc
+                    if 0 <= nr < sub_h and 0 <= nc < sub_w and not ext[nr][nc] and sub[nr][nc] == 0:
+                        ext[nr][nc] = True
+                        q.append((nr, nc))
+            holes = 0
+            for sr in range(1, sub_h - 1):
+                for sc in range(1, sub_w - 1):
+                    if sub[sr][sc] == 0 and not ext[sr][sc]:
+                        holes += 1
+                        hq = deque([(sr, sc)])
+                        ext[sr][sc] = True
+                        while hq:
+                            hr, hc = hq.popleft()
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = hr + dr, hc + dc
+                                if 0 <= nr < sub_h and 0 <= nc < sub_w and not ext[nr][nc] and sub[nr][nc] == 0:
+                                    ext[nr][nc] = True
+                                    hq.append((nr, nc))
+            return holes
+
+        cav_map: Dict[int, int] = {}
+        ok_cav = True
+        for x, y in train_pairs:
+            bx = _bg_c(x)
+            comps_x = _comps(x, bx)
+            for cp in comps_x:
+                hc = _obj_cavity_count(x, cp, bx)
+                y_cols = {y[r][c] for r, c in cp}
+                if len(y_cols) != 1:
+                    ok_cav = False
+                    break
+                yc = next(iter(y_cols))
+                if hc in cav_map and cav_map[hc] != yc:
+                    ok_cav = False
+                    break
+                cav_map[hc] = yc
+            if not ok_cav:
+                break
+        if ok_cav and len(cav_map) >= 2 and len(set(cav_map.values())) >= 2:
+            def _recolor_by_cavity_count(g, _mp: Dict[int, int] = dict(cav_map)):
+                bx = _bg_c(g)
+                out = [list(row) for row in g]
+                for cp in _comps(g, bx):
+                    hc = _obj_cavity_count(g, cp, bx)
+                    if hc in _mp:
+                        nc = _mp[hc]
+                        for r, c in cp:
+                            out[r][c] = nc
+                return tuple(tuple(row) for row in out)
+
+            if all(_recolor_by_cavity_count(x) == y for x, y in train_pairs):
+                return _recolor_by_cavity_count
+
     return None
+
+
+def build_hypergraph_relational_ops(train_pairs: Sequence[tuple]) -> Dict[str, Callable]:
+    """Export MLA-Learning v4 relational hypergraph operators as composable ObsEGraph primitives."""
+    from collections import Counter, deque
+
+    if not train_pairs:
+        return {}
+
+    def _bg_c(g):
+        return Counter(v for r in g for v in r).most_common(1)[0][0]
+
+    def _comps(g, b):
+        h, w = len(g), len(g[0])
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == b or vis[r][c]:
+                    continue
+                col = g[r][c]
+                cp = []
+                q = deque([(r, c)])
+                vis[r][c] = True
+                while q:
+                    cr, cc = q.popleft()
+                    cp.append((cr, cc))
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(cp)
+        return out
+
+    ops: Dict[str, Callable] = {}
+    all_colors = sorted({v for _, y in train_pairs for row in y for v in row})
+    b0 = _bg_c(train_pairs[0][0])
+    fg_cols = [c for c in all_colors if c != b0][:3]
+
+    def _recolor_inside_parent(g):
+        b = _bg_c(g)
+        comps = _comps(g, b)
+        if len(comps) < 2:
+            return g
+        bboxes = [(min(r for r, _ in cp), max(r for r, _ in cp), min(c for _, c in cp), max(c for _, c in cp)) for cp in comps]
+        out = [list(row) for row in g]
+        for i, cp in enumerate(comps):
+            r0, r1, c0, c1 = bboxes[i]
+            for j, ocp in enumerate(comps):
+                if i == j or len(ocp) <= len(cp):
+                    continue
+                or0, or1, oc0, oc1 = bboxes[j]
+                if or0 < r0 and r1 < or1 and oc0 < c0 and c1 < oc1:
+                    nc = g[ocp[0][0]][ocp[0][1]]
+                    for pr, pc in cp:
+                        out[pr][pc] = nc
+                    break
+        return tuple(tuple(row) for row in out)
+
+    ops["hg_inside_parent"] = _recolor_inside_parent
+    for fc in fg_cols:
+        def _frame_c(g, _fc: int = fc):
+            bx = _bg_c(g)
+            h, w = len(g), len(g[0])
+            out = [list(row) for row in g]
+            for cp in _comps(g, bx):
+                r0, r1 = max(0, min(r for r, _ in cp) - 1), min(h - 1, max(r for r, _ in cp) + 1)
+                c0, c1 = max(0, min(c for _, c in cp) - 1), min(w - 1, max(c for _, c in cp) + 1)
+                for rr in range(r0, r1 + 1):
+                    for cc in range(c0, c1 + 1):
+                        if (rr in (r0, r1) or cc in (c0, c1)) and out[rr][cc] == bx:
+                            out[rr][cc] = _fc
+            return tuple(tuple(row) for row in out)
+
+        ops[f"hg_frame_{fc}"] = _frame_c
+
+    # MDL Periodic-Band & Symmetry Completion (CompressARC / ARC-AGI-2 48/120 periodic motifs)
+    def _complete_periodic(g, axis: str):
+        h, w = len(g), len(g[0])
+        bg_cands = [0, _bg_c(g)] if any(0 in row for row in g) else [_bg_c(g)]
+        for b in dict.fromkeys(bg_cands):
+            if axis == "h":
+                for per in range(1, max(2, h // 2 + 1)):
+                    ok = True
+                    cols = []
+                    for c in range(w):
+                        col_vals = [None] * per
+                        for r in range(h):
+                            v = g[r][c]
+                            if v != b:
+                                slot = r % per
+                                if col_vals[slot] is not None and col_vals[slot] != v:
+                                    ok = False
+                                    break
+                                col_vals[slot] = v
+                        if not ok:
+                            break
+                        cols.append(col_vals)
+                    if ok:
+                        out_g = tuple(tuple(g[r][c] if g[r][c] != b else (cols[c][r % per] if cols[c][r % per] is not None else b) for c in range(w)) for r in range(h))
+                        if out_g != g:
+                            return out_g
+            elif axis == "v":
+                for per in range(1, max(2, w // 2 + 1)):
+                    ok = True
+                    rows = []
+                    for r in range(h):
+                        row_vals = [None] * per
+                        for c in range(w):
+                            v = g[r][c]
+                            if v != b:
+                                slot = c % per
+                                if row_vals[slot] is not None and row_vals[slot] != v:
+                                    ok = False
+                                    break
+                                row_vals[slot] = v
+                        if not ok:
+                            break
+                        rows.append(row_vals)
+                    if ok:
+                        out_g = tuple(tuple(g[r][c] if g[r][c] != b else (rows[r][c % per] if rows[r][c % per] is not None else b) for c in range(w)) for r in range(h))
+                        if out_g != g:
+                            return out_g
+        return g
+
+    def _sym_complete(g, mode: str):
+        h, w = len(g), len(g[0])
+        bg_cands = [0, _bg_c(g)] if any(0 in row for row in g) else [_bg_c(g)]
+        for b in dict.fromkeys(bg_cands):
+            out = [list(r) for r in g]
+            changed = False
+            for r in range(h):
+                for c in range(w):
+                    if out[r][c] != b:
+                        continue
+                    cands = []
+                    if mode in ("h", "4way"):
+                        cands.append(g[r][w - 1 - c])
+                    if mode in ("v", "4way"):
+                        cands.append(g[h - 1 - r][c])
+                    if mode == "4way":
+                        cands.append(g[h - 1 - r][w - 1 - c])
+                    for cv in cands:
+                        if cv != b:
+                            out[r][c] = cv
+                            changed = True
+                            break
+            if changed:
+                return tuple(tuple(r) for r in out)
+        return g
+
+    ops["hg_periodic_h"] = lambda g: _complete_periodic(g, "h")
+    ops["hg_periodic_v"] = lambda g: _complete_periodic(g, "v")
+    ops["hg_sym_h"] = lambda g: _sym_complete(g, "h")
+    ops["hg_sym_v"] = lambda g: _sym_complete(g, "v")
+    ops["hg_sym_4way"] = lambda g: _sym_complete(g, "4way")
+    return ops
+
 
 

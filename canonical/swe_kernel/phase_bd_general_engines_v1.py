@@ -367,21 +367,46 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         return None
     pos_facts: Dict[str, Set[str]] = {}
     neg_facts: Dict[str, Set[str]] = {}
+    # Zero-Mem / Graphiti temporal validity ledger: (ent, pred) -> list[(t_start, t_end, sign)]
+    temporal_facts: Dict[Tuple[str, str], List[Tuple[Optional[int], Optional[int], bool]]] = {}
+    max_observed_year: Optional[int] = None
     # Rules: (ant_pred, cons_pred, cons_sign: bool)  meaning ant -> cons (True) or ant -> !cons (False)
     rules: List[Tuple[str, str, bool]] = []
     # Conjunctive rules: (a1, a2, cons, sign) meaning (a1 ∧ a2) -> cons / !cons (+ sound contrapositives)
     conj_rules: List[Tuple[str, str, str, bool]] = []
 
-    def _add_fact(ent: str, pred: str, sign: bool) -> None:
+    def _add_fact(ent: str, pred: str, sign: bool, *, t_year: Optional[int] = None) -> None:
         el = ent.lower().strip()
         if not el or not pred:
             return
+        # Record validity interval; close prior open interval for conflicting sign if t_year advances
+        t_list = temporal_facts.setdefault((el, pred), [])
+        if t_year is not None and t_list:
+            for idx_t in range(len(t_list) - 1, -1, -1):
+                ts0, te0, s0 = t_list[idx_t]
+                if te0 is None and s0 != sign:
+                    t_list[idx_t] = (ts0, t_year, s0)
+                    break
+        t_list.append((t_year, None, sign))
         if sign:
             neg_facts.setdefault(el, set()).discard(pred)
             pos_facts.setdefault(el, set()).add(pred)
         else:
             pos_facts.setdefault(el, set()).discard(pred)
             neg_facts.setdefault(el, set()).add(pred)
+
+    def _retract_role_or_group(ent: str, pred_prefix: str, *, t_year: Optional[int] = None) -> None:
+        el = ent.lower().strip()
+        for _pf in list(pos_facts.get(el, ())):
+            if _pf.startswith(pred_prefix):
+                pos_facts[el].discard(_pf)
+                neg_facts.setdefault(el, set()).add(_pf)
+                t_list = temporal_facts.get((el, _pf), [])
+                for idx_t in range(len(t_list) - 1, -1, -1):
+                    ts0, te0, s0 = t_list[idx_t]
+                    if te0 is None and s0:
+                        t_list[idx_t] = (ts0, t_year, s0)
+                t_list.append((t_year, None, False))
 
     def _add_rule(ant: str, cons_raw: str, outer_sign: bool, *, retract_prior: bool = False) -> None:
         if not ant or not cons_raw:
@@ -402,8 +427,44 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         if len(toks) < 3:
             continue
         lows = [t.lower() for t in toks]
+        # Temporal prefix extraction (`In 2024, ...`, `Since 2025, ...`, `Currently, ...`, `Previously, ...`)
+        sent_year: Optional[int] = None
+        if len(toks) >= 5 and lows[0] in ("in", "since", "by", "during", "after", "from") and lows[1].isdigit() and len(lows[1]) == 4:
+            sent_year = int(lows[1])
+            max_observed_year = sent_year if max_observed_year is None else max(max_observed_year, sent_year)
+            toks = toks[2:]
+            lows = lows[2:]
+        elif len(toks) >= 4 and lows[0] in ("currently", "now", "previously", "formerly"):
+            toks = toks[1:]
+            lows = lows[1:]
+        effective_year: Optional[int] = sent_year if sent_year is not None else max_observed_year
+        if len(toks) < 3:
+            continue
         _is_retract = ("anymore" in lows) or ("no" in lows and "longer" in lows) or ("any" in lows and "longer" in lows)
         w0 = lows[0]
+        # `<A> replaced <B> as [the] <Role>` -> invalidate <B>'s role at effective_year and assert <A>'s role
+        if len(toks) >= 5 and lows[1] in ("replaced", "replaces", "succeeded", "succeeds"):
+            _new_ent, _old_ent = toks[0], toks[2]
+            if "as" in lows[3:]:
+                _as_i = lows.index("as", 3)
+                _role_toks = toks[_as_i + 1 :]
+                _role_np = _lemma_noun_phrase(_role_toks)
+                if _role_np:
+                    _retract_role_or_group(_old_ent, f"is:{_role_np}", t_year=effective_year)
+                    _retract_role_or_group(_old_ent, f"grp:{_role_np}", t_year=effective_year)
+                    _add_fact(_new_ent, f"is:{_role_np}", True, t_year=effective_year)
+                    _add_fact(_new_ent, f"grp:{_role_np}", True, t_year=effective_year)
+                    _rl_role = [t.lower() for t in _role_toks]
+                    if len(_rl_role) >= 3 and "of" in _rl_role[1:-1]:
+                        _oi = _rl_role.index("of", 1)
+                        _r_head = _lemma_noun_phrase(_role_toks[:_oi])
+                        _r_grp = _lemma_noun_phrase(_role_toks[_oi + 1 :])
+                        if _r_head and _r_grp:
+                            _retract_role_or_group(_old_ent, f"vp:{_r_head} {_r_grp}", t_year=effective_year)
+                            _retract_role_or_group(_old_ent, f"grp:{_r_grp}", t_year=effective_year)
+                            _add_fact(_new_ent, f"vp:{_r_head} {_r_grp}", True, t_year=effective_year)
+                            _add_fact(_new_ent, f"grp:{_r_grp}", True, t_year=effective_year)
+            continue
 
         # Negative universal quantifiers: Nobody / No one / None / No <NP>
         neg_quant_rest: Optional[Sequence[str]] = None
@@ -432,6 +493,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], False, retract_prior=_is_retract)
                 continue
+            if rl and len(rl) >= 3 and rl[0].endswith("ing"):
+                sp = _split_group_and_vp(neg_quant_rest)
+                if sp and sp[0].startswith("grp:"):
+                    _ant_rest = sp[0][4:]
+                    _ant_parts = _ant_rest.split(None, 1)
+                    if _ant_parts:
+                        _raw_ing = _ant_parts[0]
+                        _stem = _lemma_verb(_raw_ing)
+                        if _stem == _raw_ing and _raw_ing.endswith("ing") and len(_raw_ing) > 4:
+                            _stem = _raw_ing[:-3]
+                        _obj = _ant_parts[1] if len(_ant_parts) > 1 else ""
+                        _add_rule(sp[0], sp[1], False, retract_prior=_is_retract)
+                        for _st_cand in {_stem, _stem + "e"}:
+                            _add_rule(f"vp:{_st_cand} {_obj}".strip(), sp[1], False, retract_prior=_is_retract)
+                            if _obj:
+                                _add_rule(f"is:{_st_cand} of {_obj}", sp[1], False, retract_prior=_is_retract)
+                    continue
 
         # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody / Whoever
         if w0 in ("everyone", "everybody", "anyone", "anybody"):
@@ -454,6 +532,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], True)
                 continue
+            if rl and len(rl) >= 3 and rl[0].endswith("ing"):
+                sp = _split_group_and_vp(rest)
+                if sp and sp[0].startswith("grp:"):
+                    _ant_rest = sp[0][4:]
+                    _ant_parts = _ant_rest.split(None, 1)
+                    if _ant_parts:
+                        _raw_ing = _ant_parts[0]
+                        _stem = _lemma_verb(_raw_ing)
+                        if _stem == _raw_ing and _raw_ing.endswith("ing") and len(_raw_ing) > 4:
+                            _stem = _raw_ing[:-3]
+                        _obj = _ant_parts[1] if len(_ant_parts) > 1 else ""
+                        _add_rule(sp[0], sp[1], True)
+                        for _st_cand in {_stem, _stem + "e"}:
+                            _add_rule(f"vp:{_st_cand} {_obj}".strip(), sp[1], True)
+                            if _obj:
+                                _add_rule(f"is:{_st_cand} of {_obj}", sp[1], True)
+                    continue
         if w0 == "whoever" and len(toks) >= 4:
             sp = _parse_group_after_who(toks[1:])
             if sp:
@@ -465,11 +560,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             sign_q = w0 != "no"
             rest = toks[1:]
             rl = [t.lower() for t in rest]
-            if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in _PREP_LOC:
+            if len(rl) >= 4 and rl[1] in _PREP_LOC:
                 sp = _split_group_and_vp(rest[2:])
                 if sp:
-                    _add_rule(sp[0], sp[1], sign_q)
-                continue
+                    _role_head = _lemma_noun_phrase(rest[:1])
+                    _grp_ant = sp[0]
+                    _cons_raw = sp[1]
+                    _c_sign = sign_q
+                    if _cons_raw.startswith("NOT:"):
+                        _cons_raw = _cons_raw[4:]
+                        _c_sign = not _c_sign
+                    if rl[0] in _GENERIC_GROUP_NOUNS:
+                        _add_rule(_grp_ant, sp[1], sign_q)
+                    else:
+                        if _role_head and _cons_raw:
+                            conj_rules.append((f"is:{_role_head}", _grp_ant, _cons_raw, _c_sign))
+                        _add_rule(f"grp:{_role_head} {rl[1]} {_grp_ant[4:] if _grp_ant.startswith('grp:') else _grp_ant}", sp[1], sign_q)
+                    continue
             if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in ("who", "that", "which"):
                 sp = _parse_group_after_who(rest[2:])
                 if sp:
@@ -517,49 +624,147 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         ent = toks[0]
         if lows[0] in _DET_WORDS:
             continue
+        # Dynamic set-membership transitions: `<Ent> moved/transferred from <A> [to <B>]` / `<Ent> left <A>`
+        _v1_raw = lows[1] if len(toks) >= 3 else ""
+        _v1_lem = _lemma_verb(_v1_raw) if _v1_raw else ""
+        if _v1_raw in ("moved", "moves", "move", "transferred", "transfers", "transfer", "switched", "switches", "switch", "left", "leaves", "leave", "quit", "quits", "resigned", "resigns", "resign") or _v1_lem in ("move", "transfer", "switch", "leave", "quit", "resign"):
+            if _v1_raw in ("left", "leaves", "leave", "quit", "quits", "resigned", "resigns", "resign") or _v1_lem in ("leave", "quit", "resign"):
+                _old_idx = 3 if (len(toks) >= 4 and lows[2] == "from") else 2
+                _old_grp = _lemma_noun_phrase(toks[_old_idx:])
+                if _old_grp:
+                    el = ent.lower().strip()
+                    pos_facts.setdefault(el, set()).discard(f"grp:{_old_grp}")
+                    for _pf in list(pos_facts.get(el, ())):
+                        if _old_grp in _pf:
+                            pos_facts[el].discard(_pf)
+                    _add_fact(ent, f"grp:{_old_grp}", False)
+                continue
+            if "from" in lows[2:] or "to" in lows[2:]:
+                if "from" in lows[2:]:
+                    _fi = lows.index("from", 2)
+                    if "to" in lows[_fi + 1 :]:
+                        _ti = lows.index("to", _fi + 1)
+                        _old_grp = _lemma_noun_phrase(toks[_fi + 1 : _ti])
+                        _new_grp = _lemma_noun_phrase(toks[_ti + 1 :])
+                    else:
+                        _old_grp = _lemma_noun_phrase(toks[_fi + 1 :])
+                        _new_grp = ""
+                else:
+                    _ti = lows.index("to", 2)
+                    _old_grp = ""
+                    _new_grp = _lemma_noun_phrase(toks[_ti + 1 :])
+                el = ent.lower().strip()
+                if _old_grp:
+                    _retract_role_or_group(ent, f"grp:{_old_grp}", t_year=effective_year)
+                else:
+                    # Retract prior group/department/role memberships upon unconditional transfer `<Ent> moved to <New>`
+                    _retract_role_or_group(ent, "grp:", t_year=effective_year)
+                    _retract_role_or_group(ent, "vp:work ", t_year=effective_year)
+                    _retract_role_or_group(ent, "is:", t_year=effective_year)
+                if _new_grp:
+                    _add_fact(ent, f"grp:{_new_grp}", True, t_year=effective_year)
+                    _add_fact(ent, f"vp:work in {_new_grp}", True, t_year=effective_year)
+                continue
+        if len(toks) >= 3 and lows[1] in ("became", "becomes", "become"):
+            # State transition `<Ent> became [a/an/the] <Role> [<PREP> <Group>]`: retract prior role/group at effective_year
+            _retract_role_or_group(ent, "is:", t_year=effective_year)
+            _retract_role_or_group(ent, "grp:", t_year=effective_year)
+            np_b = _lemma_noun_phrase(toks[2:])
+            if np_b:
+                _add_fact(ent, f"is:{np_b}", True, t_year=effective_year)
+                _add_fact(ent, f"grp:{np_b}", True, t_year=effective_year)
+            for _pi_b in range(3, len(lows) - 1):
+                if lows[_pi_b] in _PREP_LOC:
+                    _role_b = _lemma_noun_phrase(toks[2:_pi_b])
+                    _grp_b = _lemma_noun_phrase(toks[_pi_b + 1 :])
+                    if _role_b:
+                        _add_fact(ent, f"is:{_role_b}", True, t_year=effective_year)
+                    if _grp_b:
+                        _add_fact(ent, f"grp:{_grp_b}", True, t_year=effective_year)
+                    if _role_b and _grp_b:
+                        _add_fact(ent, f"vp:{_role_b} {_grp_b}", True, t_year=effective_year)
+                    break
+            continue
         if len(toks) >= 4 and lows[1] in ("is", "are", "was", "were"):
             if lows[2] == "not":
                 if lows[3] in _PREP_LOC and len(toks) >= 5:
-                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[4:])}", False)
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[4:])}", False, t_year=effective_year)
                 else:
-                    _add_fact(ent, f"is:{_lemma_noun_phrase(toks[3:])}", False)
+                    _add_fact(ent, f"is:{_lemma_noun_phrase(toks[3:])}", False, t_year=effective_year)
             elif lows[2] in _PREP_LOC:
-                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True, t_year=effective_year)
             else:
-                # `Alice is a member of the Berlin team`
+                # `Alice is a member of the Berlin team` or `Carol is an engineer in the security group`
                 if len(toks) >= 6 and lows[2] in _DET_WORDS and lows[3] in _GENERIC_GROUP_NOUNS and lows[4] in _PREP_LOC:
-                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True)
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True, t_year=effective_year)
                 else:
                     np_s = _lemma_noun_phrase(toks[2:])
-                    _add_fact(ent, f"is:{np_s}", True)
-                    _add_fact(ent, f"grp:{np_s}", True)
+                    _add_fact(ent, f"is:{np_s}", True, t_year=effective_year)
+                    _add_fact(ent, f"grp:{np_s}", True, t_year=effective_year)
+                    # Decompose `<Role> <PREP> <Group>` into `is:<Role>` + `grp:<Group>` + `vp:<Role> <Group>`!
+                    for _pi in range(3, len(lows) - 1):
+                        if lows[_pi] in _PREP_LOC:
+                            _role_p = _lemma_noun_phrase(toks[2:_pi])
+                            _grp_p = _lemma_noun_phrase(toks[_pi + 1 :])
+                            if _role_p:
+                                _add_fact(ent, f"is:{_role_p}", True, t_year=effective_year)
+                            if _grp_p:
+                                _add_fact(ent, f"grp:{_grp_p}", True, t_year=effective_year)
+                            if _role_p and _grp_p:
+                                _add_fact(ent, f"vp:{_role_p} {_grp_p}", True, t_year=effective_year)
+                            break
             continue
         if len(toks) == 3 and lows[1] in ("is", "was"):
             np_s = _lemma_noun_phrase(toks[2:])
-            _add_fact(ent, f"is:{np_s}", True)
-            _add_fact(ent, f"grp:{np_s}", True)
+            _add_fact(ent, f"is:{np_s}", True, t_year=effective_year)
+            _add_fact(ent, f"grp:{np_s}", True, t_year=effective_year)
             continue
         if len(toks) >= 4 and lows[1] in ("does", "do", "can", "did") and lows[2] == "not":
             if _lemma_verb(lows[3]) in _MEM_VERBS and len(toks) >= 6 and lows[4] in _PREP_LOC:
-                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", False)
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", False, t_year=effective_year)
             else:
-                _add_fact(ent, f"vp:{_norm_vp(toks[3:])}", False)
+                _add_fact(ent, f"vp:{_norm_vp(toks[3:])}", False, t_year=effective_year)
             continue
         if len(toks) >= 3 and lows[1] == "never":
-            _add_fact(ent, f"vp:{_norm_vp(toks[2:])}", False)
+            _add_fact(ent, f"vp:{_norm_vp(toks[2:])}", False, t_year=effective_year)
             continue
         if len(toks) >= 4 and _lemma_verb(lows[1]) in _MEM_VERBS and lows[2] in _PREP_LOC:
-            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
-            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True, t_year=effective_year)
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True, t_year=effective_year)
             continue
         if len(toks) >= 3 and _lemma_verb(lows[1]) == "join":
-            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[2:])}", True)
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[2:])}", True, t_year=effective_year)
             continue
         if len(toks) >= 3:
-            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True, t_year=effective_year)
 
-    if not rules and not conj_rules:
+    if not rules and not conj_rules and not temporal_facts:
         return _reason_disjunctive_syllogism(context, question)
+
+    # Morphological dept <-> role stem bridge (`grp:marketing` <-> `is:marketer`, `grp:engineering` <-> `is:engineer`)
+    def _dept_stem(w: str) -> str:
+        for suf in ("ers", "ing", "ics", "er", "or", "s"):
+            if len(w) > len(suf) + 3 and w.endswith(suf):
+                return w[: -len(suf)]
+        return w
+
+    _known_roles = {
+        ant[3:]
+        for ant, _, _ in rules
+        if ant.startswith("is:")
+    } | {
+        a1[3:]
+        for a1, _, _, _ in conj_rules
+        if a1.startswith("is:")
+    }
+    for _e_k, _e_ps in list(pos_facts.items()):
+        _e_ns = neg_facts.get(_e_k, set())
+        for _pf_g in list(_e_ps):
+            if _pf_g.startswith("grp:") and _pf_g not in _e_ns:
+                _gs = _dept_stem(_pf_g[4:])
+                for _kr in _known_roles:
+                    if _dept_stem(_kr) == _gs and f"is:{_kr}" not in _e_ns:
+                        _e_ps.add(f"is:{_kr}")
 
     # Forward fixed-point closure (modus ponens + contrapositive + symmetric disjointness + conjunctive Horn)
     all_ents = set(pos_facts.keys()) | set(neg_facts.keys())
@@ -612,14 +817,46 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                         en.add(a1)
                         changed = True
 
-    # Parse yes/no question
+    # Parse yes/no question (including optional `In YYYY, ...` historical point-in-time query)
     qt = _toks_plain(question)
     if len(qt) < 3:
         return None
     ql = [t.lower() for t in qt]
+    query_year: Optional[int] = None
+    if len(qt) >= 5 and ql[0] in ("in", "during", "by", "as") and ql[1].isdigit() and len(ql[1]) == 4:
+        query_year = int(ql[1])
+        qt = qt[2:]
+        ql = ql[2:]
+    if query_year is not None and temporal_facts:
+        # Reconstruct point-in-time pos/neg snapshot for query_year and re-run fixed-point closure
+        pit_pos: Dict[str, Set[str]] = {}
+        pit_neg: Dict[str, Set[str]] = {}
+        for (el_t, pr_t), ivs in temporal_facts.items():
+            chosen_sign: Optional[bool] = None
+            for ts_t, te_t, sg_t in ivs:
+                if (ts_t is None or ts_t <= query_year) and (te_t is None or query_year < te_t):
+                    chosen_sign = sg_t
+            if chosen_sign is True:
+                pit_pos.setdefault(el_t, set()).add(pr_t)
+            elif chosen_sign is False:
+                pit_neg.setdefault(el_t, set()).add(pr_t)
+        all_ents_pit = set(pit_pos.keys()) | set(pit_neg.keys())
+        derived_pos = {e: set(pit_pos.get(e, ())) for e in all_ents_pit}
+        derived_neg = {e: set(pit_neg.get(e, ())) for e in all_ents_pit}
+        for _ in range(16):
+            ch_p = False
+            for e in all_ents_pit:
+                ep_p, en_p = derived_pos[e], derived_neg[e]
+                for ant, cons, sign in rules:
+                    if sign and ant in ep_p and cons not in ep_p:
+                        ep_p.add(cons); ch_p = True
+                    elif not sign and ant in ep_p and cons not in en_p:
+                        en_p.add(cons); ch_p = True
+            if not ch_p:
+                break
     target_ent = ""
     target_preds: List[str] = []
-    if ql[0] in ("does", "do", "can", "did") and len(qt) >= 3:
+    if ql[0] in ("does", "do", "can", "could", "did", "would") and len(qt) >= 3:
         target_ent = ql[1]
         if len(qt) >= 5 and _lemma_verb(ql[2]) in _MEM_VERBS and ql[3] in _PREP_LOC:
             target_preds.append(f"grp:{_lemma_noun_phrase(qt[4:])}")
@@ -759,6 +996,13 @@ def _gen_func_catamorphisms(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
             ("cata_chunk_seq", header + f"    if {p1} <= 0: raise ValueError('chunk size must be positive')\n    return [{p0}[_i:_i+{p1}] for _i in range(0, len({p0}), {p1})]\n"),
             ("cata_dict_unflat", header + f"    _out = {{}}\n    for _k, _v in {p0}.items():\n        _cur = _out\n        _parts = str(_k).split({p1})\n        for _p in _parts[:-1]:\n            _cur = _cur.setdefault(_p, {{}})\n        _cur[_parts[-1]] = _v\n    return _out\n"),
             ("cata_deep_get", header + f"    _cur = {p0}\n    for _p in ({p1}.split('.') if isinstance({p1}, str) else {p1}):\n        if isinstance(_cur, dict) and _p in _cur:\n            _cur = _cur[_p]\n        else:\n            return None\n    return _cur\n"),
+            ("cata_topk_freq_asc", header + f"    _cnt = {{}}\n    for _x in {p0}:\n        _cnt[_x] = _cnt.get(_x, 0) + 1\n    return sorted(_cnt, key=lambda _k: (-_cnt[_k], _k))[:{p1}]\n"),
+            ("cata_topk_freq_order", header + f"    _cnt = {{}}\n    for _x in {p0}:\n        _cnt[_x] = _cnt.get(_x, 0) + 1\n    return sorted(_cnt, key=lambda _k: -_cnt[_k])[:{p1}]\n"),
+            ("cata_kth_largest", header + f"    return sorted({p0}, reverse=True)[{p1} - 1]\n"),
+            ("cata_kth_smallest", header + f"    return sorted({p0})[{p1} - 1]\n"),
+            ("cata_sliding_window", header + f"    if {p1} <= 0: return []\n    return [{p0}[_i:_i + {p1}] for _i in range(max(0, len({p0}) - {p1} + 1))]\n"),
+            ("cata_rotate_right", header + f"    if not {p0}: return []\n    _r = {p1} % len({p0})\n    return list({p0}[-_r:]) + list({p0}[:-_r]) if _r else list({p0})\n"),
+            ("cata_seq_intersect", header + f"    _s = set({p1})\n    return [_x for _x in {p0} if _x in _s]\n"),
         ])
     if len(args) == 1:
         out.extend([
@@ -1089,6 +1333,29 @@ def _synth_stateful_class_adt(
             set_cands = {}
             break
 
+    # Algebra 5: Nested sequence prefix-tree / Trie `self._s = {}` (1-arg string insert/exact/prefix/count/delete)
+    trie_cands: Dict[str, List[str]] = {}
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 1:
+            x = p[0]
+            if m.name in used_as_value:
+                trie_cands[m.name] = [
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return False\n    cur = cur[_c]\nreturn '__end__' in cur",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return False\n    cur = cur[_c]\nreturn True",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return 0\n    cur = cur[_c]\nreturn cur.get('__cnt__', 0)",
+                ]
+            else:
+                trie_cands[m.name] = [
+                    f"cur = self._s\nfor _c in {x}:\n    cur = cur.setdefault(_c, {{}})\n    cur['__cnt__'] = cur.get('__cnt__', 0) + 1\ncur['__end__'] = True",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return\n    cur = cur[_c]\ncur.pop('__end__', None)",
+                ]
+        elif len(p) == 0:
+            trie_cands[m.name] = ["return len(self._s)", "return not self._s", "self._s.clear()"]
+        else:
+            trie_cands = {}
+            break
+
     algebras = (
         [
             ("adt_dict_oe", init_dict, dict_cands),
@@ -1103,6 +1370,7 @@ def _synth_stateful_class_adt(
             ("adt_dict_oe", init_dict, dict_cands),
             ("adt_int_oe", init_int, int_cands),
             ("adt_set_oe", "self._s = set()", set_cands),
+            ("adt_trie_oe", "self._s = {}", trie_cands),
         ]
     )
     m_names = [m.name for m in other_ms]
@@ -1133,6 +1401,95 @@ def _synth_stateful_class_adt(
     return None
 
 
+def _bd_obsegraph_compose_catas(
+    fn: ast.FunctionDef,
+    test_cases: Sequence[str],
+) -> List[Tuple[str, str]]:
+    """ObsEGraph compositional chaining of depth-1 container catamorphisms (2-step pipelines)."""
+    args = [a.arg for a in fn.args.args]
+    if len(args) != 1:
+        return []
+    fname = fn.name
+    p0 = args[0]
+    sig_src = ast.unparse(fn.args)
+    header = f"def {fname}({sig_src}):\n"
+    # Extract concrete sample inputs from test_cases calls `fname(lit)`
+    samples: List[Any] = []
+    for tc in test_cases:
+        try:
+            tt = ast.parse(str(tc))
+        except SyntaxError:
+            continue
+        for nd in ast.walk(tt):
+            if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name) and nd.func.id == fname and len(nd.args) == 1:
+                try:
+                    samples.append(ast.literal_eval(nd.args[0]))
+                except Exception:
+                    pass
+    unary_ops: List[Tuple[str, Callable[[Any], Any], str]] = [
+        ("flatten", lambda xs: [y for x in xs for y in (x if isinstance(x, (list, tuple)) else [x])], "[y for x in _t for y in (x if isinstance(x, (list, tuple)) else [x])]"),
+        ("dedup", lambda xs: list(dict.fromkeys(xs)), "list(dict.fromkeys(_t))"),
+        ("sorted_asc", lambda xs: sorted(xs), "sorted(_t)"),
+        ("sorted_desc", lambda xs: sorted(xs, reverse=True), "sorted(_t, reverse=True)"),
+        ("reversed", lambda xs: list(reversed(xs)), "list(reversed(_t))"),
+        ("prefix_sum", lambda xs: [sum(xs[: i + 1]) for i in range(len(xs))], "[sum(_t[:_i + 1]) for _i in range(len(_t))]"),
+        ("pos_only", lambda xs: [x for x in xs if x > 0], "[x for x in _t if x > 0]"),
+        ("nonzero", lambda xs: [x for x in xs if x], "[x for x in _t if x]"),
+        ("sum_val", lambda xs: sum(xs), "sum(_t)"),
+        ("len_val", lambda xs: len(xs), "len(_t)"),
+        ("freq_map", lambda xs: {k: list(xs).count(k) for k in dict.fromkeys(xs)}, "{_k: list(_t).count(_k) for _k in dict.fromkeys(_t)}"),
+        ("keys_list", lambda d: list(d.keys()), "list(_t.keys())"),
+        ("vals_list", lambda d: list(d.values()), "list(_t.values())"),
+    ]
+    # ObsEGraph cvec quotienting on stage-1 outputs when samples exist
+    seen_cvecs: Set[str] = set()
+    stage1: List[Tuple[str, Callable[[Any], Any], str, List[Any]]] = []
+    for nm, op_fn, expr in unary_ops:
+        outs: List[Any] = []
+        ok = True
+        for s in samples[:4]:
+            try:
+                outs.append(op_fn(s))
+            except Exception:
+                ok = False
+                break
+        if not ok:
+            continue
+        if samples:
+            cv = repr(outs)
+            if cv in seen_cvecs:
+                continue
+            seen_cvecs.add(cv)
+        stage1.append((nm, op_fn, expr, outs))
+
+    out: List[Tuple[str, str]] = []
+    seen_2: Set[str] = set(seen_cvecs)
+    for n1, _f1, e1, outs1 in stage1:
+        for n2, f2, e2 in unary_ops:
+            if n1 == n2:
+                continue
+            if samples:
+                outs2: List[Any] = []
+                ok2 = True
+                for v1 in outs1:
+                    try:
+                        outs2.append(f2(v1))
+                    except Exception:
+                        ok2 = False
+                        break
+                if not ok2:
+                    continue
+                cv2 = repr(outs2)
+                if cv2 in seen_2:
+                    continue
+                seen_2.add(cv2)
+            body = f"    _t = {e1.replace('_t', p0)}\n    return {e2}\n"
+            out.append((f"obsegraph_chain:{n1}>>{n2}", header + body))
+            if len(out) >= 48:
+                return out
+    return out
+
+
 def bd_synthesize_compositional_oe_adt(
     source: str,
     verify_fn: Callable[[str], bool],
@@ -1154,6 +1511,13 @@ def bd_synthesize_compositional_oe_adt(
             l0 = int(node.lineno) - 1
             l1 = int(getattr(node, "end_lineno", node.lineno))
             for tag, fn_src in _gen_func_catamorphisms(node):
+                if time.perf_counter() >= dl:
+                    break
+                cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
+                if verify_fn(cand):
+                    return {"patched_source": cand, "repair_mode": tag, "target": node.name}
+            # ObsEGraph compositional 2-step container pipeline chaining
+            for tag, fn_src in _bd_obsegraph_compose_catas(node, test_cases):
                 if time.perf_counter() >= dl:
                     break
                 cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
@@ -1209,11 +1573,18 @@ def bd_diagnose_cli_multi(
             return
         key = (kind, sym)
         if key in seen:
+            sc_new = str(d.get("suggested_command") or d.get("fix") or d.get("remediation") or "").strip()
+            if sc_new:
+                for prev_d in diags:
+                    if (str(prev_d.get("kind") or ""), str(prev_d.get("symbol") or "")) == key:
+                        if not str(prev_d.get("suggested_command") or prev_d.get("fix") or prev_d.get("remediation") or "").strip():
+                            prev_d["suggested_command"] = sc_new
+                        break
             return
         seen.add(key)
         diags.append(dict(d))
 
-    if out.get("kind"):
+    if out.get("kind") and out.get("kind") != "unknown":
         _add_diag(out)
 
     for raw_ln in stderr.splitlines():
@@ -1224,7 +1595,7 @@ def bd_diagnose_cli_multi(
         sub = core.diagnose_cli_error_v2(ln, returncode=returncode, detailed=True)
         if isinstance(sub, Mapping) and sub.get("kind") and sub.get("kind") != "unknown":
             _add_diag(sub)
-        if "permission denied" in low:
+        if "permission denied" in low or "eacces" in low:
             # e.g. `bash: ./deploy.sh: Permission denied`
             parts = [p.strip() for p in ln.split(":")]
             sym = parts[-2] if len(parts) >= 2 else ""
@@ -1245,14 +1616,23 @@ def bd_diagnose_cli_multi(
                 "symbol": key_nm,
                 "suggested_command": f"export {key_nm}=<value>" if is_env else f"check dict key {key_nm!r}",
             })
-        elif "modulenotfounderror:" in low or "no module named" in low:
-            mod = _extract_quoted_token(ln, "No module named")
+        elif "modulenotfounderror:" in low or "no module named" in low or "importerror:" in low:
+            mod = _extract_quoted_token(ln, "No module named") or _extract_quoted_token(ln, "cannot import name")
             _add_diag({
                 "tool": "python",
                 "kind": "missing_module",
                 "severity": "error",
                 "symbol": mod,
                 "suggested_command": f"pip install {mod}" if mod else "install missing package",
+            })
+        elif "cannot find module" in low:
+            mod = _extract_quoted_token(ln, "Cannot find module") or _extract_quoted_token(ln, "cannot find module")
+            _add_diag({
+                "tool": "node",
+                "kind": "missing_module",
+                "severity": "error",
+                "symbol": mod,
+                "suggested_command": f"npm install {mod}" if mod else "npm install",
             })
         elif "command not found" in low:
             parts = [p.strip() for p in ln.split(":")]
@@ -1264,16 +1644,63 @@ def bd_diagnose_cli_multi(
                 "symbol": cmd,
                 "suggested_command": f"install or add {cmd} to PATH",
             })
-        elif "no such file or directory" in low:
-            parts = [p.strip() for p in ln.split(":")]
-            fp = parts[-2] if len(parts) >= 2 else ""
+        elif "no such file or directory" in low or "filenotfounderror:" in low or "enoent" in low:
+            fp = _extract_quoted_token(ln, "No such file or directory:")
+            if not fp:
+                parts = [p.strip() for p in ln.split(":")]
+                fp = parts[-2] if len(parts) >= 2 else ""
             _add_diag({
                 "tool": "posix",
                 "kind": "file_not_found",
                 "severity": "error",
                 "symbol": fp,
-                "suggested_command": f"create or verify path {fp}",
+                "suggested_command": f"mkdir -p {fp}" if (fp and "." not in fp.split("/")[-1]) else (f"create or verify path {fp}" if fp else "create or verify missing path"),
             })
+        elif "address already in use" in low or "eaddrinuse" in low:
+            _add_diag({
+                "tool": "posix",
+                "kind": "port_in_use",
+                "severity": "error",
+                "symbol": ln,
+                "suggested_command": "free occupied port or bind alternate port",
+            })
+        elif "nameerror:" in low:
+            sym = _extract_quoted_token(ln, "name")
+            _add_diag({
+                "tool": "python",
+                "kind": "name_error",
+                "severity": "error",
+                "symbol": sym,
+                "suggested_command": f"import or define {sym}" if sym else "define missing symbol",
+            })
+        elif "syntaxerror:" in low:
+            _add_diag({
+                "tool": "python",
+                "kind": "syntax_error",
+                "severity": "error",
+                "symbol": ln,
+                "suggested_command": "repair Python syntax at reported line",
+            })
+        elif ": unset" in low or "unbound variable" in low or "parameter null or not set" in low or "is not set" in low:
+            # e.g. `./run_job.sh: 2: JOB_TAG: unset` or `bash: API_KEY: unbound variable`
+            _env_sym = ""
+            for _pt in reversed([p.strip() for p in ln.split(":")]):
+                if _pt and _pt[0].isalpha() and _pt.isupper() and all(c.isalnum() or c == "_" for c in _pt):
+                    _env_sym = _pt
+                    break
+            if not _env_sym:
+                for _wt in ln.replace(":", " ").split():
+                    if len(_wt) >= 2 and _wt[0].isalpha() and _wt.isupper() and all(c.isalnum() or c == "_" for c in _wt):
+                        _env_sym = _wt
+                        break
+            if _env_sym:
+                _add_diag({
+                    "tool": "posix",
+                    "kind": "missing_env_var",
+                    "severity": "error",
+                    "symbol": _env_sym,
+                    "suggested_command": f"export {_env_sym}=<value>",
+                })
 
     # Attach suggested command to primary permission_denied if missing
     plan_steps: List[str] = []
