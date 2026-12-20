@@ -2509,10 +2509,15 @@ class ExactConstraintReasoner:
         q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius", "exact", "over"}]
         _prop_m = re.search(r"(?:what\s+is\s+(?:the\s+)?|find\s+(?:the\s+)?|calculate\s+(?:the\s+)?)(?:[a-z0-9_-]+\s+){0,3}?([a-z0-9_]{3,})\s+(?:of|for)\s+(?:the\s+|an?\s+)?(.+)$", q_low)
         _target_prop = _prop_m.group(1) if _prop_m else ""
+        _ent_tail = re.split(r"\b(?:of|for)\b", _prop_m.group(2))[-1] if _prop_m else ""
         _ent_toks = (
-            [t for t in re.findall(r"[a-z]{4,}", _prop_m.group(2)) if t not in {"over", "under", "with", "from", "that", "this", "which"}]
+            [t for t in re.findall(r"[a-z]{4,}", _ent_tail) if t not in {"over", "under", "with", "from", "that", "this", "which", "exact"}]
             if _prop_m else []
         )
+        _proper_nouns = [
+            w.lower() for w in re.findall(r"\b([A-Z][a-z]{3,})\b", q)
+            if w.lower() not in {"what", "which", "when", "where", "find", "calculate", "determine", "compute", "exact", "prove"}
+        ]
         _best_fact: Optional[Tuple[int, str, float, Mapping[str, Any]]] = None
         for sec in secs:
             txt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
@@ -2529,6 +2534,8 @@ class ExactConstraintReasoner:
                     _sent_s = max(txt.rfind(".", 0, m_fact.start()), txt.rfind("\n", 0, m_fact.start())) + 1
                     _sent_ctx_low = txt[_sent_s: m_fact.end()].lower()
                     if _ent_toks and not any(et in _sent_ctx_low for et in _ent_toks):
+                        continue
+                    if _proper_nouns and not all(pn in _sent_ctx_low for pn in _proper_nouns):
                         continue
                     _between = txt[m_fact.start(): m_fact.start(2)]
                     # Avoid grabbing polynomial RHS inside parenthetical equations like `(x^3 y + ... = 0)`

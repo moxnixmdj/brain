@@ -2307,6 +2307,81 @@ def _induce_arcgraph_vsa_object_recolor_map(train_pairs: Sequence[Tuple[Grid, Gr
     return None
 
 
+def _induce_object_relational_summary(pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Compositional object-to-grid summarizer: extract objects -> sort -> project scalar metric to bar/row/col grid."""
+    if not pairs or any(len(y) == 0 or len(y[0]) == 0 for _, y in pairs):
+        return None
+    # Trigger when output dims match object counts or scalar object metrics (bars/ranks)
+    order_modes = ("reading", "area_desc", "area_asc", "color_asc", "col_first")
+    metric_modes = ("area", "bh", "bw", "max_dim", "holes_plus1")
+    for diag_flag in (True, False):
+        for same_col_flag in (True, False):
+            for om in order_modes:
+                for mm in metric_modes:
+                    for orient in ("hbar", "vbar"):
+                        for pad_input_dim in (False, True):
+                            def _make_summary(
+                                _diag: bool = diag_flag,
+                                _sc: bool = same_col_flag,
+                                _om: str = om,
+                                _mm: str = mm,
+                                _or: str = orient,
+                                _pin: bool = pad_input_dim,
+                            ) -> GridOp:
+                                def _fn(g: Grid) -> Grid:
+                                    bg = _bg_color(g)
+                                    gh, gw = _dims(g)
+                                    objs = _extract_components(g, bg=bg, diag=_diag, same_color=_sc)
+                                    if not objs:
+                                        return g
+                                    if _om == "reading":
+                                        objs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "area_desc":
+                                        objs.sort(key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "area_asc":
+                                        objs.sort(key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                                    elif _om == "color_asc":
+                                        objs.sort(key=lambda o: (o["color"], o["bbox"][0], o["bbox"][1]))
+                                    else:
+                                        objs.sort(key=lambda o: (o["bbox"][1], o["bbox"][0]))
+
+                                    def _metric(o: Mapping[str, Any]) -> int:
+                                        if _mm == "area":
+                                            return int(o["area"])
+                                        if _mm == "bh":
+                                            return int(o["bh"])
+                                        if _mm == "bw":
+                                            return int(o["bw"])
+                                        if _mm == "max_dim":
+                                            return max(int(o["bh"]), int(o["bw"]))
+                                        return int(o["holes"]) + 1
+
+                                    def _obj_color(o: Mapping[str, Any]) -> int:
+                                        if int(o["color"]) >= 0:
+                                            return int(o["color"])
+                                        return Counter(cv for _, _, cv in o["cells"]).most_common(1)[0][0]
+
+                                    lengths = [_metric(o) for o in objs]
+                                    colors = [_obj_color(o) for o in objs]
+                                    span = (gw if _or == "hbar" else gh) if _pin else (max(lengths) if lengths else 1)
+                                    if span <= 0 or span > 64 or (_pin and max(lengths) > span):
+                                        return g
+                                    if _or == "hbar":
+                                        return tuple(tuple(([col] * ln) + [bg] * (span - ln)) for col, ln in zip(colors, lengths))
+                                    cols_n = len(objs)
+                                    return tuple(tuple(colors[c] if (span - 1 - r) < lengths[c] else bg for c in range(cols_n)) for r in range(span))
+
+                                return _fn
+
+                            cand_fn = _make_summary()
+                            try:
+                                if all(cand_fn(x) == y for x, y in pairs):
+                                    return f"obj_rel_summary:{om}:{mm}:{orient}:d{int(diag_flag)}s{int(same_col_flag)}p{int(pad_input_dim)}", cand_fn
+                            except Exception:
+                                continue
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2327,6 +2402,7 @@ def synthesize_arc_oe_program(
         _induce_periodic_extrapolation,
         _induce_lattice_operators,
         _induce_structural_domain_ops,
+        _induce_object_relational_summary,
         _induce_predicate_object_transform,
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,

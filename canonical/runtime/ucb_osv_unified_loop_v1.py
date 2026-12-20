@@ -1566,8 +1566,11 @@ class UnifiedComputedBasisClosedLoop:
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
                             }
-        looks_c = lang_norm in ("c", "cpp", "c++") or (
-            not lang_norm and ("return " in source and ";" in source and "def " not in source)
+        looks_cpp = lang_norm in ("cpp", "c++") or (
+            not looks_js and bool(_re.search(r"#include\s*<(?:iostream|vector|string|algorithm|map|unordered_map)>|\bstd::", source))
+        )
+        looks_c = looks_cpp or lang_norm == "c" or (
+            not lang_norm and not looks_js and ("return " in source and ";" in source and "def " not in source)
         )
         if looks_c and (repo_dir or repo_files) and not source.strip():
             try:
@@ -1636,18 +1639,24 @@ class UnifiedComputedBasisClosedLoop:
                             return False
                         run = _sp.run([str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=5)
                         return run.returncode == 0
-                    c_file = td_p / "probe.c"
+                    _cc_bin = "/usr/bin/g++" if looks_cpp else "/usr/bin/gcc"
+                    _cc_std = "-std=c++17" if looks_cpp else "-std=c99"
+                    _cc_ext = ".cpp" if looks_cpp else ".c"
+                    c_file = td_p / f"probe{_cc_ext}"
                     bin_file = td_p / "probe_bin"
+                    _has_main = bool(_re.search(r"\bint\s+main\s*\(", c_src) or any(_re.search(r"\bint\s+main\s*\(", str(t)) for t in norm_tests))
+                    _hdrs = (
+                        "#include <cassert>\n#include <iostream>\n#include <vector>\n#include <string>\n#include <algorithm>\n\n"
+                        if looks_cpp
+                        else "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stddef.h>\n\n"
+                    )
                     harness = (
-                        "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
-                        "#include <string.h>\n#include <stddef.h>\n\n"
-                        + c_src
-                        + "\n\nint main(void) {\n"
-                        + "\n".join(norm_tests)
-                        + "\n    return 0;\n}\n"
+                        (_hdrs + c_src + "\n" + "\n".join(norm_tests) + "\n")
+                        if _has_main
+                        else (_hdrs + c_src + "\n\nint main(void) {\n" + "\n".join(norm_tests) + "\n    return 0;\n}\n")
                     )
                     c_file.write_text(harness, encoding="utf-8")
-                    comp = _sp.run(["/usr/bin/gcc", "-std=c99", "-O1", str(c_file), "-o", str(bin_file)], capture_output=True, text=True, timeout=10)
+                    comp = _sp.run([_cc_bin, _cc_std, "-O1", str(c_file), "-o", str(bin_file)], capture_output=True, text=True, timeout=10)
                     if comp.returncode != 0:
                         return False
                     run = _sp.run([str(bin_file)], capture_output=True, text=True, timeout=5)
@@ -2389,27 +2398,30 @@ class UnifiedComputedBasisClosedLoop:
                             try:
                                 from canonical.runtime._zw_obs_swe_synthesizer_v1 import synthesize_trace_oe_expressions
 
-                                for expr in synthesize_trace_oe_expressions(snaps, exps, max_exprs=12):
-                                    ind = _mlines_nl[_fn.lineno - 1][: len(_mlines_nl[_fn.lineno - 1]) - len(_mlines_nl[_fn.lineno - 1].lstrip())]
-                                    sig_line = _mlines_nl[_fn.lineno - 1]
-                                    new_fn = f"{sig_line}{ind}    return {expr}\n"
-                                    end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
-                                    uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
-                                    is_mod_overfit = any(op in expr for op in ("%", "**", "//"))
-                                    _fn_is_stub = (
-                                        len(_fn.body) == 1
-                                        and (
-                                            isinstance(_fn.body[0], _ast.Pass)
-                                            or (isinstance(_fn.body[0], _ast.Expr) and isinstance(_fn.body[0].value, _ast.Constant))
-                                            or (isinstance(_fn.body[0], _ast.Return) and (_fn.body[0].value is None or isinstance(_fn.body[0].value, _ast.Constant)))
+                                _fn_is_stub = (
+                                    len(_fn.body) == 1
+                                    and (
+                                        isinstance(_fn.body[0], _ast.Pass)
+                                        or (isinstance(_fn.body[0], _ast.Expr) and isinstance(_fn.body[0].value, _ast.Constant))
+                                        or (isinstance(_fn.body[0], _ast.Return) and (_fn.body[0].value is None or isinstance(_fn.body[0].value, _ast.Constant)))
+                                    )
+                                )
+                                if _fn_is_stub or len(snaps) >= 2:
+                                    for expr in synthesize_trace_oe_expressions(snaps, exps, max_exprs=12):
+                                        uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
+                                        is_mod_overfit = any(op in expr for op in ("%", "**", "//"))
+                                        if not _fn_is_stub and (not uses_param or (is_mod_overfit and len(snaps) < 3) or ("len(" in expr and "//" in expr)):
+                                            continue
+                                        ind = _mlines_nl[_fn.lineno - 1][: len(_mlines_nl[_fn.lineno - 1]) - len(_mlines_nl[_fn.lineno - 1].lstrip())]
+                                        sig_line = _mlines_nl[_fn.lineno - 1]
+                                        new_fn = f"{sig_line}{ind}    return {expr}\n"
+                                        end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                                        sc_io = (3.60 if uses_param else 2.40) - (0.45 if is_mod_overfit else 0.0) if _fn_is_stub else 1.85
+                                        _add_local(
+                                            "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
+                                            f"io_oe:{_fn.name}:{expr}",
+                                            sc_io,
                                         )
-                                    )
-                                    sc_io = (3.60 if uses_param else 2.40) - (0.45 if is_mod_overfit else 0.0) if _fn_is_stub else 1.85
-                                    _add_local(
-                                        "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
-                                        f"io_oe:{_fn.name}:{expr}",
-                                        sc_io,
-                                    )
                             except Exception:
                                 pass
 
@@ -2594,11 +2606,12 @@ class UnifiedComputedBasisClosedLoop:
                                             or (isinstance(_fn.body[0], _ast.Return) and (_fn.body[0].value is None or isinstance(_fn.body[0].value, _ast.Constant)))
                                         )
                                     )
-                                    _add_local(
-                                        "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
-                                        f"sops_oe:{_fn.name}",
-                                        3.68 if _fn_is_stub2 else 1.80,
-                                    )
+                                    if _fn_is_stub2 or len(snaps) >= 2:
+                                        _add_local(
+                                            "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
+                                            f"sops_oe:{_fn.name}",
+                                            3.68 if _fn_is_stub2 else 1.80,
+                                        )
                             except Exception:
                                 pass
                 except Exception:
@@ -3835,6 +3848,8 @@ class UnifiedComputedBasisClosedLoop:
                 mod_cands.sort(key=lambda x: x[2], reverse=True)
                 _all_mod_cands[str(rel_f)] = mod_cands
                 for mc_src, mc_desc, mc_sc in mod_cands[:32]:
+                    if mc_sc < 2.0 and mc_desc.startswith(("io_oe:", "sops_oe:")) and len(norm_tests) < 3:
+                        continue
                     eval_count += 1
                     trial_repo = dict(best_repo)
                     trial_repo[rel_f] = mc_src
@@ -6834,12 +6849,22 @@ class UnifiedComputedBasisClosedLoop:
                         if _ov_s > _best_ov:
                             _best_ov, _best_sent = _ov_s, _s_clean
                 _min_ov = 2 if len(_q_words) >= 2 else 1
-                _qa_prop_m = re.search(r"\b(?:of|for)\s+(?:the\s+|an?\s+)?(.+)$", raw_q.lower())
-                _qa_ent_toks = (
-                    [t for t in re.findall(r"[a-z]{4,}", _qa_prop_m.group(1)) if t not in {"over", "under", "with", "from", "that", "this", "which"}]
-                    if _qa_prop_m else []
-                )
-                if _best_sent and _best_ov >= _min_ov and (not _qa_ent_toks or any(et in _best_sent.lower() for et in _qa_ent_toks)):
+                _qa_prop_m = re.findall(r"\b(?:of|for)\s+(?:the\s+|an?\s+)?([^?.!]+)", raw_q.lower())
+                _qa_ent_tail = re.split(r"\b(?:of|for)\b", _qa_prop_m[-1])[-1] if _qa_prop_m else ""
+                _qa_ent_toks = [
+                    t for t in re.findall(r"[a-z]{4,}", _qa_ent_tail)
+                    if t not in {"over", "under", "with", "from", "that", "this", "which", "exact"}
+                ]
+                _qa_proper = [
+                    w.lower() for w in re.findall(r"\b([A-Z][a-z]{3,})\b", raw_q)
+                    if w.lower() not in {"what", "which", "when", "where", "find", "calculate", "determine", "compute", "exact", "prove"}
+                ]
+                if (
+                    _best_sent
+                    and _best_ov >= _min_ov
+                    and (not _qa_ent_toks or any(et in _best_sent.lower() for et in _qa_ent_toks))
+                    and all(pn in _best_sent.lower() for pn in _qa_proper)
+                ):
                     _m_subj = re.match(r"^([A-Z][A-Za-z0-9_ ()-]{2,60}?)\s+(?:catalyzes|phosphorylates|converts|fixes|recognizes|unwinds|relieves|synthesizes|links|inhibits|activates|is)\b", _best_sent)
                     _m_gen = re.search(r"\b(?:topological\s+)?genus\s*(?:=|is|of)?\s*(\d+)\b", _best_sent, flags=re.I) if "genus" in raw_q.lower() else None
                     if _m_gen:
