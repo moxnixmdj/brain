@@ -31864,7 +31864,7 @@
   "promotion_callable": 31,
   "promotion_candidates": 849,
   "receipt_backed_capabilities": 291,
-  "research_index_records": 7462,
+  "research_index_records": 7472,
   "routing_tokens": 4293,
   "skills": 18,
   "source_index_entry_points": 612,
@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "f0ace078d038f07694fb2e4e633644ed8c9aca5a67450a1cfd18a6483e0625f2"
+  "value": "32fa87d34be0f737ecc39c54f6dbdb0d6329a4da7d11f5d2a30d68b1c550d178"
  },
  "engines": [
   {
@@ -36123,7 +36123,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "94a0d5f13521edc57973cb6a9d458b2ec35cd3fa8011b492c9d8340361ca872c"
+    "source_sha256": "5098dd99307e6445118ea591a431b1caed5d56b777f300e4b56c9194f6d4410b"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42330,7 +42330,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "8f905ecb4daa56845d6c661febc660d45f53eb07fc6254b4a8ee5935bfc61540"
+    "source_sha256": "36ff45eed41053286f96399ce36d3bddd497a216c915c0ad6f20062f5addbf4a"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161247,7 +161247,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "ad976ca755d488aaf3bfef54958f29c28aca9596018bf95671267c95aa552d44"
+  "source_tree_digest": "f0653692b2fb0e8ab832201299c291dde3525889f0b904154ca441b6b421fdef"
  },
  "research_index": [
   {
@@ -298904,6 +298904,205 @@
    "action_id": "",
    "capability": false,
    "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
+   "sha256": "789998a15539097b8b024058e6f7cfcc35060781bb229bea799bc41599da19e5",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "parameterized": 1,
+    "repair": 1,
+    "swe.apply": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect_verify.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect_verify.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
+   "sha256": "e7b985d57f548fa443575b51f48e0ffa1ded9277b6df9bbbc3ad9d675747a213",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "parameterized": 1,
+    "repair": 1,
+    "swe.apply": 1,
+    "verify": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
+   "sha256": "789998a15539097b8b024058e6f7cfcc35060781bb229bea799bc41599da19e5",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "parameterized": 1,
+    "repair": 1,
+    "restricted": 1,
+    "swe.apply": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect_verify.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect_verify.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
+   "sha256": "e7b985d57f548fa443575b51f48e0ffa1ded9277b6df9bbbc3ad9d675747a213",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "parameterized": 1,
+    "repair": 1,
+    "restricted": 1,
+    "swe.apply": 1,
+    "verify": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
+   "sha256": "38fd208de2a342b0523a7bd7f5b2be4fdc4ddbac5c0b87d41afaa17217f08299",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "lint": 1,
+    "noop": 1,
+    "swe.distractor": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect_verify.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect_verify.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
+   "sha256": "7927f83c3b0eccfe3d748781f2d3587c6eff9f999b6bb2517a235da066b2f0a6",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "lint": 1,
+    "noop": 1,
+    "swe.distractor": 1,
+    "verify": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
+   "sha256": "2fe39f575c1b0594cb53d2a6714181b6c62545808a9576298095823e6397e718",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "scoped": 1,
+    "suite": 1,
+    "swe.verify": 1,
+    "test": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect_verify.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect_verify.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
+   "sha256": "d7c51ea7789e27108afb30c6a3489345614a027d2b466641ed4fae406b51d756",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "full": 1,
+    "scoped": 1,
+    "suite": 1,
+    "swe.verify": 1,
+    "test": 1,
+    "verify": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
+   "sha256": "2fe39f575c1b0594cb53d2a6714181b6c62545808a9576298095823e6397e718",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "restricted": 1,
+    "scoped": 1,
+    "suite": 1,
+    "swe.verify": 1,
+    "test": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
+   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect_verify.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect_verify.json",
+   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
+   "sha256": "d7c51ea7789e27108afb30c6a3489345614a027d2b466641ed4fae406b51d756",
+   "status": "",
+   "terms": {
+    "effect": 1,
+    "ep": 1,
+    "restricted": 1,
+    "scoped": 1,
+    "suite": 1,
+    "swe.verify": 1,
+    "test": 1,
+    "verify": 1
+   }
+  },
+  {
+   "action_id": "",
+   "capability": false,
+   "date": "",
    "id": "research:canonical/verification/test_finite_verifier_search.py",
    "kind": "RESEARCH_RECORD",
    "path": "canonical/verification/test_finite_verifier_search.py",
@@ -382576,7 +382775,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "94a0d5f13521edc57973cb6a9d458b2ec35cd3fa8011b492c9d8340361ca872c",
+   "sha256": "5098dd99307e6445118ea591a431b1caed5d56b777f300e4b56c9194f6d4410b",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -422569,7 +422768,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "8f905ecb4daa56845d6c661febc660d45f53eb07fc6254b4a8ee5935bfc61540",
+   "sha256": "36ff45eed41053286f96399ce36d3bddd497a216c915c0ad6f20062f5addbf4a",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

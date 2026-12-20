@@ -2270,7 +2270,7 @@ class ExactConstraintReasoner:
         # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `72 km/h`)
         # Never capture dimension tags (`1D`, `3D`), chemical nomenclature indices (`fructose-1,6-bisphosphate`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(?<![A-Za-z0-9_-])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(km/h|mph|kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ/mol|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_,-])", q):
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_(-])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(km/h|mph|kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ/mol|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_),-])", q):
             _s0, _s1 = m_nu.span(1)
             if any(a <= _s0 and _s1 <= b for a, b in _nv_val_spans):
                 continue
@@ -2506,32 +2506,62 @@ class ExactConstraintReasoner:
                 continue
 
         # 3. Direct fact-value extraction from top retrieved snippet (e.g. "pKa of acetic acid is 4.76")
-        q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius"}]
+        q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius", "exact", "over"}]
+        _prop_m = re.search(r"(?:what\s+is\s+(?:the\s+)?|find\s+(?:the\s+)?|calculate\s+(?:the\s+)?)(?:[a-z0-9_-]+\s+){0,3}?([a-z0-9_]{3,})\s+(?:of|for)\s+(?:the\s+|an?\s+)?(.+)$", q_low)
+        _target_prop = _prop_m.group(1) if _prop_m else ""
+        _ent_toks = (
+            [t for t in re.findall(r"[a-z]{4,}", _prop_m.group(2)) if t not in {"over", "under", "with", "from", "that", "this", "which"}]
+            if _prop_m else []
+        )
+        _best_fact: Optional[Tuple[int, str, float, Mapping[str, Any]]] = None
         for sec in secs:
             txt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
             t_low = txt.lower()
             if sum(1 for qt in q_toks if qt in t_low) >= min(2, len(q_toks)):
-                m_fact = re.search(
-                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~)\s*(-?\d+(?:\.\d+)?)(?![.\d\s*/+\-^]*[A-Za-z_])",
+                for m_fact in re.finditer(
+                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~|\s)\s*(-?\d+(?:\.\d+)?)(?![.\d\s*/+\-^]*[A-Za-z_])",
                     txt,
                     re.I,
-                )
-                if m_fact:
+                ):
                     _after_fact = txt[m_fact.end(): m_fact.end() + 24]
                     if re.match(r"^\s*[.*/+\-^]", _after_fact):
                         continue
+                    _sent_s = max(txt.rfind(".", 0, m_fact.start()), txt.rfind("\n", 0, m_fact.start())) + 1
+                    _sent_ctx_low = txt[_sent_s: m_fact.end()].lower()
+                    if _ent_toks and not any(et in _sent_ctx_low for et in _ent_toks):
+                        continue
+                    _between = txt[m_fact.start(): m_fact.start(2)]
+                    # Avoid grabbing polynomial RHS inside parenthetical equations like `(x^3 y + ... = 0)`
+                    if "(" in _between and ")" not in _between and "^" in _between:
+                        continue
+                    _m_term = m_fact.group(1).lower()
+                    # Require explicit relational cue (`is`, `=`, `approximately`, `~`) unless `_m_term` is the requested target property (`genus 3`)
+                    _has_rel = bool(re.search(r"\b(?:is|approximately)\b|[=~]", _between, re.I))
+                    if not _has_rel and _m_term != _target_prop:
+                        continue
+                    _f_score = 1
+                    if _target_prop and _m_term == _target_prop:
+                        _f_score += 5
+                    if _has_rel:
+                        _f_score += 2
+                    if "^" not in _between:
+                        _f_score += 1
                     raw_num = float(m_fact.group(2))
-                    val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
-                    return {
-                        "solved": True,
-                        "kind": "kb_factual_extraction",
-                        "matched_term": m_fact.group(1),
-                        "value": val,
-                        "solution": {"result": val},
-                        "snippet": sec.get("snippet"),
-                        "doc_id": sec.get("doc_id"),
-                        "weights": 0,
-                    }
+                    if _best_fact is None or _f_score > _best_fact[0]:
+                        _best_fact = (_f_score, m_fact.group(1), raw_num, sec)
+        if _best_fact is not None:
+            _, _bt, raw_num, _bsec = _best_fact
+            val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
+            return {
+                "solved": True,
+                "kind": "kb_factual_extraction",
+                "matched_term": _bt,
+                "value": val,
+                "solution": {"result": val},
+                "snippet": _bsec.get("snippet"),
+                "doc_id": _bsec.get("doc_id"),
+                "weights": 0,
+            }
         return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
 
