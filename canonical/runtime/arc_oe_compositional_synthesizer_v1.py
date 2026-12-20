@@ -2428,8 +2428,52 @@ def _induce_object_relational_summary(pairs: Sequence[Tuple[Grid, Grid]]) -> Opt
 
 
 def _induce_pairwise_object_relational(pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
-    """Pairwise object-relational operators: connect aligned object pairs or keep/recolor extrema objects."""
-    if not pairs or any(_dims(x) != _dims(y) for x, y in pairs):
+    """Pairwise object-relational operators: connect aligned pairs, keep/crop extrema, or recolor extrema objects."""
+    if not pairs:
+        return None
+    same_dims = all(_dims(x) == _dims(y) for x, y in pairs)
+
+    # 0. Two-step extrema selection -> tight bounding-box crop (works across dimension changes)
+    def _crop_nonbg(g: Grid, bg: int) -> Grid:
+        h, w = _dims(g)
+        pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    if not same_dims:
+        for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+            def _make_keep_crop(_pn: str = pred_name) -> GridOp:
+                def _kcfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    h, w = _dims(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    if not objs:
+                        return g
+                    max_a = max(o["area"] for o in objs)
+                    min_a = min(o["area"] for o in objs)
+                    col_cnt = Counter(o["color"] for o in objs)
+                    out = [[bg] * w for _ in range(h)]
+                    for o in objs:
+                        keep = (
+                            (o["area"] == max_a) if _pn == "largest_area"
+                            else (o["area"] == min_a) if _pn == "smallest_area"
+                            else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                            else (o["holes"] > 0)
+                        )
+                        if keep:
+                            for rr, cc, cv in o["cells"]:
+                                out[rr][cc] = cv
+                    return _crop_nonbg(tuple(tuple(r) for r in out), bg)
+                return _kcfn
+            kcfn = _make_keep_crop()
+            try:
+                if all(kcfn(x) == y for x, y in pairs):
+                    return f"pairwise_keep_crop:{pred_name}", kcfn
+            except Exception:
+                continue
         return None
 
     # 1. Connect horizontally or vertically aligned pairs of objects (same color or any color)
@@ -2493,6 +2537,36 @@ def _induce_pairwise_object_relational(pairs: Sequence[Tuple[Grid, Grid]]) -> Op
         efn = _make_ext()
         if all(efn(x) == y for x, y in pairs):
             return f"pairwise_keep:{pred_name}", efn
+
+    # 3. Recolor ONLY objects satisfying an extrema/uniqueness predicate to an induced color
+    cand_colors = sorted({int(v) for _, y in pairs for r in y for v in r if int(v) != _bg_color(y)})
+    for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+        for tc in cand_colors:
+            def _make_recol(_pn: str = pred_name, _tc: int = tc) -> GridOp:
+                def _rfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    if not objs:
+                        return g
+                    max_a = max(o["area"] for o in objs)
+                    min_a = min(o["area"] for o in objs)
+                    col_cnt = Counter(o["color"] for o in objs)
+                    out = [list(r) for r in g]
+                    for o in objs:
+                        hit = (
+                            (o["area"] == max_a) if _pn == "largest_area"
+                            else (o["area"] == min_a) if _pn == "smallest_area"
+                            else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                            else (o["holes"] > 0)
+                        )
+                        if hit:
+                            for rr, cc, _ in o["cells"]:
+                                out[rr][cc] = _tc
+                    return tuple(tuple(r) for r in out)
+                return _rfn
+            rfn = _make_recol()
+            if all(rfn(x) == y for x, y in pairs):
+                return f"pairwise_recolor:{pred_name}:{tc}", rfn
     return None
 
 

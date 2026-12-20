@@ -2320,7 +2320,7 @@ class ExactConstraintReasoner:
         }
 
         # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
-        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=\.(?!\d)|[;,\n]|$)")
+        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=\.(?!\d)|[;,\n=]|\s+\([a-z]{2,}|$)")
         seen_eqs: set[str] = set()
         _STOP_Q = {"what", "when", "where", "which", "with", "from", "that", "this", "have", "for", "and", "the", "are", "was", "is", "in", "of", "to", "by", "on", "at", "an", "as", "calculate", "compute", "find", "determine", "given"}
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
@@ -2335,8 +2335,8 @@ class ExactConstraintReasoner:
                 _MATH_WORD_ALLOW = {"log", "log2", "log10", "ln", "sqrt", "exp", "abs", "sin", "cos", "tan", "radians", "pi", "hbar", "mu_0", "eps_0", "k_B", "N_A", "ln2", "and", "or", "not", "mod"}
                 _toks_rhs = rhs_raw.split()
                 for _ti, _tk in enumerate(_toks_rhs):
-                    if _ti > 0 and re.fullmatch(r"[a-z]{2,}", _tk) and _tk not in _MATH_WORD_ALLOW:
-                        # Stop before multi-char English prose word unless preceded by an arithmetic operator
+                    if _ti > 0 and re.fullmatch(r"\(?[a-z]{2,}", _tk) and _tk.lstrip("(") not in _MATH_WORD_ALLOW:
+                        # Stop before multi-char English prose word (or parenthetical note) unless preceded by an arithmetic operator
                         if _toks_rhs[_ti - 1] not in ("+", "-", "*", "/", "**", "%", "("):
                             rhs_raw = " ".join(_toks_rhs[:_ti]).strip()
                             break
@@ -2370,6 +2370,9 @@ class ExactConstraintReasoner:
                     continue
                 _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
+        _deferred_eqs: List[Tuple[str, str, Any, List[str], Dict[str, Any], Mapping[str, Any]]] = []
+        _derived_lhs: Dict[str, Tuple[Any, str]] = {}
+        _first_hop_fallback: Optional[Dict[str, Any]] = None
         for _, lhs, rhs_raw, txt, sec, _local_words in _cand_eqs:
             eq_sig = f"{lhs}={rhs_raw}"
             try:
@@ -2491,6 +2494,8 @@ class ExactConstraintReasoner:
                         "doc_id": sec.get("doc_id"),
                         "weights": 0,
                     }
+                if _eq_relevant and not _is_sym_query:
+                    _deferred_eqs.append((lhs, eq_sig, tree, missing, env, sec))
                 continue
             try:
                 val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
@@ -2501,7 +2506,9 @@ class ExactConstraintReasoner:
                         val = round(float(val), 6)
                     else:
                         val = float(val)
-                    return {
+                    _derived_lhs.setdefault(lhs, (val, eq_sig))
+                    _lhs_wanted = (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_content_words)
+                    _res_1h = {
                         "solved": True,
                         "kind": "kb_formula_cas",
                         "formula": eq_sig,
@@ -2511,8 +2518,50 @@ class ExactConstraintReasoner:
                         "doc_id": sec.get("doc_id"),
                         "weights": 0,
                     }
+                    if _lhs_wanted:
+                        return _res_1h
+                    if _first_hop_fallback is None:
+                        _first_hop_fallback = _res_1h
             except Exception:
                 continue
+
+        # 2b. 2-Hop Compositional Formula Chaining (use derived LHS values to close deferred formulas)
+        if _derived_lhs and _deferred_eqs:
+            for _dlhs, _deq, _dtree, _dmiss, _denv, _dsec in _deferred_eqs:
+                _chained = []
+                _d_env = dict(_denv)
+                for _mv in _dmiss:
+                    if _mv in _derived_lhs:
+                        _dv, _ds = _derived_lhs[_mv]
+                        _d_env[_mv] = _dv
+                        _chained.append(_ds)
+                    elif _mv.split("_")[0] in {k.split("_")[0]: k for k in _derived_lhs}:
+                        _mk = next(k for k in _derived_lhs if k.split("_")[0] == _mv.split("_")[0])
+                        _dv, _ds = _derived_lhs[_mk]
+                        _d_env[_mv] = _dv
+                        _chained.append(_ds)
+                if all(mv in _d_env for mv in _dmiss):
+                    try:
+                        _val2 = eval(compile(_dtree, "<kb_formula_2hop>", "eval"), {"__builtins__": {}}, _d_env)
+                        if isinstance(_val2, (int, float)) and not isinstance(_val2, bool) and math.isfinite(_val2):
+                            if _val2 == 0 or (abs(_val2) >= 1e-6 and abs(_val2 - round(_val2)) < 1e-9):
+                                _val2 = int(round(_val2))
+                            elif abs(_val2) >= 1e-4:
+                                _val2 = round(float(_val2), 6)
+                            return {
+                                "solved": True,
+                                "kind": "kb_formula_cas_2hop",
+                                "formula": " -> ".join(_chained + [_deq]),
+                                "bindings": {k: _d_env[k] for k in _d_env if not callable(_d_env[k]) and k not in phys_consts},
+                                "value": _val2,
+                                "solution": {_dlhs: _val2, "result": _val2},
+                                "doc_id": _dsec.get("doc_id"),
+                                "weights": 0,
+                            }
+                    except Exception:
+                        pass
+        if _first_hop_fallback is not None:
+            return _first_hop_fallback
 
         # 3. Direct fact-value extraction from top retrieved snippet (e.g. "pKa of acetic acid is 4.76")
         q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius", "exact", "over"}]

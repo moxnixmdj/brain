@@ -3442,8 +3442,7 @@ class UnifiedComputedBasisClosedLoop:
             if len(_antt_cache) < 8192 and _k not in _antt_cache:
                 _antt_cache[_k] = _v
                 try:
-                    if len(_antt_cache) % 8 == 1:
-                        _antt_cache_path.write_text(_json_antt.dumps(_antt_cache), encoding="utf-8")
+                    _antt_cache_path.write_text(_json_antt.dumps(_antt_cache), encoding="utf-8")
                 except Exception:
                     pass
             return _v
