@@ -2331,6 +2331,15 @@ class ExactConstraintReasoner:
             for m_eq in eq_pat.finditer(txt):
                 lhs = m_eq.group(1).strip()
                 rhs_raw = m_eq.group(2).strip().replace("^", "**")
+                # Trim trailing English prose tokens (e.g. "3 * f + 1 replicas to tolerate...") before AST parse
+                _MATH_WORD_ALLOW = {"log", "log2", "log10", "ln", "sqrt", "exp", "abs", "sin", "cos", "tan", "radians", "pi", "hbar", "mu_0", "eps_0", "k_B", "N_A", "ln2", "and", "or", "not", "mod"}
+                _toks_rhs = rhs_raw.split()
+                for _ti, _tk in enumerate(_toks_rhs):
+                    if _ti > 0 and re.fullmatch(r"[a-z]{2,}", _tk) and _tk not in _MATH_WORD_ALLOW:
+                        # Stop before multi-char English prose word unless preceded by an arithmetic operator
+                        if _toks_rhs[_ti - 1] not in ("+", "-", "*", "/", "**", "%", "("):
+                            rhs_raw = " ".join(_toks_rhs[:_ti]).strip()
+                            break
                 eq_sig = f"{lhs}={rhs_raw}"
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue

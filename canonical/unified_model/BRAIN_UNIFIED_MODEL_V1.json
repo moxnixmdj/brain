@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "08ef8b2f588b527b8937aa022e2b46739e1d62885350b84062c72a5af78f1e28"
+  "value": "430224c90c207b39a50702888917797b2ec5e55edbb19c3e5cd34775e8d69222"
  },
  "engines": [
   {
@@ -36123,7 +36123,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "ebc097447c53baae480cc75bd8bdae11b7d7c14ffd0bfa8923b3e2426e85177d"
+    "source_sha256": "c29ad8609ab9466ab71eee21cf1c85b8389b70611a41121e2641c255596e3d14"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42330,7 +42330,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "718c3a44ea3a256930ac8b7321fbbca581aa5ddee988928bba8e07d4fd4707ff"
+    "source_sha256": "30570eeb6893acf70f10652e40e195b0a59dcffe683205227e66f3267157e9a6"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161247,7 +161247,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "33480e3ee2b6c6816b8188052f6ee935003d567f8bc4b02d8a3f8f3fa73f6d85"
+  "source_tree_digest": "2767f4db7564faf04a0c75a24d89e8fe19161100ccba4da29ff8c401c75ca4e4"
  },
  "research_index": [
   {
@@ -342670,7 +342670,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_obs_swe_synthesizer_v1.py",
-   "sha256": "42a8614f6bdd261c72a9714cd9e4704dd927c9cf07c467d8f8630409448c7ec8",
+   "sha256": "b1e1fee4fa28d06b8df9af2eb105efb7898f8ebda3f79185ee9ddae8929bed95",
    "summary": "Observation-First Zero-Weight SWE Synthesizer & Scope Resolver.",
    "symbol_count": 10,
    "symbols": [
@@ -345623,9 +345623,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "1ea90177274ce4738aa12e1ff893c7145f8117313943b00c7a66768b275d97dc",
+   "sha256": "e356b18eb78d5b6bee44e4c9a20c10d90b45d35c45427c6f95f8d21e9e018244",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 33,
+   "symbol_count": 34,
    "symbols": [
     "_apply_cmap",
     "_bg_color",
@@ -345644,13 +345644,13 @@
     "_induce_color_bijection",
     "_induce_lattice_operators",
     "_induce_object_relational_summary",
+    "_induce_pairwise_object_relational",
     "_induce_periodic_extrapolation",
     "_induce_predicate_object_transform",
     "_induce_structural_domain_ops",
     "_induce_tiling_and_kronecker",
     "_kronecker_mask",
-    "_minimal_col_period",
-    "_minimal_row_period"
+    "_minimal_col_period"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -382576,7 +382576,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "ebc097447c53baae480cc75bd8bdae11b7d7c14ffd0bfa8923b3e2426e85177d",
+   "sha256": "c29ad8609ab9466ab71eee21cf1c85b8389b70611a41121e2641c255596e3d14",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -422569,7 +422569,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "718c3a44ea3a256930ac8b7321fbbca581aa5ddee988928bba8e07d4fd4707ff",
+   "sha256": "30570eeb6893acf70f10652e40e195b0a59dcffe683205227e66f3267157e9a6",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

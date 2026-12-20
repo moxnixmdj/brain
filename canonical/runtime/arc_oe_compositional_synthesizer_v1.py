@@ -2427,6 +2427,75 @@ def _induce_object_relational_summary(pairs: Sequence[Tuple[Grid, Grid]]) -> Opt
     return None
 
 
+def _induce_pairwise_object_relational(pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Pairwise object-relational operators: connect aligned object pairs or keep/recolor extrema objects."""
+    if not pairs or any(_dims(x) != _dims(y) for x, y in pairs):
+        return None
+
+    # 1. Connect horizontally or vertically aligned pairs of objects (same color or any color)
+    for same_col_req in (True, False):
+        for axis in ("hv", "h", "v"):
+            def _make_conn(_sc: bool = same_col_req, _ax: str = axis) -> GridOp:
+                def _cfn(g: Grid) -> Grid:
+                    bg = _bg_color(g)
+                    h, w = _dims(g)
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                    out = [list(r) for r in g]
+                    for i in range(len(objs)):
+                        for j in range(i + 1, len(objs)):
+                            o1, o2 = objs[i], objs[j]
+                            if _sc and o1["color"] != o2["color"]:
+                                continue
+                            col = int(o1["color"]) if o1["color"] == o2["color"] else int(o1["color"])
+                            for r1, c1, _ in o1["cells"]:
+                                for r2, c2, _ in o2["cells"]:
+                                    if _ax in ("hv", "h") and r1 == r2 and abs(c1 - c2) > 1:
+                                        lo_c, hi_c = min(c1, c2), max(c1, c2)
+                                        if all(g[r1][cc] == bg for cc in range(lo_c + 1, hi_c)):
+                                            for cc in range(lo_c + 1, hi_c):
+                                                out[r1][cc] = col
+                                    if _ax in ("hv", "v") and c1 == c2 and abs(r1 - r2) > 1:
+                                        lo_r, hi_r = min(r1, r2), max(r1, r2)
+                                        if all(g[rr][c1] == bg for rr in range(lo_r + 1, hi_r)):
+                                            for rr in range(lo_r + 1, hi_r):
+                                                out[rr][c1] = col
+                    return tuple(tuple(r) for r in out)
+                return _cfn
+            cfn = _make_conn()
+            if all(cfn(x) == y for x, y in pairs):
+                return f"pairwise_connect:{axis}:sc{int(same_col_req)}", cfn
+
+    # 2. Keep only objects satisfying an extrema/uniqueness predicate relative to all other objects
+    for pred_name in ("largest_area", "smallest_area", "unique_color", "has_holes"):
+        def _make_ext(_pn: str = pred_name) -> GridOp:
+            def _efn(g: Grid) -> Grid:
+                bg = _bg_color(g)
+                h, w = _dims(g)
+                objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                if not objs:
+                    return g
+                max_a = max(o["area"] for o in objs)
+                min_a = min(o["area"] for o in objs)
+                col_cnt = Counter(o["color"] for o in objs)
+                out = [[bg] * w for _ in range(h)]
+                for o in objs:
+                    keep = (
+                        (o["area"] == max_a) if _pn == "largest_area"
+                        else (o["area"] == min_a) if _pn == "smallest_area"
+                        else (col_cnt[o["color"]] == 1) if _pn == "unique_color"
+                        else (o["holes"] > 0)
+                    )
+                    if keep:
+                        for rr, cc, cv in o["cells"]:
+                            out[rr][cc] = cv
+                return tuple(tuple(r) for r in out)
+            return _efn
+        efn = _make_ext()
+        if all(efn(x) == y for x, y in pairs):
+            return f"pairwise_keep:{pred_name}", efn
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2448,6 +2517,7 @@ def synthesize_arc_oe_program(
         _induce_lattice_operators,
         _induce_structural_domain_ops,
         _induce_object_relational_summary,
+        _induce_pairwise_object_relational,
         _induce_predicate_object_transform,
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,

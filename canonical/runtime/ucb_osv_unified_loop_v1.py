@@ -3366,6 +3366,28 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+        # JIT Git-history Getafix anti-unification + E-Stitch Babble promoted macros when cold candidates are sparse
+        if repo_dir and len(cands) < max_candidates:
+            try:
+                import pathlib as _pl_git
+                import subprocess as _sp_git
+                from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+                _rr_p = _pl_git.Path(str(repo_dir))
+                if (_rr_p / ".git").exists():
+                    _g_out = _sp_git.run(
+                        ["git", "-C", str(_rr_p), "log", "-n", "8", "-p", "-U1", "--", "*.py"],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                    )
+                    if _g_out.returncode == 0 and _g_out.stdout:
+                        _miner = GetafixASTMiner()
+                        for _cs, _cd, _csc in _miner.generate_candidates(source, target_lines=list(target_lines or ())[:12], max_candidates=16):
+                            _push(_cs, f"jit_git_getafix:{_cd}", _csc + 0.1)
+            except Exception:
+                pass
+
         # Rattle-inspired MIR lowering sanity signal + Code-JEPA structural AST effect re-ranking
         try:
             from canonical.swe_kernel.guarded_meaning_ir_v1 import lower_python as _mir_lower_py
@@ -3394,13 +3416,37 @@ class UnifiedComputedBasisClosedLoop:
 
         cands.sort(key=lambda x: x[2], reverse=True)
 
-        # 4. Isolated execution verification with AnTT declaration-level opaque hash cache (mounts `repo_files` on `sys.path` when provided)
-        _antt_cache: Dict[str, bool] = getattr(self, "_antt_decl_cache", {})
-        self._antt_decl_cache = _antt_cache
+        # 4. Isolated execution verification with persistent disk-backed AnTT declaration-level opaque hash cache
+        import json as _json_antt
+        import pathlib as _pl_antt
+        import tempfile as _tf_antt
+
+        _antt_cache_path = _pl_antt.Path(_tf_antt.gettempdir()) / "brain_antt_decl_cache_v1.json"
+        _antt_cache: Optional[Dict[str, bool]] = getattr(self, "_antt_decl_cache", None)
+        if _antt_cache is None:
+            _antt_cache = {}
+            try:
+                if _antt_cache_path.is_file():
+                    _raw_ac = _json_antt.loads(_antt_cache_path.read_text(encoding="utf-8"))
+                    if isinstance(_raw_ac, dict):
+                        _antt_cache.update({str(k): bool(v) for k, v in list(_raw_ac.items())[:8192]})
+            except Exception:
+                pass
+            self._antt_decl_cache = _antt_cache
         _t_sig = hashlib.blake2b(
             "\n".join(str(t) for t in (norm_tests if norm_tests else (test_cases or ()))).encode("utf-8"),
             digest_size=8,
         ).hexdigest()
+
+        def _antt_store(_k: str, _v: bool) -> bool:
+            if len(_antt_cache) < 8192 and _k not in _antt_cache:
+                _antt_cache[_k] = _v
+                try:
+                    if len(_antt_cache) % 8 == 1:
+                        _antt_cache_path.write_text(_json_antt.dumps(_antt_cache), encoding="utf-8")
+                except Exception:
+                    pass
+            return _v
 
         def _passes(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> bool:
             import pathlib as _pl
@@ -3428,13 +3474,9 @@ class UnifiedComputedBasisClosedLoop:
                     exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
                     for tc in active_tests:
                         exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
-                    if len(_antt_cache) < 8192:
-                        _antt_cache[_ck] = True
-                    return True
+                    return _antt_store(_ck, True)
                 except Exception:
-                    if len(_antt_cache) < 8192:
-                        _antt_cache[_ck] = False
-                    return False
+                    return _antt_store(_ck, False)
 
             rfiles = dict(rfiles_base)
             if target_rel_path and cur_repo_files is None:
@@ -6485,20 +6527,34 @@ class UnifiedComputedBasisClosedLoop:
                         }
                     ],
                 }
-            # AgentRR / MobiFlow milestone DAG action-sequence cache (O(1) replay on recurring workflows)
+            # AgentRR / EAM (arXiv:2605.12294) parameterized action-group KG cache (O(1) replay + slot substitution)
             if isinstance(gui_res, dict) and gui_payload.get("instruction"):
                 _m_cache = getattr(self, "_gui_milestone_cache", None)
                 if _m_cache is None:
                     _m_cache = {}
                     self._gui_milestone_cache = _m_cache
                 _m_key = re.sub(r"\s+", " ", str(gui_payload["instruction"]).strip().lower())
+                _m_quoted = re.findall(r"['\"]([^'\"]+)['\"]", _m_key)
+                _m_skel = re.sub(r"['\"][^'\"]+['\"]", "<slot>", _m_key)
                 _acts_cur = gui_res.get("actions")
                 if _acts_cur and _acts_cur != [{"type": "WAIT"}]:
                     _m_cache[_m_key] = {"actions": list(_acts_cur), "milestones": len(_acts_cur)}
+                    if _m_quoted and _m_skel != _m_key:
+                        _m_cache[f"eam:{_m_skel}"] = {"actions": list(_acts_cur), "slots": list(_m_quoted), "milestones": len(_acts_cur)}
                     gui_res = {**gui_res, "milestone_cache_hit": False, "milestones_cached": len(_acts_cur)}
                 elif _m_key in _m_cache:
                     _cached = _m_cache[_m_key]
                     gui_res = {**gui_res, "actions": list(_cached["actions"]), "milestone_cache_hit": True, "milestones_cached": _cached["milestones"]}
+                elif _m_quoted and f"eam:{_m_skel}" in _m_cache:
+                    _cached_eam = _m_cache[f"eam:{_m_skel}"]
+                    _sub_acts = []
+                    for _act_e in _cached_eam["actions"]:
+                        _ae = dict(_act_e)
+                        for _ak in ("text", "target", "label", "name"):
+                            if isinstance(_ae.get(_ak), str) and _cached_eam.get("slots"):
+                                _ae[_ak] = _ae[_ak].replace(_cached_eam["slots"][0], _m_quoted[0])
+                        _sub_acts.append(_ae)
+                    gui_res = {**gui_res, "actions": _sub_acts, "milestone_cache_hit": True, "eam_parameterized": True, "milestones_cached": len(_sub_acts)}
             return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner

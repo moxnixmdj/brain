@@ -991,6 +991,11 @@ def synthesize_trace_oe_expressions(
                     _register(expr)
                     if len(matches) >= max_exprs:
                         return matches[:max_exprs]
+                if j > i and ea != eb:
+                    for _mm_fn in ("min", "max"):
+                        _register(f"{_mm_fn}({ea}, {eb})")
+                        if len(matches) >= max_exprs:
+                            return matches[:max_exprs]
 
     # Subscript / slicing / `.get()` combinations
     for vn in var_names[:6]:
