@@ -900,6 +900,18 @@ class UnifiedComputedBasisClosedLoop:
                 "# Topology, Riemann Surfaces & Algebraic Geometry\n"
                 "The Klein quartic Riemann surface (x^3 y + y^3 z + z^3 x = 0) has topological genus 3 (genus = 3) and achieves the Hurwitz automorphism bound 84*(g - 1) = 168 with automorphism group PSL(2, 7). A smooth plane projective curve of degree d has topological genus g_curve = (d - 1) * (d - 2) / 2. For a compact orientable surface of genus g, Euler characteristic satisfies chi_surf = 2 - 2 * g (torus has genus 1 and chi = 0; sphere has genus 0 and chi = 2). Gauss-Bonnet theorem: integral of Gaussian curvature K over closed surface equals 2 * pi * chi_surf. Riemann-Roch theorem: l(D) - l(K_can - D) = deg(D) + 1 - g.\n"
             ),
+            "finite_group_representation_theory": (
+                "# Finite Group Theory & Representation Theory\n"
+                "The Monster group M is the largest sporadic simple group and has exact number of irreducible representations = 194 (equal to its 194 conjugacy classes). There are 26 sporadic finite simple groups. Alternating group A_5 is the smallest non-abelian simple group with order = 60. Burnside lemma: number of orbits equals (1/|G|) * sum(|Fix(g)|). Schur orthogonality: sum of squares of degrees of complex irreducible representations equals |G|, and number of irreducible representations over C equals number of conjugacy classes.\n"
+            ),
+            "distributed_systems_complexity": (
+                "# Distributed Consensus, Algorithms & Complexity\n"
+                "Byzantine fault tolerance requires n_bft = 3 * f + 1 replicas to tolerate f Byzantine faults; crash-fault consensus (Paxos, Raft) requires n_cft = 2 * f + 1 replicas. Master Theorem for T(n) = a * T(n / b) + Theta(n^d) gives log_b(a) critical exponent. Cook-Levin theorem proves SAT is NP-complete. CAP theorem: distributed data store cannot simultaneously guarantee Consistency, Availability, and Partition tolerance.\n"
+            ),
+            "quantum_statmech_pde": (
+                "# Quantum Mechanics, Statistical Mechanics & PDEs\n"
+                "Boltzmann entropy S_boltz = k_B * ln(Omega). Heisenberg uncertainty principle: dx * dp >= hbar / 2. Fermi-Dirac occupation n_fd = 1 / (exp((E - mu)/(k_B * T)) + 1); Bose-Einstein occupation n_be = 1 / (exp((E - mu)/(k_B * T)) - 1). Spectral theorem: every real symmetric matrix is orthogonally diagonalizable with real eigenvalues. Cayley-Hamilton theorem: every square matrix satisfies its own characteristic polynomial.\n"
+            ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
             self._kb.index_document_tree(_sd_id, _sd_txt, directory_uri=f"viking://stem/builtin/{_sd_id}")
@@ -3382,7 +3394,14 @@ class UnifiedComputedBasisClosedLoop:
 
         cands.sort(key=lambda x: x[2], reverse=True)
 
-        # 4. Isolated execution verification (mounts `repo_files` on `sys.path` when provided)
+        # 4. Isolated execution verification with AnTT declaration-level opaque hash cache (mounts `repo_files` on `sys.path` when provided)
+        _antt_cache: Dict[str, bool] = getattr(self, "_antt_decl_cache", {})
+        self._antt_decl_cache = _antt_cache
+        _t_sig = hashlib.blake2b(
+            "\n".join(str(t) for t in (norm_tests if norm_tests else (test_cases or ()))).encode("utf-8"),
+            digest_size=8,
+        ).hexdigest()
+
         def _passes(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> bool:
             import pathlib as _pl
             import sys as _sys
@@ -3392,14 +3411,29 @@ class UnifiedComputedBasisClosedLoop:
             if not active_tests:
                 return False
             rfiles_base = cur_repo_files if cur_repo_files is not None else repo_files
+            _rf_sig = (
+                hashlib.blake2b(
+                    "\0".join(f"{k}={v}" for k, v in sorted(rfiles_base.items())).encode("utf-8"),
+                    digest_size=8,
+                ).hexdigest()
+                if rfiles_base
+                else "0"
+            )
+            _ck = f"{hashlib.blake2b(src_code.encode('utf-8'), digest_size=8).hexdigest()}:{_rf_sig}:{_t_sig}"
+            if _ck in _antt_cache:
+                return _antt_cache[_ck]
             if not rfiles_base:
                 ns: Dict[str, Any] = {}
                 try:
                     exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
                     for tc in active_tests:
                         exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
+                    if len(_antt_cache) < 8192:
+                        _antt_cache[_ck] = True
                     return True
                 except Exception:
+                    if len(_antt_cache) < 8192:
+                        _antt_cache[_ck] = False
                     return False
 
             rfiles = dict(rfiles_base)
@@ -6371,14 +6405,15 @@ class UnifiedComputedBasisClosedLoop:
                         _cli_bypass.append("libreoffice --headless --convert-to pdf")
                     if not _hyb_steps:
                         _hyb_steps.append({"type": "OPEN_APP", "app": "libreoffice"})
-                elif ("crop" in instr_g or "resize" in instr_g or "rotate" in instr_g or "gimp" in instr_g or "canvas" in instr_g or (isinstance(payload.get("obs"), Mapping) and payload["obs"].get("pixels_only"))):
+                elif ("crop" in instr_g or "resize" in instr_g or "rotate" in instr_g or "gimp" in instr_g or "canvas" in instr_g or (isinstance(payload.get("obs") or payload.get("observation"), Mapping) and (payload.get("obs") or payload.get("observation")).get("pixels_only"))):
                     import re as _re_cu
                     import shutil as _sh_cu
 
                     _m_dim = _re_cu.search(r"(\d+)\s*[xX×]\s*(\d+)", instr_g)
                     _cw, _ch = (int(_m_dim.group(1)), int(_m_dim.group(2))) if _m_dim else (400, 300)
-                    _obs_d = payload.get("obs") if isinstance(payload.get("obs"), Mapping) else {}
-                    _ow, _oh = int(_obs_d.get("width") or payload.get("screen_w") or 1280), int(_obs_d.get("height") or payload.get("screen_h") or 800)
+                    _obs_d = (payload.get("obs") if isinstance(payload.get("obs"), Mapping) else (payload.get("observation") if isinstance(payload.get("observation"), Mapping) else {}))
+                    _ow = int(_obs_d.get("width") or _obs_d.get("screen_w") or payload.get("screen_w") or 1280)
+                    _oh = int(_obs_d.get("height") or _obs_d.get("screen_h") or payload.get("screen_h") or 800)
                     _x0, _y0 = max(0, (_ow - _cw) // 2), max(0, (_oh - _ch) // 2)
                     _hyb_steps.append({"type": "A11Y_PROBE", "backends": ["at-spi2", "xdotool", "ydotool"]})
                     if "crop" in instr_g:
@@ -6390,6 +6425,25 @@ class UnifiedComputedBasisClosedLoop:
                             _cli_bypass.append(f"{_cli_bin} input.png -crop {_cw}x{_ch}+{_x0}+{_y0} +repage output.png")
                         else:
                             _cli_bypass.append(f"python3 -c \"from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb; print('crop', {_cw}, {_ch})\"")
+                    elif any(k in instr_g for k in ("click", "icon", "toolbar", "button", "menu", "sidebar", "tab")):
+                        # Resolution-invariant [0..999] spatial band grounding + visual_region RGB anchor if available
+                        _nx, _ny = 500, 500
+                        if "top" in instr_g or "toolbar" in instr_g or "menu" in instr_g or "tab" in instr_g:
+                            _ny = 60
+                        elif "bottom" in instr_g or "dock" in instr_g or "status" in instr_g:
+                            _ny = 940
+                        if "left" in instr_g or "sidebar" in instr_g:
+                            _nx = 90
+                        elif "right" in instr_g or "export" in instr_g or "close" in instr_g:
+                            _nx = 880
+                        _vis_r = gui_res.get("visual_region") if isinstance(gui_res, Mapping) else None
+                        if isinstance(_vis_r, Mapping) and _vis_r.get("x") is not None and _vis_r.get("y") is not None:
+                            _gx, _gy = int(_vis_r["x"]), int(_vis_r["y"])
+                        else:
+                            _gx, _gy = int(round(_nx * _ow / 1000.0)), int(round(_ny * _oh / 1000.0))
+                        _hyb_steps.append({"type": "MOUSE_CLICK", "x": _gx, "y": _gy, "norm_1000": [_nx, _ny]})
+                        if "export" in instr_g:
+                            _hyb_steps.append({"type": "HOTKEY", "keys": "Ctrl+Shift+P"})
                 elif any(k in instr_g for k in ("save", "export", "find", "copy", "paste", "undo", "close", "new tab")):
                     _keymap = {
                         "save": "Ctrl+s", "export": "Ctrl+Shift+P", "find": "Ctrl+f", "copy": "Ctrl+c",
@@ -8892,20 +8946,43 @@ class UnifiedComputedBasisClosedLoop:
     ) -> Dict[str, Any]:
         """Measure empirical N-ary E-Stitch AST compression ratio & depth collapse on multi-statement code."""
         import ast as _ast_es
+        import textwrap as _tw_es
         from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
 
         terms = []
         for s in sources:
+            src_s = str(s)
             try:
-                terms.append(python_ast_to_nary_term(_ast_es.parse(str(s))))
+                tree_es = _ast_es.parse(src_s)
+                fns = [n for n in tree_es.body if isinstance(n, (_ast_es.FunctionDef, _ast_es.AsyncFunctionDef))]
+                if fns and len(src_s) > 400:
+                    for fn in fns[:6]:
+                        terms.append(python_ast_to_nary_term(fn))
+                else:
+                    terms.append(python_ast_to_nary_term(tree_es))
             except SyntaxError:
-                pass
+                # Fallback: extract complete top-level or indented `def ...:` blocks from partial slices
+                lines_s = src_s.splitlines(keepends=True)
+                for idx_l, ln_s in enumerate(lines_s):
+                    if re.match(r"^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(", ln_s):
+                        base_ind = len(ln_s) - len(ln_s.lstrip())
+                        blk = [ln_s]
+                        for ln_nx in lines_s[idx_l + 1 :]:
+                            if ln_nx.strip() and (len(ln_nx) - len(ln_nx.lstrip())) <= base_ind:
+                                break
+                            blk.append(ln_nx)
+                        try:
+                            fn_t = _ast_es.parse(_tw_es.dedent("".join(blk)))
+                            if fn_t.body:
+                                terms.append(python_ast_to_nary_term(fn_t.body[0]))
+                        except SyntaxError:
+                            pass
         if len(terms) < 2:
             return {"compressed": False, "reason": "need_at_least_2_valid_asts", "weights": 0}
-        res = compress_terms_hierarchical(terms, rounds=rounds, ac_canon=False)
+        res = compress_terms_hierarchical(terms[:24], rounds=rounds, ac_canon=False)
         return {
             "compressed": True,
-            "ast_count": len(terms),
+            "ast_count": len(terms[:24]),
             "nodes_before": int(getattr(res, "total_nodes_before", 0) or 0),
             "nodes_after": int(getattr(res, "total_nodes_after", 0) or 0),
             "compression_ratio": round(float(getattr(res, "node_compression_ratio", 1.0) or 1.0), 3),

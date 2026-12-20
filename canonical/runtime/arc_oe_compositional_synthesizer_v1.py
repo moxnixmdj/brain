@@ -1954,7 +1954,7 @@ def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Gr
     """ARCGraph object-relational translation: move smallest (or rarest) object by exact relation toward largest anchor object."""
     if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
         return None
-    for mode in ("to_anchor_center", "adjacent_anchor_top", "adjacent_anchor_right"):
+    for mode in ("to_anchor_center", "adjacent_anchor_top", "adjacent_anchor_right", "adjacent_anchor_bottom", "adjacent_anchor_left"):
         def _apply_rel(g: Grid, _mode: str = mode) -> Grid:
             bg = _bg_color(g)
             objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
@@ -1971,6 +1971,12 @@ def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Gr
             elif _mode == "adjacent_anchor_top":
                 tr0 = ar0 - mh
                 tc0 = (ac0 + ac1 - mw + 1) // 2
+            elif _mode == "adjacent_anchor_bottom":
+                tr0 = ar1 + 1
+                tc0 = (ac0 + ac1 - mw + 1) // 2
+            elif _mode == "adjacent_anchor_left":
+                tr0 = (ar0 + ar1 - mh + 1) // 2
+                tc0 = ac0 - mw
             else:
                 tr0 = (ar0 + ar1 - mh + 1) // 2
                 tc0 = ac1 + 1
@@ -2311,9 +2317,48 @@ def _induce_object_relational_summary(pairs: Sequence[Tuple[Grid, Grid]]) -> Opt
     """Compositional object-to-grid summarizer: extract objects -> sort -> project scalar metric to bar/row/col grid."""
     if not pairs or any(len(y) == 0 or len(y[0]) == 0 for _, y in pairs):
         return None
-    # Trigger when output dims match object counts or scalar object metrics (bars/ranks)
     order_modes = ("reading", "area_desc", "area_asc", "color_asc", "col_first")
     metric_modes = ("area", "bh", "bw", "max_dim", "holes_plus1")
+    # Trigger 1D object-palette sequences when all outputs are 1xN or Nx1
+    if all(len(y) == 1 or len(y[0]) == 1 for _, y in pairs):
+        for diag_flag in (True, False):
+            for same_col_flag in (True, False):
+                for om in order_modes:
+                    for orient in ("palette_row", "palette_col"):
+                        def _make_pal(
+                            _diag: bool = diag_flag,
+                            _sc: bool = same_col_flag,
+                            _om: str = om,
+                            _or: str = orient,
+                        ) -> GridOp:
+                            def _pfn(g: Grid) -> Grid:
+                                bg = _bg_color(g)
+                                objs = _extract_components(g, bg=bg, diag=_diag, same_color=_sc)
+                                if not objs:
+                                    return g
+                                if _om == "reading":
+                                    objs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+                                elif _om == "area_desc":
+                                    objs.sort(key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+                                elif _om == "area_asc":
+                                    objs.sort(key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                                elif _om == "color_asc":
+                                    objs.sort(key=lambda o: (o["color"], o["bbox"][0], o["bbox"][1]))
+                                else:
+                                    objs.sort(key=lambda o: (o["bbox"][1], o["bbox"][0]))
+                                cols = [
+                                    int(o["color"]) if int(o["color"]) >= 0 else Counter(cv for _, _, cv in o["cells"]).most_common(1)[0][0]
+                                    for o in objs
+                                ]
+                                return (tuple(cols),) if _or == "palette_row" else tuple((c,) for c in cols)
+                            return _pfn
+                        pfn = _make_pal()
+                        try:
+                            if all(pfn(x) == y for x, y in pairs):
+                                return f"obj_rel_summary:{om}:{orient}:d{int(diag_flag)}s{int(same_col_flag)}", pfn
+                        except Exception:
+                            continue
+    # Trigger when output dims match object counts or scalar object metrics (bars/ranks)
     for diag_flag in (True, False):
         for same_col_flag in (True, False):
             for om in order_modes:
