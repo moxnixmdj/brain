@@ -1333,6 +1333,29 @@ def _synth_stateful_class_adt(
             set_cands = {}
             break
 
+    # Algebra 5: Nested sequence prefix-tree / Trie `self._s = {}` (1-arg string insert/exact/prefix/count/delete)
+    trie_cands: Dict[str, List[str]] = {}
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 1:
+            x = p[0]
+            if m.name in used_as_value:
+                trie_cands[m.name] = [
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return False\n    cur = cur[_c]\nreturn '__end__' in cur",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return False\n    cur = cur[_c]\nreturn True",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return 0\n    cur = cur[_c]\nreturn cur.get('__cnt__', 0)",
+                ]
+            else:
+                trie_cands[m.name] = [
+                    f"cur = self._s\nfor _c in {x}:\n    cur = cur.setdefault(_c, {{}})\n    cur['__cnt__'] = cur.get('__cnt__', 0) + 1\ncur['__end__'] = True",
+                    f"cur = self._s\nfor _c in {x}:\n    if _c not in cur: return\n    cur = cur[_c]\ncur.pop('__end__', None)",
+                ]
+        elif len(p) == 0:
+            trie_cands[m.name] = ["return len(self._s)", "return not self._s", "self._s.clear()"]
+        else:
+            trie_cands = {}
+            break
+
     algebras = (
         [
             ("adt_dict_oe", init_dict, dict_cands),
@@ -1347,6 +1370,7 @@ def _synth_stateful_class_adt(
             ("adt_dict_oe", init_dict, dict_cands),
             ("adt_int_oe", init_int, int_cands),
             ("adt_set_oe", "self._s = set()", set_cands),
+            ("adt_trie_oe", "self._s = {}", trie_cands),
         ]
     )
     m_names = [m.name for m in other_ms]

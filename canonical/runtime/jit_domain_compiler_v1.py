@@ -1466,14 +1466,17 @@ class DatalogProvenanceKB:
                 "doc_id": ck[0],
                 "section_path": sp,
                 "score": round(sc, 6),
-                "snippet": body[:360],
+                "snippet": body[:1200],
                 "retrieval": "hipporag2_ppr",
             })
         return out
 
     def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4, scope_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
         """Hierarchical L0 -> L1 -> L2 + TrieHI directory scoping + VikingRAG retrieval-trace reuse."""
-        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
+        _VIKING_STOP = {"what", "is", "are", "was", "were", "the", "and", "or", "for", "with", "from", "into", "to", "in", "of", "on", "at", "an", "as", "by", "its", "it", "this", "that", "how", "many", "which"}
+        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2 and t not in _VIKING_STOP}
+        if not q_toks:
+            q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
         if not q_toks:
             return []
         scope = str(scope_prefix or "")
@@ -1506,7 +1509,7 @@ class DatalogProvenanceKB:
                         "section_path": sp,
                         "l0_abstract": self.viking_l0.get(doc_id, ""),
                         "score": round(0.5 * d_sc + s_sc, 4),
-                        "snippet": body[:320],
+                        "snippet": body[:1200],
                     })
         hits.sort(key=lambda r: -r["score"])
         res = hits[:top_k]
@@ -1797,10 +1800,13 @@ class ExactConstraintReasoner:
                 "integrate", "antiderivative", "differentiate", "derivative", "taylor",
                 "d/dx", "limit", "joule", "newton", "momentum", "kinetic energy", "volt",
                 "balance", "->", "km/h", "mph", "interest", "compound",
-                "electron", "configuration", "atomic number",
+                "electron", "configuration", "atomic number", "moles", "burn", "combust",
             )
         ):
-            if any(dw in raw.lower() for dw in ("km/h", "mph", "average speed", "travels", "runs")):
+            _low_r0 = raw.lower()
+            if any(dw in _low_r0 for dw in ("km/h", "mph", "average speed", "travels", "runs")) and not any(
+                pk in _low_r0 for pk in ("kinetic energy", "joule", "momentum", "force", "newton", "power", "watt")
+            ):
                 try:
                     from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
 
@@ -1815,6 +1821,46 @@ class ExactConstraintReasoner:
                         }
                 except Exception:
                     pass
+            # General exact atom-balance matrix stoichiometry (combustion & balanced reactions over Q)
+            if any(sk in _low_r0 for sk in ("mole", "moles", "burn", "combust", "stoich", "excess o2")):
+                _m_given = re.search(r"(-?\d+(?:\.\d+)?)\s*moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw)
+                _m_target = re.search(r"(?:how\s+many|find|calculate|determine)\s+moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw, flags=re.I)
+                if not _m_target:
+                    _all_mols = re.findall(r"moles?\s+of\s+([A-Z][A-Za-z0-9]*)", raw, flags=re.I)
+                    if len(_all_mols) >= 2:
+                        _m_target = re.search(r"moles?\s+of\s+(" + re.escape(_all_mols[-1]) + r")\b", raw)
+                if _m_given and _m_target:
+                    def _parse_formula_atoms(chem: str) -> Dict[str, int]:
+                        atoms: Dict[str, int] = {}
+                        for el, cnt in re.findall(r"([A-Z][a-z]?)(\d*)", chem):
+                            if el:
+                                atoms[el] = atoms.get(el, 0) + (int(cnt) if cnt else 1)
+                        return atoms
+
+                    _g_mol = Fraction(str(_m_given.group(1)))
+                    _g_chem = _m_given.group(2)
+                    _t_chem = _m_target.group(1)
+                    _g_atoms = _parse_formula_atoms(_g_chem)
+                    if _g_atoms and set(_g_atoms.keys()) <= {"C", "H", "O"} and ("burn" in _low_r0 or "combust" in _low_r0 or "o2" in _low_r0):
+                        # Complete combustion: 1 * C_a H_b O_c + x * O2 -> y * CO2 + z * H2O
+                        _a_c = Fraction(_g_atoms.get("C", 0))
+                        _b_h = Fraction(_g_atoms.get("H", 0))
+                        _c_o = Fraction(_g_atoms.get("O", 0))
+                        _y_co2 = _a_c
+                        _z_h2o = _b_h / 2
+                        _x_o2 = (_y_co2 * 2 + _z_h2o - _c_o) / 2
+                        _stoich_map = {_g_chem: Fraction(1), "O2": _x_o2, "CO2": _y_co2, "H2O": _z_h2o}
+                        if _t_chem in _stoich_map and _x_o2 > 0:
+                            _ans_q = _g_mol * _stoich_map[_t_chem]
+                            _ans_v: Any = int(_ans_q) if _ans_q.denominator == 1 else round(float(_ans_q), 6)
+                            return {
+                                "solved": True,
+                                "kind": "atom_balance_stoichiometry",
+                                "value": _ans_v,
+                                "solution": {_t_chem: _ans_v, "result": _ans_v},
+                                "derivation": [f"atom_balance: {_g_chem} + {_x_o2} O2 -> {_y_co2} CO2 + {_z_h2o} H2O"],
+                                "weights": 0,
+                            }
             try:
                 from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
 
@@ -2058,7 +2104,9 @@ class ExactConstraintReasoner:
             if parse_ok and lin_eqs and all_vars and not (_trivial_single_assign and len(raw.split()) > 3):
                 res = ExactConstraintReasoner.solve_linear_system(lin_eqs)
                 if res.get("solved"):
-                    return {**res, "kind": "linear_system"}
+                    _sol_d = res.get("solution") or {}
+                    _val_out = next(iter(_sol_d.values())) if len(_sol_d) == 1 else _sol_d
+                    return {**res, "value": _val_out, "kind": "linear_system"}
 
         # 3. Direct safe arithmetic / combinatorics expression evaluation
         expr_clean = re.sub(r"([A-Za-z0-9_]+)\s*!", r"factorial(\1)", _insert_implicit_mul(cleaned.strip(" ?.")))
@@ -2133,10 +2181,10 @@ class ExactConstraintReasoner:
 
         q = str(query).strip()
         q_low = q.lower()
-        secs = kb.retrieve_hipporag_ppr(q, top_k=5) + kb.retrieve_viking_l0_l1_l2(q, top_k=5)
+        secs = kb.retrieve_hipporag_ppr(q, top_k=8) + kb.retrieve_viking_l0_l1_l2(q, top_k=8)
         try:
             _seen_dids = {str(s.get("doc_id")) for s in secs if isinstance(s, Mapping)}
-            for _edoc, _esc in kb.retrieve_engram_o1(q, top_k=3):
+            for _edoc, _esc in kb.retrieve_engram_o1(q, top_k=4):
                 if str(_edoc) not in _seen_dids:
                     _seen_dids.add(str(_edoc))
                     for (_cdoc, _cidx), (_csp, _cbody) in getattr(kb, "_chunks", {}).items():
@@ -2145,7 +2193,7 @@ class ExactConstraintReasoner:
                                 "doc_id": _cdoc,
                                 "section_path": _csp,
                                 "score": _esc,
-                                "snippet": _cbody[:360],
+                                "snippet": _cbody[:1200],
                                 "retrieval": "engram_o1",
                             })
         except Exception:
@@ -2157,6 +2205,8 @@ class ExactConstraintReasoner:
         named_vals: Dict[str, float] = {}
         _nv_val_spans: List[Tuple[int, int]] = []
         _SI_UNIT_SCALE: Dict[str, Tuple[float, str]] = {
+            "km/h": (1.0 / 3.6, "m/s"),
+            "mph": (0.44704, "m/s"),
             "kHz": (1e3, "Hz"),
             "MHz": (1e6, "Hz"),
             "GHz": (1e9, "Hz"),
@@ -2175,7 +2225,7 @@ class ExactConstraintReasoner:
             "mA": (1e-3, "A"),
             "kohm": (1e3, "ohm"),
         }
-        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*(kHz|MHz|GHz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm))?", q):
+        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*(km/h|mph|kHz|MHz|GHz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm))?", q):
             _vname = (m_nv.group(1) or m_nv.group(2) or "").strip()
             _vval = float(m_nv.group(3))
             _vunit = (m_nv.group(4) or "").strip()
@@ -2217,12 +2267,14 @@ class ExactConstraintReasoner:
                         kb_entity_scores[var_n] = ov
                         kb_entity_consts[var_n] = float(m_ec.group(2))
 
-        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `5 km`)
-        # Never capture dimension tags (`1D`, `3D`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
+        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `72 km/h`)
+        # Never capture dimension tags (`1D`, `3D`), chemical nomenclature indices (`fructose-1,6-bisphosphate`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_-])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(km/h|mph|kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ/mol|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_,-])", q):
             _s0, _s1 = m_nu.span(1)
             if any(a <= _s0 and _s1 <= b for a, b in _nv_val_spans):
+                continue
+            if _s0 > 0 and q[_s0 - 1] in (",", "-") and not q[_s0 - 1: _s0 + 1].startswith("-"):
                 continue
             _uv_raw = float(m_nu.group(1))
             _us_raw = (m_nu.group(2) or "").strip()
@@ -2268,7 +2320,7 @@ class ExactConstraintReasoner:
         }
 
         # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
-        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
+        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=\.(?!\d)|[;,\n]|$)")
         seen_eqs: set[str] = set()
         _STOP_Q = {"what", "when", "where", "which", "with", "from", "that", "this", "have", "for", "and", "the", "are", "was", "is", "in", "of", "to", "by", "on", "at", "an", "as", "calculate", "compute", "find", "determine", "given"}
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
@@ -2304,6 +2356,9 @@ class ExactConstraintReasoner:
                 _score = len(q_content_words & _local_words) * 4 + len(q_content_words & sec_words) + _nv_overlap * 5 + _unit_bonus
                 if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_content_words:
                     _score += 5
+                # Guard against false-positive physics formulas with zero local/symbol/named-var match
+                if not (q_content_words & _local_words) and _nv_overlap == 0 and lhs.lower() not in q_low and lhs.split("_")[0].lower() not in q_content_words:
+                    continue
                 _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
         for _, lhs, rhs_raw, txt, sec, _local_words in _cand_eqs:
@@ -2376,7 +2431,14 @@ class ExactConstraintReasoner:
                     env["T_h"] = max(t_vals)
                     missing = []
                 elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
-                    if all((u == "" or u not in _UNIT_VAR_MAP or any(fv.lower().startswith(c.lower().split("_")[0]) for c in _UNIT_VAR_MAP[u])) for fv, (_, u) in zip(missing, _rem_nu)):
+                    _has_strong_intent = (
+                        any(u != "" for _, u in _rem_nu)
+                        or len(_local_words & q_content_words) >= 2
+                        or lhs.lower() in q_low
+                        or lhs.split("_")[0].lower() in q_content_words
+                        or bool(named_vals)
+                    )
+                    if _has_strong_intent and all((u == "" or u not in _UNIT_VAR_MAP or any(fv.lower().startswith(c.lower().split("_")[0]) for c in _UNIT_VAR_MAP[u])) for fv, (_, u) in zip(missing, _rem_nu)):
                         for fv, (nv, _) in zip(missing, _rem_nu):
                             env[fv] = nv
                         missing = []
@@ -2450,11 +2512,14 @@ class ExactConstraintReasoner:
             t_low = txt.lower()
             if sum(1 for qt in q_toks if qt in t_low) >= min(2, len(q_toks)):
                 m_fact = re.search(
-                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~)\s*(-?\d+(?:\.\d+)?)",
+                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~)\s*(-?\d+(?:\.\d+)?)(?![.\d\s*/+\-^]*[A-Za-z_])",
                     txt,
                     re.I,
                 )
                 if m_fact:
+                    _after_fact = txt[m_fact.end(): m_fact.end() + 24]
+                    if re.match(r"^\s*[.*/+\-^]", _after_fact):
+                        continue
                     raw_num = float(m_fact.group(2))
                     val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
                     return {

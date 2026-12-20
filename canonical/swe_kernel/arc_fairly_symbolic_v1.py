@@ -1122,6 +1122,87 @@ def build_hypergraph_relational_ops(train_pairs: Sequence[tuple]) -> Dict[str, C
             return tuple(tuple(row) for row in out)
 
         ops[f"hg_frame_{fc}"] = _frame_c
+
+    # MDL Periodic-Band & Symmetry Completion (CompressARC / ARC-AGI-2 48/120 periodic motifs)
+    def _complete_periodic(g, axis: str):
+        h, w = len(g), len(g[0])
+        bg_cands = [0, _bg_c(g)] if any(0 in row for row in g) else [_bg_c(g)]
+        for b in dict.fromkeys(bg_cands):
+            if axis == "h":
+                for per in range(1, max(2, h // 2 + 1)):
+                    ok = True
+                    cols = []
+                    for c in range(w):
+                        col_vals = [None] * per
+                        for r in range(h):
+                            v = g[r][c]
+                            if v != b:
+                                slot = r % per
+                                if col_vals[slot] is not None and col_vals[slot] != v:
+                                    ok = False
+                                    break
+                                col_vals[slot] = v
+                        if not ok:
+                            break
+                        cols.append(col_vals)
+                    if ok:
+                        out_g = tuple(tuple(g[r][c] if g[r][c] != b else (cols[c][r % per] if cols[c][r % per] is not None else b) for c in range(w)) for r in range(h))
+                        if out_g != g:
+                            return out_g
+            elif axis == "v":
+                for per in range(1, max(2, w // 2 + 1)):
+                    ok = True
+                    rows = []
+                    for r in range(h):
+                        row_vals = [None] * per
+                        for c in range(w):
+                            v = g[r][c]
+                            if v != b:
+                                slot = c % per
+                                if row_vals[slot] is not None and row_vals[slot] != v:
+                                    ok = False
+                                    break
+                                row_vals[slot] = v
+                        if not ok:
+                            break
+                        rows.append(row_vals)
+                    if ok:
+                        out_g = tuple(tuple(g[r][c] if g[r][c] != b else (rows[r][c % per] if rows[r][c % per] is not None else b) for c in range(w)) for r in range(h))
+                        if out_g != g:
+                            return out_g
+        return g
+
+    def _sym_complete(g, mode: str):
+        h, w = len(g), len(g[0])
+        bg_cands = [0, _bg_c(g)] if any(0 in row for row in g) else [_bg_c(g)]
+        for b in dict.fromkeys(bg_cands):
+            out = [list(r) for r in g]
+            changed = False
+            for r in range(h):
+                for c in range(w):
+                    if out[r][c] != b:
+                        continue
+                    cands = []
+                    if mode in ("h", "4way"):
+                        cands.append(g[r][w - 1 - c])
+                    if mode in ("v", "4way"):
+                        cands.append(g[h - 1 - r][c])
+                    if mode == "4way":
+                        cands.append(g[h - 1 - r][w - 1 - c])
+                    for cv in cands:
+                        if cv != b:
+                            out[r][c] = cv
+                            changed = True
+                            break
+            if changed:
+                return tuple(tuple(r) for r in out)
+        return g
+
+    ops["hg_periodic_h"] = lambda g: _complete_periodic(g, "h")
+    ops["hg_periodic_v"] = lambda g: _complete_periodic(g, "v")
+    ops["hg_sym_h"] = lambda g: _sym_complete(g, "h")
+    ops["hg_sym_v"] = lambda g: _sym_complete(g, "v")
+    ops["hg_sym_4way"] = lambda g: _sym_complete(g, "4way")
     return ops
 
 

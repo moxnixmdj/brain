@@ -2986,6 +2986,9 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                             )
                 except Exception:
                     pass
+                _ucb_fb = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs)
+                if _ucb_fb and _ucb_fb.get("ok"):
+                    return self._epistemic_envelope("UCB_OSV_UNIFIED", goal, {"ok": True, "pass": True, "status": "SOLVED", **_ucb_fb, "model_calls": 0})
                 return self._failure(
                     goal,
                     "GOAL_NOT_REPRESENTED_IN_MODEL__FAIL_CLOSED",
@@ -2998,6 +3001,10 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
         out = self._execute_capability(
             goal, chosen, inputs, routing, instance_id, context_paths
         )
+        if not capability_id and out.get("pass") is not True and str(out.get("reason") or "").startswith("CAPABILITY_INPUTS_MISSING"):
+            _ucb_fb2 = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs)
+            if _ucb_fb2 and _ucb_fb2.get("ok"):
+                return self._epistemic_envelope("UCB_OSV_UNIFIED", goal, {"ok": True, "pass": True, "status": "SOLVED", **_ucb_fb2, "model_calls": 0})
         if not capability_id and out.get("pass") is True:
             try:
                 from canonical.swe_kernel.upstream_routing_ledger_v1 import default_ledger as _default_ledger

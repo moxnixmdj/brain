@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "3c251636854fd0b127a9dd0c427c6a8d892951d0e90ffd5c8567ef17dfc86e15"
+  "value": "f0ace078d038f07694fb2e4e633644ed8c9aca5a67450a1cfd18a6483e0625f2"
  },
  "engines": [
   {
@@ -32636,7 +32636,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "solve_arc_task_c99",
     "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-    "source_sha256": "262069d3f9f7c46232db955c8709bdfca237dee27335d2126e2a6fa436b7f929"
+    "source_sha256": "47925bcad7b030af20f8cc822dfc26e3b0fb786f01623b51292906d1d4a96373"
    },
    "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
    "triggers": [
@@ -36123,7 +36123,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "a7268116fb9650d224e7bf6b2fa256ce7fa5f8e4d9bf911a61149b8ae00c5847"
+    "source_sha256": "94a0d5f13521edc57973cb6a9d458b2ec35cd3fa8011b492c9d8340361ca872c"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42330,7 +42330,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "2048f302d5a8d03d5e33d29246459bfbf382c6a5923c00858a031b15856ba506"
+    "source_sha256": "8f905ecb4daa56845d6c661febc660d45f53eb07fc6254b4a8ee5935bfc61540"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -87224,7 +87224,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "b1c802fd66864a08a49673b40a767c4b2f9bce6093930e1cc026cd49ab6a1e70",
+   "sha256": "fdcbf9d065f470d1d7de296f6903eb315bb6d1fcaaea78fdada92052fe4f6d7b",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -90817,7 +90817,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "e2e097a92b30e49c330e75a4db6b1256e1c9d061b2335f21e059a1a44bb1a99e",
+   "sha256": "fb61c0d7cfcc0a9a0b467ca8da18e635c87c72c79899db1bf4ababa98d2197d9",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "triggers": [
     "phase",
@@ -161247,7 +161247,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "5b4bdf1e07e223d08b2c7118c3595c4d6752c12062caadf59bb734d4e7a48b49"
+  "source_tree_digest": "ad976ca755d488aaf3bfef54958f29c28aca9596018bf95671267c95aa552d44"
  },
  "research_index": [
   {
@@ -352772,7 +352772,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "b1c802fd66864a08a49673b40a767c4b2f9bce6093930e1cc026cd49ab6a1e70",
+   "sha256": "fdcbf9d065f470d1d7de296f6903eb315bb6d1fcaaea78fdada92052fe4f6d7b",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -382576,7 +382576,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "a7268116fb9650d224e7bf6b2fa256ce7fa5f8e4d9bf911a61149b8ae00c5847",
+   "sha256": "94a0d5f13521edc57973cb6a9d458b2ec35cd3fa8011b492c9d8340361ca872c",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -422569,7 +422569,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "2048f302d5a8d03d5e33d29246459bfbf382c6a5923c00858a031b15856ba506",
+   "sha256": "8f905ecb4daa56845d6c661febc660d45f53eb07fc6254b4a8ee5935bfc61540",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -428744,7 +428744,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "262069d3f9f7c46232db955c8709bdfca237dee27335d2126e2a6fa436b7f929",
+   "sha256": "47925bcad7b030af20f8cc822dfc26e3b0fb786f01623b51292906d1d4a96373",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
    "symbol_count": 10,
    "symbols": [
@@ -435965,7 +435965,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "e2e097a92b30e49c330e75a4db6b1256e1c9d061b2335f21e059a1a44bb1a99e",
+   "sha256": "fb61c0d7cfcc0a9a0b467ca8da18e635c87c72c79899db1bf4ababa98d2197d9",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "symbol_count": 30,
    "symbols": [
