@@ -1462,7 +1462,7 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             }
             for ui in range(_min_ui, len(_ut) - 1):
                 ul = _ut[ui].lower()
-                if ul.isalpha() and ul not in _UNIV_SKIP and (
+                if ul.isalpha() and ul not in _UNIV_SKIP and not _ut[ui][0].isupper() and (
                     (len(ul) >= 4 and (ul.endswith("s") or ul.endswith("ed")))
                     or (s_first_w == "all" and (ul in _UNIV_PLURAL_VERBS or (ui == 1 and len(_ut) >= 3)))
                 ):

@@ -3955,6 +3955,14 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
         for sub in part.split(" and "):
             st = sub.strip()
             if "=" in st:
+                _eq_i = st.find("=")
+                _lhs_part = st[:_eq_i]
+                for _conn in (" such that ", " satisfying ", " with ", " where ", " given ", " if "):
+                    _ci = _lhs_part.lower().rfind(_conn)
+                    if _ci >= 0:
+                        st = st[_ci + len(_conn) :].strip()
+                        _eq_i = st.find("=")
+                        _lhs_part = st[:_eq_i]
                 for _lp in ("if ", "given ", "where ", "suppose "):
                     if st.lower().startswith(_lp):
                         st = st[len(_lp) :].strip()

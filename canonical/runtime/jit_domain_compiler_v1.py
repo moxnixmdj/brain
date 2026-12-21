@@ -1323,6 +1323,14 @@ class DatalogProvenanceKB:
             for e in ents:
                 self._entity_chunks.setdefault(e, set()).add(ck)
             self._index_engram_text(str(doc_id), f"{sp} {body}")
+            # Panini (ICML 2026) write-time GSW entity-property-value triple indexing
+            for _sent_gsw in re.split(r"\.(?=\s+[A-Z])|[;\n]+", body):
+                _sent_gsw = _sent_gsw.strip().rstrip(".")
+                for _m_gsw in re.finditer(r"([A-Za-z][A-Za-z0-9_ -]{1,36}?)\s+(?:has|=|is|equals)\s+([^\n;]{1,80})", _sent_gsw):
+                    _subj_g = _m_gsw.group(1).strip().lower()
+                    _val_g = _m_gsw.group(2).strip().rstrip(".")
+                    if _subj_g not in {"this", "that", "there", "which", "where", "when", "it", "the"} and _val_g:
+                        self.add_fact("gsw_qa", _subj_g, str(doc_id), _val_g)
         return len(sections)
 
     @staticmethod
@@ -2166,6 +2174,16 @@ class ExactConstraintReasoner:
                     }
             except Exception:
                 pass
+            _qty_pairs = re.findall(
+                r"\b(\d+(?:\.\d+)?)\s+[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z][A-Za-z0-9_-]*)?\s+(?:at|costing|for|with|of|containing)\s+\$?(\d+(?:\.\d+)?)\b",
+                raw,
+                flags=re.I,
+            )
+            if _qty_pairs and any(k in raw.lower() for k in ("total", "altogether", "spend", "cost", "pay", "each", "how many")):
+                _tot = sum(float(q_s) * float(p_s) for q_s, p_s in _qty_pairs)
+                if abs(_tot - round(_tot)) < 1e-9:
+                    _tot = int(round(_tot))
+                return {"solved": True, "kind": "linear_item_total", "value": _tot, "solution": {"result": _tot}, "weights": 0}
             return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
     @staticmethod
@@ -2266,6 +2284,22 @@ class ExactConstraintReasoner:
                     if ov >= 1 and ov > kb_entity_scores.get(var_n, 0):
                         kb_entity_scores[var_n] = ov
                         kb_entity_consts[var_n] = float(m_ec.group(2))
+                        if var_n == "genus":
+                            kb_entity_consts.setdefault("g", float(m_ec.group(2)))
+
+        if kb_entity_consts and not named_vals and not ratio_bindings:
+            for _kv_n, _kv_val in sorted(kb_entity_consts.items(), key=lambda kv: (-kb_entity_scores.get(kv[0], 0), kv[0])):
+                _kvl = _kv_n.lower()
+                if kb_entity_scores.get(_kv_n, 0) >= 1 and re.search(rf"\b(?:what\s+is\s+(?:the\s+)?|find\s+(?:the\s+)?|value\s+of\s+(?:the\s+)?){re.escape(_kvl)}\b|\b{re.escape(_kvl)}\s+of\b", q_low):
+                    return {
+                        "solved": True,
+                        "kind": "kb_entity_constant",
+                        "formula": f"{_kv_n} = {_kv_val}",
+                        "value": _kv_val,
+                        "solution": {"result": _kv_val},
+                        "derivation": [f"kb_entity_const: {_kv_n} = {_kv_val}"],
+                        "weights": 0,
+                    }
 
         # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `72 km/h`)
         # Never capture dimension tags (`1D`, `3D`), chemical nomenclature indices (`fructose-1,6-bisphosphate`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
@@ -2326,8 +2360,12 @@ class ExactConstraintReasoner:
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
         q_content_words = q_words - _STOP_Q
         _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any], set[str]]] = []
-        for sec in secs:
-            txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
+        _scan_srcs: List[Tuple[str, Dict[str, Any], bool]] = [
+            (f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}", sec, False) for sec in secs
+        ]
+        if any(ch in q for ch in ("=", "^", "/", "*")):
+            _scan_srcs.append((q, {"doc_id": "inline_query", "section_path": "query"}, True))
+        for txt, sec, _is_inline_q in _scan_srcs:
             for m_eq in eq_pat.finditer(txt):
                 lhs = m_eq.group(1).strip()
                 rhs_raw = m_eq.group(2).strip().replace("^", "**")
@@ -2343,13 +2381,15 @@ class ExactConstraintReasoner:
                 eq_sig = f"{lhs}={rhs_raw}"
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue
+                if _is_inline_q and not re.search(r"[A-Za-z_]", rhs_raw):
+                    continue
                 seen_eqs.add(eq_sig)
                 # Score local sentence prefix around equation + LHS symbol + bound-variable overlap
                 _sent_start = max(txt.rfind(".", 0, m_eq.start()), txt.rfind("\n", 0, m_eq.start())) + 1
                 _local_ctx = txt[_sent_start: m_eq.end()].lower()
                 _local_words = set(re.findall(r"[a-z0-9_]{2,}", _local_ctx))
                 sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
-                if not (q_content_words & sec_words) and not (q_words & sec_words):
+                if not _is_inline_q and not (q_content_words & sec_words) and not (q_words & sec_words):
                     continue
                 _rhs_names = set(re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", rhs_raw))
                 _nv_overlap = sum(1 for _vn in _rhs_names if _vn in named_vals)
@@ -2362,11 +2402,11 @@ class ExactConstraintReasoner:
                     elif _us == "m" and (_rhs_names & {"r_body", "L", "L_char", "h_height", "r", "a_semi", "dx"}): _unit_bonus += 3
                     elif _us == "mol" and ("n_mol" in _rhs_names or "n" in _rhs_names): _unit_bonus += 4
                     elif _us in ("K", "C", "°C") and ("T" in _rhs_names or "T_c" in _rhs_names or "T_h" in _rhs_names): _unit_bonus += 3
-                _score = len(q_content_words & _local_words) * 4 + len(q_content_words & sec_words) + _nv_overlap * 5 + _unit_bonus
+                _score = len(q_content_words & _local_words) * 4 + len(q_content_words & sec_words) + _nv_overlap * 5 + _unit_bonus + (6 if _is_inline_q else 0)
                 if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_content_words:
                     _score += 5
                 # Guard against false-positive physics formulas with zero local/symbol/named-var match
-                if not (q_content_words & _local_words) and _nv_overlap == 0 and lhs.lower() not in q_low and lhs.split("_")[0].lower() not in q_content_words:
+                if not _is_inline_q and not (q_content_words & _local_words) and _nv_overlap == 0 and lhs.lower() not in q_low and lhs.split("_")[0].lower() not in q_content_words:
                     continue
                 _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
@@ -2518,48 +2558,65 @@ class ExactConstraintReasoner:
                         "doc_id": sec.get("doc_id"),
                         "weights": 0,
                     }
-                    if _lhs_wanted:
+                    if _lhs_wanted and not _deferred_eqs and not any(d_l != lhs and lhs in d_r for _, d_l, d_r, _, _, _ in _cand_eqs):
                         return _res_1h
-                    if _first_hop_fallback is None:
+                    if _first_hop_fallback is None or _lhs_wanted:
                         _first_hop_fallback = _res_1h
             except Exception:
                 continue
 
-        # 2b. 2-Hop Compositional Formula Chaining (use derived LHS values to close deferred formulas)
+        # 2b. k-Hop Compositional Formula Chaining (propagate derived LHS values across up to 4 hops)
         if _derived_lhs and _deferred_eqs:
-            for _dlhs, _deq, _dtree, _dmiss, _denv, _dsec in _deferred_eqs:
-                _chained = []
-                _d_env = dict(_denv)
-                for _mv in _dmiss:
-                    if _mv in _derived_lhs:
-                        _dv, _ds = _derived_lhs[_mv]
-                        _d_env[_mv] = _dv
-                        _chained.append(_ds)
-                    elif _mv.split("_")[0] in {k.split("_")[0]: k for k in _derived_lhs}:
-                        _mk = next(k for k in _derived_lhs if k.split("_")[0] == _mv.split("_")[0])
-                        _dv, _ds = _derived_lhs[_mk]
-                        _d_env[_mv] = _dv
-                        _chained.append(_ds)
-                if all(mv in _d_env for mv in _dmiss):
-                    try:
-                        _val2 = eval(compile(_dtree, "<kb_formula_2hop>", "eval"), {"__builtins__": {}}, _d_env)
-                        if isinstance(_val2, (int, float)) and not isinstance(_val2, bool) and math.isfinite(_val2):
-                            if _val2 == 0 or (abs(_val2) >= 1e-6 and abs(_val2 - round(_val2)) < 1e-9):
-                                _val2 = int(round(_val2))
-                            elif abs(_val2) >= 1e-4:
-                                _val2 = round(float(_val2), 6)
-                            return {
-                                "solved": True,
-                                "kind": "kb_formula_cas_2hop",
-                                "formula": " -> ".join(_chained + [_deq]),
-                                "bindings": {k: _d_env[k] for k in _d_env if not callable(_d_env[k]) and k not in phys_consts},
-                                "value": _val2,
-                                "solution": {_dlhs: _val2, "result": _val2},
-                                "doc_id": _dsec.get("doc_id"),
-                                "weights": 0,
-                            }
-                    except Exception:
-                        pass
+            _best_khop: Optional[Dict[str, Any]] = None
+            _remaining = list(_deferred_eqs)
+            for _hop_idx in range(4):
+                _progressed = False
+                _next_rem: List[Tuple[str, str, Any, List[str], Dict[str, Any], Mapping[str, Any]]] = []
+                for _dlhs, _deq, _dtree, _dmiss, _denv, _dsec in _remaining:
+                    _chained = []
+                    _d_env = dict(_denv)
+                    for _mv in _dmiss:
+                        if _mv in _derived_lhs:
+                            _dv, _ds = _derived_lhs[_mv]
+                            _d_env[_mv] = _dv
+                            _chained.append(_ds)
+                        elif _mv.split("_")[0] in {k.split("_")[0]: k for k in _derived_lhs}:
+                            _mk = next(k for k in _derived_lhs if k.split("_")[0] == _mv.split("_")[0])
+                            _dv, _ds = _derived_lhs[_mk]
+                            _d_env[_mv] = _dv
+                            _chained.append(_ds)
+                    if all(mv in _d_env for mv in _dmiss):
+                        try:
+                            _val2 = eval(compile(_dtree, "<kb_formula_khop>", "eval"), {"__builtins__": {}}, _d_env)
+                            if isinstance(_val2, (int, float)) and not isinstance(_val2, bool) and math.isfinite(_val2):
+                                if _val2 == 0 or (abs(_val2) >= 1e-6 and abs(_val2 - round(_val2)) < 1e-9):
+                                    _val2 = int(round(_val2))
+                                elif abs(_val2) >= 1e-4:
+                                    _val2 = round(float(_val2), 6)
+                                _chain_sig = " -> ".join(_chained + [_deq])
+                                _derived_lhs.setdefault(_dlhs, (_val2, _chain_sig))
+                                _progressed = True
+                                _cand_khop = {
+                                    "solved": True,
+                                    "kind": "kb_formula_cas_2hop" if _hop_idx == 0 else f"kb_formula_cas_{_hop_idx + 2}hop",
+                                    "formula": _chain_sig,
+                                    "bindings": {k: _d_env[k] for k in _d_env if not callable(_d_env[k]) and k not in phys_consts},
+                                    "value": _val2,
+                                    "solution": {_dlhs: _val2, "result": _val2},
+                                    "doc_id": _dsec.get("doc_id"),
+                                    "weights": 0,
+                                }
+                                if _best_khop is None or _dlhs.lower() in q_low or _dlhs.split("_")[0].lower() in q_content_words:
+                                    _best_khop = _cand_khop
+                                continue
+                        except Exception:
+                            pass
+                    _next_rem.append((_dlhs, _deq, _dtree, _dmiss, _denv, _dsec))
+                _remaining = _next_rem
+                if not _progressed or not _remaining:
+                    break
+            if _best_khop is not None:
+                return _best_khop
         if _first_hop_fallback is not None:
             return _first_hop_fallback
 

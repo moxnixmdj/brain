@@ -322,8 +322,15 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
         if "No such file or directory" in ln_s and not any(d["kind"] == "missing_c_header" for d in diags):
             target = ""
             if "No such file or directory:" in ln_s:
-                after = ln_s.split("No such file or directory:", 1)[1].strip()
-                target = after.split()[0].strip("'\"") if after.split() else ""
+                after = ln_s.rsplit("No such file or directory:", 1)[1].strip()
+                if after and after[0] in "'\"":
+                    q_c = after[0]
+                    end_q = after.find(q_c, 1)
+                    target = after[1:end_q] if end_q > 1 else after.strip("'\"")
+                else:
+                    cand_t = after.split()[0].strip("'\",;") if after.split() else ""
+                    if cand_t and not cand_t.startswith("["):
+                        target = cand_t
             else:
                 left = ln_s.split("No such file or directory", 1)[0].rstrip().rstrip(":")
                 if left.strip():
@@ -2225,6 +2232,8 @@ def _scan_balanced_expr(text: str, start: int) -> Tuple[str, int]:
 
 def extract_balanced_io_examples(prose: str) -> Optional[Tuple[str, List[Tuple[Tuple[Any, ...], Any]]]]:
     """Extract `fn(args) == expected` / `->` examples with arbitrary nested dicts/lists/tuples/strings."""
+    import re as _re_ex
+
     found: Dict[str, List[Tuple[Tuple[Any, ...], Any]]] = {}
     order: List[str] = []
     n = len(prose)
@@ -2320,12 +2329,11 @@ def extract_balanced_io_examples(prose: str) -> Optional[Tuple[str, List[Tuple[T
                 _k += 1
         if _sig_fn:
             _ar_pairs: List[Tuple[Tuple[Any, ...], Any]] = []
-            _pos = 0
-            while True:
-                _ai = prose.find("->", _pos)
-                if _ai < 0:
-                    break
-                # Scan left from `_ai` for a balanced Python literal (`{...}`, `[...]`, `(...)`, `'...'`, number)
+            _sep_pat = _re_ex.compile(r"->|\b(?:into|to)\b", _re_ex.I)
+            for _m_sep in _sep_pat.finditer(prose):
+                _ai = _m_sep.start()
+                _aj = _m_sep.end()
+                # Scan left from separator for a balanced Python literal (`{...}`, `[...]`, `(...)`, `'...'`, number)
                 _lhs_seg = prose[:_ai].rstrip()
                 _in_expr = None
                 for _si in range(max(0, len(_lhs_seg) - 240), len(_lhs_seg)):
@@ -2337,7 +2345,7 @@ def extract_balanced_io_examples(prose: str) -> Optional[Tuple[str, List[Tuple[T
                             break
                         except Exception:
                             continue
-                _rhs_seg = prose[_ai + 2 :].lstrip()
+                _rhs_seg = prose[_aj:].lstrip()
                 _out_expr = None
                 for _ei in range(1, min(len(_rhs_seg), 240) + 1):
                     try:
@@ -2348,7 +2356,6 @@ def extract_balanced_io_examples(prose: str) -> Optional[Tuple[str, List[Tuple[T
                 if _in_expr is not None and _out_expr is not None:
                     _args_t = _in_expr if isinstance(_in_expr, tuple) else (_in_expr,)
                     _ar_pairs.append((_args_t, _out_expr))
-                _pos = _ai + 2
             if _ar_pairs:
                 return _sig_fn, _ar_pairs
         return None
@@ -3486,6 +3493,10 @@ def synthesize_structural_python_body(
     if not examples:
         return None
     pnames = list(param_names)
+    examples = [
+        ((args,) if (not isinstance(args, tuple) or (len(pnames) == 1 and len(args) != 1)) else args, exp)
+        for args, exp in examples
+    ]
 
     # 0. Phase AB2 fast-path (~200-500x speedup): over-determined exact Q affine/poly (<0.2ms),
     #    exact algebraic affine-clamp (<0.1ms), & compact higher-order list/string combinators (<0.5ms)!
@@ -3545,6 +3556,21 @@ def synthesize_structural_python_body(
             ):
                 if _verify_body(pnames, cand, examples):
                     return cand
+            for sep in (".", "/", "_", "-"):
+                cand_flat = "\n".join([
+                    "def _flat(_m, _pfx=''):",
+                    "    _out = {}",
+                    "    for _k, _v in _m.items():",
+                    f"        _nk = f'{{_pfx}}{sep}{{_k}}' if _pfx else str(_k)",
+                    "        if isinstance(_v, dict):",
+                    "            _out.update(_flat(_v, _nk))",
+                    "        else:",
+                    "            _out[_nk] = _v",
+                    "    return _out",
+                    f"return _flat({d})",
+                ])
+                if _verify_body(pnames, cand_flat, examples):
+                    return cand_flat
 
     if len(pnames) == 1 and all(isinstance(args[0], str) and isinstance(exp, bool) for args, exp in examples):
         s0 = pnames[0]

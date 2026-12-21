@@ -2929,6 +2929,13 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 except Exception:
                     pass
 
+            if requested == "AUTO":
+                _ucb_pre = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().route_goal_or_inputs_unified(goal, inputs, zw_core=self.zero_weight_core)
+                if _ucb_pre:
+                    if _ucb_pre.get("ok"):
+                        return self._epistemic_envelope("UCB_OSV_UNIFIED", goal, {"ok": True, "pass": True, "status": "SOLVED", **_ucb_pre, "model_calls": 0})
+                    if _ucb_pre.get("explicit_kind"):
+                        return self._failure(goal, str(_ucb_pre.get("reason") or "UNIFIED_TASK_UNSOLVED__FAIL_CLOSED"), routing=_ucb_pre)
             routing = self.route(goal)
             if not routing["confident"]:
                 if isinstance(inputs, Mapping) and ("workspace" in inputs or "dom_nodes" in inputs or "web_url" in inputs):
@@ -2951,42 +2958,7 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                         args=dict(inputs) if isinstance(inputs, Mapping) else {},
                         goal=goal,
                     )
-                # Exact CAS symbolic math fallback (zero LLM, fails closed on any non-math goal)
-                try:
-                    _goal_s = str(goal or "").strip()
-                    if _goal_s and any(ch.isdigit() for ch in _goal_s):
-                        _math_res = self.unified_inverted_flywheel().solve_math_task(_goal_s)
-                        _ans = (
-                            _math_res.get("candidate_answer")
-                            if isinstance(_math_res, Mapping) and _math_res.get("candidate_answer") is not None
-                            else (_math_res.get("answer") if isinstance(_math_res, Mapping) else None)
-                        )
-                        _math_ok = (
-                            isinstance(_math_res, Mapping)
-                            and _ans is not None
-                            and (
-                                bool(_math_res.get("solved"))
-                                or bool(_math_res.get("candidate_answer_authority"))
-                                or str(_math_res.get("status", "")).startswith("PROPOSED_EXACT")
-                            )
-                        )
-                        if _math_ok:
-                            return self._epistemic_envelope(
-                                "EXACT_CAS_MATH",
-                                goal,
-                                {
-                                    "ok": True,
-                                    "pass": True,
-                                    "status": "SOLVED",
-                                    "kind": "EXACT_CAS_MATH",
-                                    "answer": _ans,
-                                    "result": dict(_math_res),
-                                    "model_calls": 0,
-                                },
-                            )
-                except Exception:
-                    pass
-                _ucb_fb = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs)
+                _ucb_fb = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs, zw_core=self.zero_weight_core)
                 if _ucb_fb and _ucb_fb.get("ok"):
                     return self._epistemic_envelope("UCB_OSV_UNIFIED", goal, {"ok": True, "pass": True, "status": "SOLVED", **_ucb_fb, "model_calls": 0})
                 return self._failure(
@@ -3002,7 +2974,7 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             goal, chosen, inputs, routing, instance_id, context_paths
         )
         if not capability_id and out.get("pass") is not True and str(out.get("reason") or "").startswith("CAPABILITY_INPUTS_MISSING"):
-            _ucb_fb2 = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs)
+            _ucb_fb2 = __import__("canonical.runtime.ucb_osv_unified_loop_v1", fromlist=["get_ucb_osv_loop"]).get_ucb_osv_loop().run_unified_from_goal(goal, inputs, zw_core=self.zero_weight_core)
             if _ucb_fb2 and _ucb_fb2.get("ok"):
                 return self._epistemic_envelope("UCB_OSV_UNIFIED", goal, {"ok": True, "pass": True, "status": "SOLVED", **_ucb_fb2, "model_calls": 0})
         if not capability_id and out.get("pass") is True:

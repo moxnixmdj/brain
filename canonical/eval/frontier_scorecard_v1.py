@@ -218,7 +218,7 @@ def run_historical_upstream(core: UnifiedZeroWeightCoreV1, repo_root: Path = ROO
                 instruction=f"fix {sel}",
                 test_command=[sys.executable, "-c", runner],
                 apply_patch=True,
-                test_timeout_s=5.0,
+                test_timeout_s=1.0,
                 use_trace_abduction=False,
                 use_counterfactual_spec=False,
             )

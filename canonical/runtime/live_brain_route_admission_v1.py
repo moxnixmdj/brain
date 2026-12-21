@@ -5674,6 +5674,28 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
                     "elapsed_ms": round((perf_counter_ns() - started) / 1e6, 3),
                     "weights": 0,
                 }
+            try:
+                from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop as _get_loop_adm
+
+                _ul_pre = _get_loop_adm().solve_swe_unified_loop(
+                    request["source"],
+                    request["test_cases"],
+                    repo_files=request.get("files") if isinstance(request.get("files"), Mapping) else None,
+                    issue_text=_goal_pre,
+                )
+                if isinstance(_ul_pre, dict) and _ul_pre.get("status") == "REPAIRED":
+                    return {
+                        "task_id": str(request.get("task_id") or ""),
+                        "status": "PASS__UNIFIED_LOOP_SWE",
+                        "pass": True,
+                        "failure_class": None,
+                        "compiled_capability_id": "ucb_osv_loop.solve_swe_unified_loop",
+                        "result": _ul_pre,
+                        "elapsed_ms": round((perf_counter_ns() - started) / 1e6, 3),
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
         _m_fdef = _re_pre.match(
             r"^\s*where\s+is\s+(?:the\s+)?(?:function|class|def)\s+([A-Za-z_][A-Za-z0-9_]*)\s+defined\??\s*$",
             _goal_pre,

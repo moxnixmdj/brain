@@ -195,6 +195,48 @@ def get_c_accel() -> Optional[ctypes.CDLL]:
                     i32p, i32p, i32p, u64p, i32p,
                 ]
                 lib.tree_stats_merkle_i32.restype = ctypes.c_int32
+            if hasattr(lib, "hdc_majority_from_bytes_u64"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                lib.hdc_majority_from_bytes_u64.argtypes = [
+                    u8p, ctypes.c_int32, ctypes.c_int32, u64p,
+                ]
+                lib.hdc_majority_from_bytes_u64.restype = None
+            if hasattr(lib, "gui_extract_widgets_rgb"):
+                lib.gui_extract_widgets_rgb.argtypes = [
+                    u8p, ctypes.c_int32, ctypes.c_int32,
+                    ctypes.c_int32, ctypes.c_int32, i32p, ctypes.c_int32,
+                ]
+                lib.gui_extract_widgets_rgb.restype = ctypes.c_int32
+            if hasattr(lib, "gui_ocr_widget_rgb"):
+                lib.gui_ocr_widget_rgb.argtypes = [
+                    u8p, ctypes.c_int32, ctypes.c_int32,
+                    ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                    ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                    ctypes.c_char_p, ctypes.c_int32,
+                ]
+                lib.gui_ocr_widget_rgb.restype = ctypes.c_int32
+            if hasattr(lib, "arc_grid_score_pair_u8"):
+                lib.arc_grid_score_pair_u8.argtypes = [
+                    u8p, u8p, ctypes.c_int32, ctypes.c_int32,
+                    ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8,
+                    i32p, i32p, i32p,
+                ]
+                lib.arc_grid_score_pair_u8.restype = ctypes.c_int32
+                lib.arc_grid_raycast_hv_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8]
+                lib.arc_grid_raycast_hv_u8.restype = ctypes.c_int32
+                lib.arc_grid_flood_fill_enclosed_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8]
+                lib.arc_grid_flood_fill_enclosed_u8.restype = ctypes.c_int32
+                lib.arc_grid_tile_2x2_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32]
+                lib.arc_grid_tile_2x2_u8.restype = ctypes.c_int32
+                if hasattr(lib, "arc_grid_connect_diag_hv_u8"):
+                    lib.arc_grid_connect_diag_hv_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8]
+                    lib.arc_grid_connect_diag_hv_u8.restype = ctypes.c_int32
+                if hasattr(lib, "arc_grid_gravity_down_u8"):
+                    lib.arc_grid_gravity_down_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8]
+                    lib.arc_grid_gravity_down_u8.restype = ctypes.c_int32
+                if hasattr(lib, "arc_grid_mirror_complete_u8"):
+                    lib.arc_grid_mirror_complete_u8.argtypes = [u8p, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint8]
+                    lib.arc_grid_mirror_complete_u8.restype = ctypes.c_int32
         _LIB_CACHE = lib
     except Exception:
         _LIB_CACHE = None
@@ -6374,6 +6416,263 @@ def hdc_resonator_factorize_fast(
             if not changed:
                 break
     return best_idx, 1.0 - (2.0 * best_ham / total_bits), steps, False
+
+
+def hdc_majority_from_bytes_fast(
+    feat_bytes: bytes,
+    n_feats: int,
+    n_words: int,
+) -> Optional[Tuple[int, ...]]:
+    """C99 majority-pack over concatenated feature byte rows (`n_feats * n_words * 8` bytes)."""
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "hdc_majority_from_bytes_u64"):
+        return None
+    try:
+        arr_in = (ctypes.c_uint8 * len(feat_bytes)).from_buffer_copy(feat_bytes)
+        out_w = (ctypes.c_uint64 * n_words)()
+        lib.hdc_majority_from_bytes_u64(arr_in, int(n_feats), int(n_words), out_w)
+        return tuple(int(out_w[i]) for i in range(n_words))
+    except Exception:
+        return None
+
+
+def _pack_rgb_flat_u8(rgb_frame: Sequence[Sequence[Any]]) -> Optional[Tuple[Any, int, int]]:
+    ph = len(rgb_frame)
+    pw = len(rgb_frame[0]) if ph else 0
+    if ph <= 0 or pw <= 0:
+        return None
+    flat = bytearray(ph * pw * 3)
+    idx = 0
+    for row in rgb_frame:
+        for px in row:
+            if isinstance(px, (list, tuple)) and len(px) >= 3:
+                flat[idx] = int(px[0]) & 0xFF
+                flat[idx + 1] = int(px[1]) & 0xFF
+                flat[idx + 2] = int(px[2]) & 0xFF
+            else:
+                iv = int(px) & 0xFF
+                flat[idx] = iv
+                flat[idx + 1] = iv
+                flat[idx + 2] = iv
+            idx += 3
+    return (ctypes.c_uint8 * len(flat)).from_buffer(flat), ph, pw
+
+
+def _gui_color_tag(rgb: Tuple[int, int, int]) -> str:
+    r_v, g_v, b_v = rgb
+    if r_v > g_v + 40 and r_v > b_v + 40:
+        return "red"
+    if g_v > r_v + 40 and g_v > b_v + 40:
+        return "green"
+    if b_v > r_v + 40 and b_v > g_v + 40:
+        return "blue"
+    if r_v > 180 and g_v > 140 and b_v < 90:
+        return "yellow"
+    if r_v > 210 and g_v > 210 and b_v > 210:
+        return "white"
+    if r_v < 55 and g_v < 55 and b_v < 55:
+        return "black"
+    return "gray"
+
+
+def extract_gui_widgets_and_ocr_fast(
+    rgb_frame: Sequence[Sequence[Any]],
+    *,
+    bg_tol: int = 20,
+    region_tol: int = 36,
+    max_widgets: int = 256,
+) -> Optional[List[Dict[str, Any]]]:
+    """C99/C11 connected-component widget parser + multi-scale 8-24px proportional OCR."""
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "gui_extract_widgets_rgb") or not hasattr(lib, "gui_ocr_widget_rgb"):
+        return None
+    packed = _pack_rgb_flat_u8(rgb_frame)
+    if packed is None:
+        return None
+    arr_rgb, ph, pw = packed
+    try:
+        out_raw = (ctypes.c_int32 * (max_widgets * 8))()
+        nw = int(lib.gui_extract_widgets_rgb(arr_rgb, ph, pw, int(bg_tol), int(region_tol), out_raw, int(max_widgets)))
+        if nw < 0:
+            return None
+        txt_buf = ctypes.create_string_buffer(512)
+        widgets: List[Dict[str, Any]] = []
+        for i in range(nw):
+            base = i * 8
+            x0, y0, x1, y1, area, ar, ag, ab = [int(out_raw[base + k]) for k in range(8)]
+            bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+            cx, cy = (x0 + x1 - 1) // 2, (y0 + y1 - 1) // 2
+            avg_rgb = (ar, ag, ab)
+            aspect = float(bw) / float(bh)
+            shape_role = "input" if aspect >= 2.6 else ("panel" if area >= (ph * pw) * 0.12 else "button")
+            tlen = int(lib.gui_ocr_widget_rgb(arr_rgb, ph, pw, x0, y0, x1, y1, ar, ag, ab, txt_buf, 512))
+            ocr_s = txt_buf.raw[: max(0, tlen)].decode("ascii", "ignore").strip() if tlen > 0 else ""
+            widgets.append({
+                "bbox": [x0, y0, x1, y1],
+                "x": cx,
+                "y": cy,
+                "x_rel": round(float(cx) / max(1.0, float(pw)), 4),
+                "y_rel": round(float(cy) / max(1.0, float(ph)), 4),
+                "area": area,
+                "avg_rgb": avg_rgb,
+                "color": _gui_color_tag(avg_rgb),
+                "role": shape_role,
+                "ocr_text": ocr_s,
+            })
+        return widgets
+    except Exception:
+        return None
+
+
+def ocr_widget_rgb_fast(
+    rgb_frame: Sequence[Sequence[Any]],
+    bbox: Sequence[int],
+    avg_rgb: Sequence[int],
+) -> Optional[str]:
+    """C99/C11 multi-scale 8-24px proportional OCR on one widget bbox."""
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "gui_ocr_widget_rgb"):
+        return None
+    packed = _pack_rgb_flat_u8(rgb_frame)
+    if packed is None:
+        return None
+    arr_rgb, ph, pw = packed
+    try:
+        txt_buf = ctypes.create_string_buffer(512)
+        tlen = int(
+            lib.gui_ocr_widget_rgb(
+                arr_rgb, ph, pw,
+                int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]),
+                int(avg_rgb[0]), int(avg_rgb[1]), int(avg_rgb[2]),
+                txt_buf, 512,
+            )
+        )
+        return txt_buf.raw[: max(0, tlen)].decode("ascii", "ignore").strip() if tlen > 0 else ""
+    except Exception:
+        return None
+
+
+def _pack_arc_grid_u8(grid: Sequence[Sequence[int]]) -> Optional[Tuple[Any, int, int]]:
+    if not grid or not grid[0]:
+        return None
+    h, w = len(grid), len(grid[0])
+    flat = bytearray(h * w)
+    idx = 0
+    for row in grid:
+        if len(row) != w:
+            return None
+        for v in row:
+            flat[idx] = int(v) & 0xFF
+            idx += 1
+    return (ctypes.c_uint8 * len(flat)).from_buffer(flat), h, w
+
+
+def arc_grid_score_pair_fast(
+    pred: Sequence[Sequence[int]],
+    tgt: Sequence[Sequence[int]],
+    bg_t: int = 0,
+) -> Optional[Tuple[int, int, int]]:
+    """C99 fast `(hamming, fg_collapse, color_hist_diff)` scorer for ARC-AGI-2."""
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_score_pair_u8"):
+        return None
+    pp = _pack_arc_grid_u8(pred)
+    tp = _pack_arc_grid_u8(tgt)
+    if pp is None or tp is None:
+        return None
+    pa, ph, pw = pp
+    ta, th, tw = tp
+    oh, ofg, ocd = ctypes.c_int32(0), ctypes.c_int32(0), ctypes.c_int32(0)
+    if lib.arc_grid_score_pair_u8(pa, ta, ph, pw, th, tw, int(bg_t) & 0xFF, ctypes.byref(oh), ctypes.byref(ofg), ctypes.byref(ocd)) != 0:
+        return None
+    return int(oh.value), int(ofg.value), int(ocd.value)
+
+
+def arc_grid_raycast_hv_fast(grid: Sequence[Sequence[int]], bg: int = 0) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_raycast_hv_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    out = (ctypes.c_uint8 * (h * w))()
+    if lib.arc_grid_raycast_hv_u8(pa, out, h, w, int(bg) & 0xFF) != 0:
+        return None
+    return tuple(tuple(int(out[r * w + c]) for c in range(w)) for r in range(h))
+
+
+def arc_grid_flood_fill_fast(grid: Sequence[Sequence[int]], bg: int = 0) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_flood_fill_enclosed_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    out = (ctypes.c_uint8 * (h * w))()
+    if lib.arc_grid_flood_fill_enclosed_u8(pa, out, h, w, int(bg) & 0xFF) != 0:
+        return None
+    return tuple(tuple(int(out[r * w + c]) for c in range(w)) for r in range(h))
+
+
+def arc_grid_tile_2x2_fast(grid: Sequence[Sequence[int]]) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_tile_2x2_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    oh, ow = h * 2, w * 2
+    out = (ctypes.c_uint8 * (oh * ow))()
+    if lib.arc_grid_tile_2x2_u8(pa, out, h, w) != 0:
+        return None
+    return tuple(tuple(int(out[r * ow + c]) for c in range(ow)) for r in range(oh))
+
+
+def arc_grid_connect_diag_hv_fast(grid: Sequence[Sequence[int]], bg: int = 0) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_connect_diag_hv_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    out = (ctypes.c_uint8 * (h * w))()
+    if lib.arc_grid_connect_diag_hv_u8(pa, out, h, w, int(bg) & 0xFF) != 0:
+        return None
+    return tuple(tuple(int(out[r * w + c]) for c in range(w)) for r in range(h))
+
+
+def arc_grid_gravity_down_fast(grid: Sequence[Sequence[int]], bg: int = 0) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_gravity_down_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    out = (ctypes.c_uint8 * (h * w))()
+    if lib.arc_grid_gravity_down_u8(pa, out, h, w, int(bg) & 0xFF) != 0:
+        return None
+    return tuple(tuple(int(out[r * w + c]) for c in range(w)) for r in range(h))
+
+
+def arc_grid_mirror_complete_fast(grid: Sequence[Sequence[int]], bg: int = 0) -> Optional[Tuple[Tuple[int, ...], ...]]:
+    lib = get_c_accel()
+    if lib is None or not hasattr(lib, "arc_grid_mirror_complete_u8"):
+        return None
+    pp = _pack_arc_grid_u8(grid)
+    if pp is None:
+        return None
+    pa, h, w = pp
+    out = (ctypes.c_uint8 * (h * w))()
+    if lib.arc_grid_mirror_complete_u8(pa, out, h, w, int(bg) & 0xFF) != 0:
+        return None
+    return tuple(tuple(int(out[r * w + c]) for c in range(w)) for r in range(h))
+
+
 
 
 
