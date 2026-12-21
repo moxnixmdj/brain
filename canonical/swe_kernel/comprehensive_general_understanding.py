@@ -55,12 +55,12 @@ class RegexBugAnalyzer:
                     
                     # Check for Name targets (e.g., regex = ...)
                     if isinstance(target, ast.Name):
-                        if 'regex' in target.id.lower() or 'pattern' in target.id.lower():
+                        if any(k in target.id.lower() for k in ('regex', 'pattern', 'pat')):
                             is_regex_target = True
                     
                     # Check for Attribute targets (e.g., self.regex = ...)
                     elif isinstance(target, ast.Attribute):
-                        if 'regex' in target.attr.lower() or 'pattern' in target.attr.lower():
+                        if any(k in target.attr.lower() for k in ('regex', 'pattern', 'pat')):
                             is_regex_target = True
                     
                     if is_regex_target:

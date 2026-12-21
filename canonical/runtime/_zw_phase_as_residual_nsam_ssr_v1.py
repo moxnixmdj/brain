@@ -2402,6 +2402,7 @@ class UnifiedAddSynthesizer:
         self._seen_repo_hashes: set[str] = set()
         self._norm_cache: Dict[str, Optional[Tuple[str, Tuple[str, ...]]]] = {}
         self._lz78 = LZ78UniversalPredictor(vocab_size=256, gamma=0.5)
+        self.add_skill_bank: Dict[str, Dict[str, Any]] = {}
 
     def _norm_cached(self, line: str) -> Optional[Tuple[str, Tuple[str, ...]]]:
         s = line.strip()
@@ -2467,6 +2468,28 @@ class UnifiedAddSynthesizer:
                             self._donors[dump_k] = (1, st, ovars, _stmt_token_bag(st))
                         else:
                             self._donors[dump_k] = (prev[0] + 1, prev[1], prev[2], prev[3])
+                if len(self.add_skill_bank) < 256:
+                    try:
+                        from canonical.runtime.zero_weight_swe_v1 import (
+                            compile_block_skill_asset as _cbs_add,
+                            register_skill_asset as _rsa_add,
+                        )
+                        if tag == "replace" and (_i2 - _i1) == 1 and (j2 - j1) == 1:
+                            _bsa_r = _cbs_add(bl_mid[_i1], al_mid[j1], op_kind="replace_block")
+                            if _bsa_r.get("ok"):
+                                _rsa_add(self.add_skill_bank, _bsa_r, ig=0.72, future_ig=0.50)
+                        elif tag == "insert" and (j2 - j1) == 1:
+                            _ins_l = al_mid[j1]
+                            if _i1 > 0 and not bl_mid[_i1 - 1].strip().endswith(":"):
+                                _bsa_ia = _cbs_add("", _ins_l, op_kind="insert_after", anchor_before=bl_mid[_i1 - 1])
+                                if _bsa_ia.get("ok"):
+                                    _rsa_add(self.add_skill_bank, _bsa_ia, ig=0.70, future_ig=0.46)
+                            if _i1 < len(bl_mid) and not bl_mid[_i1].strip().endswith(":"):
+                                _bsa_ib = _cbs_add("", _ins_l, op_kind="insert_before", anchor_after=bl_mid[_i1])
+                                if _bsa_ib.get("ok"):
+                                    _rsa_add(self.add_skill_bank, _bsa_ib, ig=0.70, future_ig=0.46)
+                    except Exception:
+                        pass
         if len(self._donors) > self.max_templates:
             top = sorted(self._donors.items(), key=lambda kv: (-kv[1][0], kv[0]))[: self.max_templates]
             self._donors = dict(top)
@@ -3679,6 +3702,25 @@ class UnifiedAddSynthesizer:
                         _enm = self._norm_cached(_ex_s)
                         if _enm is not None:
                             aux_cands.append((_ex_s, _enm[0], "infile_exc_catch", 2, 1.85))
+            except Exception:
+                pass
+        if self.add_skill_bank and t_list:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import instantiate_block_skill_assets as _ibs_add
+                _sk_tlines = sorted({
+                    ln_k for tl in t_list[:2] for ln_k in (tl - 1, tl, tl + 1) if 1 <= ln_k <= n_lines
+                })
+                for _sk_src, _sk_desc, _sk_sc in _ibs_add(source, _sk_tlines, self.add_skill_bank, max_emit=8):
+                    _sk_lines = _sk_src.splitlines()
+                    _w0 = max(0, min(_sk_tlines) - 2)
+                    _w1 = min(len(_sk_lines), max(_sk_tlines) + 4)
+                    for _sl in _sk_lines[_w0:_w1]:
+                        _sls = _sl.strip()
+                        if _sls and _sls not in at_target_exact:
+                            _snm = self._norm_cached(_sls)
+                            if _snm is not None:
+                                aux_cands.append((_sls, _snm[0], "add_skill_compiler", 2, float(_sk_sc)))
+                                break
             except Exception:
                 pass
 
@@ -5940,6 +5982,10 @@ class BipartiteGetafixEditBank:
         self.attempts: Dict[Tuple[str, str], int] = {}
         self.hole_rules: Dict[Tuple[str, str, int], int] = {}
         self.repo_hole_rules: Dict[str, Dict[Tuple[str, str, int], int]] = {}
+        self.ast_skill_bank: Dict[str, Dict[str, Any]] = {}
+        self.ast_skill_repos: Dict[str, set[str]] = {}
+        self.ctx_add_counts: Dict[Tuple[str, str], int] = {}
+        self.repo_ctx_add_counts: Dict[str, Dict[Tuple[str, str], int]] = {}
         self.pairs_observed: int = 0
         self.inc_evidence: int = 0
         self.reexport_evidence: int = 0
@@ -6075,9 +6121,9 @@ class BipartiteGetafixEditBank:
         return None
 
     def observe_outcome(self, rule: Tuple[str, str], hit: bool) -> None:
-        """Causal MemRL Q-utility update for edit rewrite rules."""
+        """Causal MemRL + mnemon-style recency-decayed Q-utility update for edit rewrite rules."""
         self.attempts[rule] = self.attempts.get(rule, 0) + 1
-        prev = self.q_utility.get(rule, 0.5)
+        prev = 0.5 + 0.985 * (self.q_utility.get(rule, 0.5) - 0.5)
         reward = 1.0 if hit else 0.0
         self.q_utility[rule] = prev + 0.35 * (reward - prev)
 
@@ -6168,15 +6214,62 @@ class BipartiteGetafixEditBank:
             if repo:
                 rh = self.repo_hole_rules.setdefault(repo, {})
                 rh[hr] = rh.get(hr, 0) + 1
+        if len(self.ast_skill_bank) < 384 and b_s and a_s and b_s != a_s:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import (
+                    compile_skill_asset as _csa_g,
+                    evict_negative_margin_skills as _evict_g,
+                    register_skill_asset as _rsa_g,
+                )
+                _sb_ast = f"{b_s}\n    pass" if b_s.endswith(":") else b_s
+                _sa_ast = f"{a_s}\n    pass" if a_s.endswith(":") else a_s
+                _sk_g = _csa_g(_sb_ast, _sa_ast, f"{b_s} -> {a_s}")
+                if _sk_g.get("ok"):
+                    _rsa_g(self.ast_skill_bank, _sk_g, ig=0.68, future_ig=0.45)
+                    if repo:
+                        self.ast_skill_repos.setdefault(str(_sk_g["skill_digest"]), set()).add(repo)
+                if len(self.ast_skill_bank) > 256 and self.pairs_observed % 128 == 0:
+                    _evict_g(self.ast_skill_bank, min_uses=2, min_weight=0.20)
+            except Exception:
+                pass
         if key is not None:
             self.pairs_observed += 1
         return key
 
-    def observe_hunk(self, dels: Sequence[str], adds: Sequence[str], *, repo: str = "", min_jaccard: float = 0.45) -> int:
+    def observe_context_add(self, ctx: Sequence[str], adds: Sequence[str], *, repo: str = "") -> int:
+        """Induce (ctx_line -> added_line) rules for pure-addition hunks where dels == [] (0 weights)."""
+        added = 0
+        tail_ctx = [c.strip() for c in ctx[-6:] if c.strip() and not c.strip().startswith("#")]
+        clean_adds = [a.strip() for a in adds if a.strip() and not a.strip().startswith("#")]
+        if not tail_ctx or not clean_adds:
+            return 0
+        for c_ln in tail_ctx[-3:]:
+            for a_ln in clean_adds[:3]:
+                if c_ln == a_ln or len(c_ln) > 96 or len(a_ln) > 96:
+                    continue
+                key = (c_ln, a_ln)
+                self.ctx_add_counts[key] = self.ctx_add_counts.get(key, 0) + 1
+                if repo:
+                    rc = self.repo_ctx_add_counts.setdefault(repo, {})
+                    rc[key] = rc.get(key, 0) + 1
+                added += 1
+        return added
+
+    def observe_hunk(
+        self,
+        dels: Sequence[str],
+        adds: Sequence[str],
+        *,
+        repo: str = "",
+        ctx: Sequence[str] = (),
+        min_jaccard: float = 0.45,
+    ) -> int:
         added = 0
         for _j, d_s, a_s in _az_pair_deleted_added_lines(dels, adds, min_jaccard=min_jaccard):
             if self.observe_pair(d_s, a_s, repo=repo) is not None:
                 added += 1
+        if ctx and (not dels or added == 0):
+            added += self.observe_context_add(ctx, adds, repo=repo)
         return added
 
     def propose(
@@ -6188,9 +6281,14 @@ class BipartiteGetafixEditBank:
         cross_repo_only: bool = False,
         validator: Optional[Callable[[str], bool]] = None,
         allow_singleton: bool = False,
+        pure_ctx: bool = False,
     ) -> List[Dict[str, Any]]:
         if top_k <= 0 or (
-            not self.global_counts and not self.abstract_counts and not self.ast_motif_counts and not self.ast_skel_counts
+            not self.global_counts
+            and not self.abstract_counts
+            and not self.ast_motif_counts
+            and not self.ast_skel_counts
+            and not self.ctx_add_counts
         ) or not pre_lines:
             return []
         r_map = self.repo_counts.get(repo, {}) if repo else {}
@@ -6327,7 +6425,7 @@ class BipartiteGetafixEditBank:
                                         scored.append((-8.3 + _idx_pen, cand_vt, ("__VER_TRANS__", f"{old_s}->{new_s}"), 1, self.inc_evidence))
 
             for (os_, ns_), gcnt in self.global_counts.items():
-                if os_ not in d:
+                if os_ not in d or not any(ch.isalnum() for ch in os_):
                     continue
                 rc = r_map.get((os_, ns_), 0)
                 q_val = self.q_utility.get((os_, ns_), 0.5)
@@ -6413,6 +6511,29 @@ class BipartiteGetafixEditBank:
                                     cand = (cand_a if cand_d == d else d.replace(cand_d, cand_a, 1)).strip()
                                     if cand and cand != d and (validator is None or validator(cand)):
                                         scored.append((-(acnt * 2.0 + 1.2), cand, (b_abs, a_abs), 0, acnt))
+            # Phase 18: SkillCompiler AST variable+literal unification inside BipartiteGetafixEditBank
+            if self.ast_skill_bank:
+                try:
+                    from canonical.runtime.zero_weight_swe_v1 import instantiate_skill_assets as _isa_g
+                    _filt_bank = (
+                        {
+                            dig: sk for dig, sk in self.ast_skill_bank.items()
+                            if any(r_k != repo for r_k in self.ast_skill_repos.get(dig, ()))
+                        }
+                        if (cross_repo_only and repo)
+                        else self.ast_skill_bank
+                    )
+                    if _filt_bank:
+                        _d_ast_in = f"{d}\n    pass" if d.endswith(":") else d
+                        for _inst_s, _inst_desc, _inst_w in _isa_g(_d_ast_in, _filt_bank)[:4]:
+                            _cand_sk = _inst_s.splitlines()[0].strip() if d.endswith(":") else _inst_s.strip()
+                            if _cand_sk and _cand_sk != d and (validator is None or validator(_cand_sk)):
+                                _sk_dig = _inst_desc.split(":", 1)[-1] if ":" in _inst_desc else _inst_desc
+                                _sk_uses = int((_filt_bank.get(_sk_dig) or {}).get("uses", 1))
+                                _sk_sc = (2.1 + 0.8 * float(_inst_w) + 0.3 * min(4, _sk_uses)) - _idx_pen
+                                scored.append((-_sk_sc, _cand_sk, ("ast_skill", _sk_dig[:12]), 0, _sk_uses))
+                except Exception:
+                    pass
             # Phase Omega-10: Generalized AST structural transforms (import de-aliasing, list element ablation, stdlib/typing migration, exception chaining, f-string)
             _nd_d = self._parse_line_stmt(d)
             _d_for_ast = d
@@ -6662,15 +6783,42 @@ class BipartiteGetafixEditBank:
             return True
 
         scored.sort(key=lambda x: (x[0], x[1]))
+        # Context-triggered pure-addition proposals (`ctx_add_counts`) when pure_ctx=True (DEL=[]) or bank matches
+        if pure_ctx and self.ctx_add_counts:
+            ctx_rmap = self.repo_ctx_add_counts.get(repo, {}) if repo else {}
+            pre_set = {ln.strip() for ln in pre_lines[:16] if ln.strip()}
+            for (c_pat, a_cand), cg in self.ctx_add_counts.items():
+                if c_pat not in pre_set:
+                    continue
+                crc = ctx_rmap.get((c_pat, a_cand), 0)
+                if cross_repo_only and (cg - crc) < 1:
+                    continue
+                if not cross_repo_only and not allow_singleton and crc == 0 and cg < 1:
+                    continue
+                if validator is not None and not validator(a_cand):
+                    continue
+                csc = (crc * 4.5 + cg * 1.8) if not cross_repo_only else ((cg - crc) * 2.2)
+                scored.append((-csc, a_cand, ("ctx_add", c_pat[:32]), crc, cg))
+            scored.sort(key=lambda x: (x[0], x[1]))
+        _diverse_families = {
+            "ast_skill", "distutils_to_sysconfig", "distutils_to_sysconfig_imp",
+            "six_urllib_py3", "tomli_to_tomllib", "format_to_fstring",
+            "ast_unwrap_not", "ast_if_unwrap_not", "ast_param_none_guard",
+            "except_bind_as", "raise_from", "ctx_add",
+        }
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
         rule_counts: Dict[Tuple[str, str], int] = {}
+        diverse_picks: List[Tuple[float, str, Tuple[str, str], int, int]] = []
+        diverse_seen_fams: set[str] = set()
         for neg_sc, cand, rule, rc, gcnt in scored:
-            if cand in seen:
-                continue
             if not _cand_syntax_ok(cand, rule):
                 continue
-            if rule_counts.get(rule, 0) >= 2:
+            if isinstance(rule, tuple) and len(rule) == 2 and rule[0] in _diverse_families:
+                if rule[0] not in diverse_seen_fams and len(diverse_picks) < 2:
+                    diverse_seen_fams.add(rule[0])
+                    diverse_picks.append((neg_sc, cand, rule, rc, gcnt))
+            if cand in seen or rule_counts.get(rule, 0) >= 2:
                 continue
             seen.add(cand)
             rule_counts[rule] = rule_counts.get(rule, 0) + 1
@@ -6683,6 +6831,20 @@ class BipartiteGetafixEditBank:
             })
             if len(out) >= top_k:
                 break
+        if top_k >= 3 and diverse_picks:
+            _missing = [dp for dp in diverse_picks if all(row["stmt"] != dp[1] for row in out)]
+            for _mi, _dp in enumerate(_missing[: (2 if top_k >= 5 else 1)]):
+                _d_row = {
+                    "stmt": _dp[1],
+                    "rule": _dp[2],
+                    "repo_freq": _dp[3],
+                    "global_freq": _dp[4],
+                    "score": round(-_dp[0], 3),
+                }
+                if len(out) >= top_k:
+                    out[-(_mi + 1)] = _d_row
+                else:
+                    out.append(_d_row)
         return out
 
 
@@ -6774,7 +6936,7 @@ def evaluate_systematic_edit_corpus(
     gfix = BipartiteGetafixEditBank() if use_bipartite_getafix else None
     if gfix is not None:
         for _d, r_s, _f, _ctx, adds, dels in train_recs:
-            gfix.observe_hunk(dels, adds, repo=r_s)
+            gfix.observe_hunk(dels, adds, repo=r_s, ctx=_ctx)
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
@@ -6808,13 +6970,14 @@ def evaluate_systematic_edit_corpus(
         if gfix is not None and edit_slots > 0:
             _g_cap = min(int(edit_slots), max(1, top_k - 1))
             if dels:
-                # Prioritize deleted lines that actually belong to / overlap this hunk's context
+                # Scope deleted lines to the local hunk context when tokens overlap (prevents commit-wide setup/README pollution)
                 ctx_set_toks = set(_ay_tokenize_plain(" ".join(ctx)))
-                ranked_dels = sorted(
-                    enumerate(dels[:12]),
-                    key=lambda ix: (-len(set(_ay_tokenize_plain(ix[1])) & ctx_set_toks), ix[0]),
-                )
-                ordered_dels = [ln for _i, ln in ranked_dels[:10]]
+                scored_dels = [
+                    (len(set(_ay_tokenize_plain(ln)) & ctx_set_toks), ix, ln)
+                    for ix, ln in enumerate(dels[:12])
+                ]
+                overlap_dels = [ln for ov, _i, ln in sorted(scored_dels, key=lambda t: (-t[0], t[1])) if ov > 0]
+                ordered_dels = overlap_dels[:10] if overlap_dels else [ln for _ov, _i, ln in sorted(scored_dels, key=lambda t: (-t[0], t[1]))[:10]]
                 gp = gfix.propose(
                     ordered_dels,
                     repo=r_s,
@@ -6831,6 +6994,7 @@ def evaluate_systematic_edit_corpus(
                     top_k=_g_cap - len(gfix_stmts),
                     cross_repo_only=cross_repo_only,
                     validator=_is_parseable,
+                    pure_ctx=not dels,
                 )
                 for _gx in gp_ctx:
                     if _gx["stmt"] not in gfix_stmts:
@@ -6935,7 +7099,7 @@ def evaluate_systematic_edit_corpus(
             if gfix is not None:
                 for _gstmt, _grule in gfix_rules_used:
                     gfix.observe_outcome(_grule, _gstmt in gold_stmts)
-                gfix.observe_hunk(dels, adds, repo=r_s)
+                gfix.observe_hunk(dels, adds, repo=r_s, ctx=ctx)
             if bp is not None and len(bp._rules) < 1024:
                 for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
                     bp.learn_edit_script([(_ds, _as)])

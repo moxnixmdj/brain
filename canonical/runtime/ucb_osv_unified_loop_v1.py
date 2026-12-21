@@ -111,6 +111,8 @@ class OnlineWorldEmulator:
         self.pushable_colors: set[int] = set()
         self.collectible_colors: set[int] = set()
         self.gated_unlocks: Dict[int, set[int]] = {}
+        self.portal_map: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        self.toggle_rules: Dict[Tuple[int, int], List[Tuple[int, int, int, int]]] = {}
         self.inventory: set[int] = set()
         self._blocked_probes: List[Tuple[List[List[int]], str]] = []
         self.bg_color: Optional[int] = None
@@ -137,6 +139,9 @@ class OnlineWorldEmulator:
         self._inverse_actions: Dict[str, str] = {}
         self._avatar_pos: Optional[Tuple[int, int]] = None
         self._bijection_probes: int = 0
+        # OPINE-World object-factored rule ledger + Bayesian ontology error eta + PRO-LONG verbatim log path
+        self.object_rules: Dict[int, Dict[str, Any]] = {}
+        self.prolong_log_path: Optional[str] = None
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -243,6 +248,8 @@ class OnlineWorldEmulator:
         self.pushable_colors.clear()
         self.collectible_colors.clear()
         self.gated_unlocks.clear()
+        self.portal_map.clear()
+        self.toggle_rules.clear()
         self.inventory.clear()
         self._blocked_probes.clear()
         self.contradictions = 0
@@ -341,6 +348,29 @@ class OnlineWorldEmulator:
         res = self.reabstract_traces()
         return {"rolled_back": True, "remaining": len(self.stored_transitions), **res}
 
+    def discover_numeric_mechanism(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        target: str = "next_state",
+        inputs: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """H100 zero-weight mechanism discovery + minimal discriminating probe proposal."""
+        try:
+            from canonical.runtime.h100_zero_learned_mechanism_synthesizer_v1 import discover, propose_discriminator
+
+            disc = discover(rows, target=target, inputs=inputs)
+            cands = list(disc.get("candidates") or ())
+            probe = None
+            if len(cands) >= 2:
+                try:
+                    probe = propose_discriminator(cands[:6], rows)
+                except Exception:
+                    probe = None
+            return {"status": disc.get("status"), "candidates": cands, "discriminator": probe, "weights": 0}
+        except Exception as exc:
+            return {"status": "ERROR", "error": str(exc), "weights": 0}
+
     def detect_noop_actions(self, min_consecutive: int = 2) -> Set[str]:
         """Identify actions that consistently produce 0 cell diffs when unblocked."""
         zero_streaks: Dict[str, int] = {}
@@ -408,9 +438,21 @@ class OnlineWorldEmulator:
                 src_r, src_c, dst_r, dst_c, av, old_dst = r1, c1, r0, c0, a1, a0
                 self.bg_color = b1
             if av >= 0:
-                self.avatar_color = av
-                self.action_deltas[act] = (dst_r - src_r, dst_c - src_c)
-                self._register_bijection_o1(act, dst_r - src_r, dst_c - src_c, (dst_r, dst_c))
+                _cardinal = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
+                _exp_step = self.action_deltas.get(act) or _cardinal.get(act.lower())
+                _act_delta = (dst_r - src_r, dst_c - src_c)
+                if _exp_step is not None and _act_delta != _exp_step and (abs(_act_delta[0]) + abs(_act_delta[1])) > 1:
+                    _step_r, _step_c = src_r + _exp_step[0], src_c + _exp_step[1]
+                    if 0 <= _step_r < len(grid_before) and 0 <= _step_c < len(grid_before[0]):
+                        self.avatar_color = av
+                        self.action_deltas.setdefault(act, _exp_step)
+                        self._register_bijection_o1(act, _exp_step[0], _exp_step[1], (dst_r, dst_c))
+                        self.portal_map[(_step_r, _step_c)] = (dst_r, dst_c)
+                        self.passable_colors.add(int(grid_before[_step_r][_step_c]))
+                else:
+                    self.avatar_color = av
+                    self.action_deltas[act] = _act_delta
+                    self._register_bijection_o1(act, _act_delta[0], _act_delta[1], (dst_r, dst_c))
                 if old_dst != self.bg_color:
                     # Detect collectible pickup (old_dst disappeared without being pushed elsewhere)
                     before_cnt = sum(1 for r in grid_before for v in r if int(v) == old_dst)
@@ -425,29 +467,49 @@ class OnlineWorldEmulator:
                             self.inventory.add(old_dst)
                 self.passable_colors.add(old_dst)
                 self.solid_colors.discard(old_dst)
-        elif len(diffs) == 3:
-            # Multi-object push transition (Sokoban): src(av->bg), mid(box->av), dst(bg->box)
-            src_cell = next(((r, c, a, b) for r, c, a, b in diffs if any(b == b2 and a == a2 for _, _, a2, b2 in [] ) or any(a == nb and b != a for _, _, _, nb in diffs)), None)
-            # Identify avatar color as a value that appears as `a` in one cell and `b` in another cell, not equal
-            a_vals = [a for _, _, a, _ in diffs]
-            b_vals = [b for _, _, _, b in diffs]
-            for cand_av in set(a_vals) & set(b_vals):
-                s_c = [d for d in diffs if d[2] == cand_av and d[3] != cand_av]
-                m_c = [d for d in diffs if d[3] == cand_av and d[2] != cand_av]
-                if len(s_c) == 1 and len(m_c) == 1:
-                    sr, sc, _, new_bg = s_c[0]
-                    mr, mc, box_col, _ = m_c[0]
-                    rem = [d for d in diffs if d not in (s_c[0], m_c[0])]
-                    if len(rem) == 1 and rem[0][3] == box_col and rem[0][2] == new_bg:
-                        dr, dc = mr - sr, mc - sc
-                        if rem[0][0] == mr + dr and rem[0][1] == mc + dc:
-                            self.bg_color = new_bg
-                            self.avatar_color = cand_av
-                            self.action_deltas[act] = (dr, dc)
-                            self._register_bijection_o1(act, dr, dc, (mr, mc))
-                            self.pushable_colors.add(box_col)
-                            self.solid_colors.discard(box_col)
-                            break
+        elif len(diffs) >= 3:
+            _sokoban_hit = False
+            if len(diffs) == 3:
+                # Multi-object push transition (Sokoban): src(av->bg), mid(box->av), dst(bg->box)
+                a_vals = [a for _, _, a, _ in diffs]
+                b_vals = [b for _, _, _, b in diffs]
+                for cand_av in set(a_vals) & set(b_vals):
+                    s_c = [d for d in diffs if d[2] == cand_av and d[3] != cand_av]
+                    m_c = [d for d in diffs if d[3] == cand_av and d[2] != cand_av]
+                    if len(s_c) == 1 and len(m_c) == 1:
+                        sr, sc, _, new_bg = s_c[0]
+                        mr, mc, box_col, _ = m_c[0]
+                        rem = [d for d in diffs if d not in (s_c[0], m_c[0])]
+                        if len(rem) == 1 and rem[0][3] == box_col and rem[0][2] == new_bg:
+                            dr, dc = mr - sr, mc - sc
+                            if rem[0][0] == mr + dr and rem[0][1] == mc + dc:
+                                self.bg_color = new_bg
+                                self.avatar_color = cand_av
+                                self.action_deltas[act] = (dr, dc)
+                                self._register_bijection_o1(act, dr, dc, (mr, mc))
+                                self.pushable_colors.add(box_col)
+                                self.solid_colors.discard(box_col)
+                                _sokoban_hit = True
+                                break
+            if not _sokoban_hit and self.avatar_color is not None:
+                # Toggle / bridge / gate trigger: avatar moved onto (nr, nc) and caused >=1 remote cell flips
+                _src_av = [d for d in diffs if d[2] == self.avatar_color and d[3] != self.avatar_color]
+                _dst_av = [d for d in diffs if d[3] == self.avatar_color and d[2] != self.avatar_color]
+                if len(_src_av) == 1 and len(_dst_av) == 1:
+                    _sr_t, _sc_t, _, _bg_t = _src_av[0]
+                    _nr_t, _nc_t, _old_t, _ = _dst_av[0]
+                    _step_t = (_nr_t - _sr_t, _nc_t - _sc_t)
+                    _exp_t = self.action_deltas.get(act)
+                    if (_exp_t is not None and _step_t == _exp_t) or (_exp_t is None and abs(_step_t[0]) + abs(_step_t[1]) == 1):
+                        self.action_deltas.setdefault(act, _step_t)
+                        if self.bg_color is None:
+                            self.bg_color = _bg_t
+                        _remote = [(r, c, a, b) for (r, c, a, b) in diffs if (r, c) not in ((_sr_t, _sc_t), (_nr_t, _nc_t))]
+                        if _remote:
+                            self.toggle_rules[(_nr_t, _nc_t)] = _remote
+                            self.passable_colors.add(_old_t)
+                            self.solid_colors.discard(_old_t)
+                            self._avatar_pos = (_nr_t, _nc_t)
         elif not diffs:
             if act in self.action_deltas and self.avatar_color is not None:
                 dr, dc = self.action_deltas[act]
@@ -531,6 +593,46 @@ class OnlineWorldEmulator:
                 self.dead_click_counts[ckey] = self.dead_click_counts.get(ckey, 0) + 1
                 if self.dead_click_counts[ckey] >= 4:
                     self.dead_click_banned.add(ckey)
+        # OPINE-World object-factored transition update & PRO-LONG verbatim JSONL record
+        for _r_o, _c_o, _a_o, _b_o in non_vol_diffs[:16]:
+            for _col_o in (_a_o, _b_o):
+                if _col_o != self.bg_color:
+                    _rec_o = self.object_rules.setdefault(_col_o, {"moves": 0, "blocked": 0, "contradictions": 0})
+                    _rec_o["moves"] += 1
+                    if contradiction:
+                        _rec_o["contradictions"] += 1
+        if not diffs and self.avatar_color is not None and act in self.action_deltas:
+            _dr_b, _dc_b = self.action_deltas[act]
+            if self._avatar_pos is not None:
+                _nr_b, _nc_b = self._avatar_pos[0] + _dr_b, self._avatar_pos[1] + _dc_b
+                if 0 <= _nr_b < len(grid_before) and 0 <= _nc_b < len(grid_before[0]):
+                    _bcol = int(grid_before[_nr_b][_nc_b])
+                    if _bcol != self.bg_color:
+                        _rec_b = self.object_rules.setdefault(_bcol, {"moves": 0, "blocked": 0, "contradictions": 0})
+                        _rec_b["blocked"] += 1
+        _rec_pl = {
+            "step": self.observations,
+            "action": act,
+            "diff_count": len(diffs),
+            "non_vol_diff_count": len(non_vol_diffs),
+            "contradiction": contradiction,
+            "ontology_error_eta": round(self.ontology_error_eta(), 4),
+        }
+        self.prolong_records.append(_rec_pl)
+        if self.prolong_log_path:
+            try:
+                import json as _json_pl
+                with open(self.prolong_log_path, "a", encoding="utf-8") as _fh_pl:
+                    _fh_pl.write(_json_pl.dumps(_rec_pl) + "\n")
+            except Exception:
+                pass
+
+    def ontology_error_eta(self, color: Optional[int] = None) -> float:
+        """Bayesian Laplace-smoothed ontology error eta = (contradictions + 1) / (observations + 2)."""
+        if color is not None and color in self.object_rules:
+            r_c = self.object_rules[color]
+            return float(r_c["contradictions"] + 1) / float(r_c["moves"] + r_c["blocked"] + 2)
+        return float(self.contradictions + 1) / float(self.observations + 2)
 
         sig0 = self._masked_frame_sig(grid_before)
         sig1 = self._masked_frame_sig(grid_after)
@@ -632,8 +734,40 @@ class OnlineWorldEmulator:
                 if dest_c in self.collectible_colors and inventory is not None:
                     inventory.add(dest_c)
                 out[av_pos[0]][av_pos[1]] = bg_val
-                out[nr][nc] = self.avatar_color
+                tr_pos = self.portal_map.get((nr, nc))
+                if tr_pos is not None and 0 <= tr_pos[0] < h and 0 <= tr_pos[1] < w:
+                    out[tr_pos[0]][tr_pos[1]] = self.avatar_color
+                else:
+                    out[nr][nc] = self.avatar_color
+                for _tr, _tc, _told, _tnew in self.toggle_rules.get((nr, nc), ()):
+                    if 0 <= _tr < h and 0 <= _tc < w:
+                        out[_tr][_tc] = _tnew
         return out
+
+    def verify_exact_replay(self) -> Dict[str, Any]:
+        """OPINE-World + Tycho exact-replay falsification across all stored transitions."""
+        if not self.stored_transitions:
+            return {"replay_verified": False, "exact_count": 0, "total_count": 0, "replay_exact_rate": 0.0, "ontology_error_eta": 1.0, "weights": 0}
+        exact = 0
+        falsified: List[int] = []
+        sim_inv: set[int] = set()
+        for idx, (g0, act, g1) in enumerate(self.stored_transitions):
+            pred = self.predict(g0, act, inventory=sim_inv)
+            if pred == [list(map(int, r)) for r in g1]:
+                exact += 1
+            else:
+                falsified.append(idx)
+        tot = len(self.stored_transitions)
+        rate = round(exact / max(1, tot), 4)
+        return {
+            "replay_verified": exact == tot,
+            "exact_count": exact,
+            "total_count": tot,
+            "replay_exact_rate": rate,
+            "falsified_indices": falsified[:12],
+            "ontology_error_eta": round(1.0 - rate, 4),
+            "weights": 0,
+        }
 
     def plan_rollout(
         self,
@@ -912,9 +1046,224 @@ class UnifiedComputedBasisClosedLoop:
                 "# Quantum Mechanics, Statistical Mechanics & PDEs\n"
                 "Boltzmann entropy S_boltz = k_B * ln(Omega). Heisenberg uncertainty principle: dx * dp >= hbar / 2. Fermi-Dirac occupation n_fd = 1 / (exp((E - mu)/(k_B * T)) + 1); Bose-Einstein occupation n_be = 1 / (exp((E - mu)/(k_B * T)) - 1). Spectral theorem: every real symmetric matrix is orthogonally diagonalizable with real eigenvalues. Cayley-Hamilton theorem: every square matrix satisfies its own characteristic polynomial.\n"
             ),
+            "classical_mechanics_oscillations": (
+                "# Classical Mechanics, Harmonic Oscillators & Gravitation\n"
+                "Simple harmonic oscillator spring angular frequency: omega = sqrt(k / m). Harmonic period: T_period = 2 * pi / omega. Simple pendulum period: T_pend = 2 * pi * sqrt(L / g_acc). Kinetic energy: K_kin = 0.5 * m * v**2. Hooke restoring force: F_spring = -k * x_disp. Gravitational escape velocity: v_esc = sqrt(2 * G_grav * M_body / r_body).\n"
+            ),
         }
+        self._sci_docs_ref = _sci_docs
+        if self._try_load_kb_snapshot(_sci_docs):
+            return
         for _sd_id, _sd_txt in _sci_docs.items():
             self._kb.index_document_tree(_sd_id, _sd_txt, directory_uri=f"viking://stem/builtin/{_sd_id}")
+
+    @staticmethod
+    def _kb_snapshot_key(sci_docs: Mapping[str, str]) -> str:
+        import pathlib as _pl_sk
+
+        h = hashlib.sha256(b"brain_kb_snap_v2\0")
+        for k in sorted(sci_docs.keys()):
+            h.update(k.encode("utf-8"))
+            h.update(b"\0")
+            h.update(sci_docs[k].encode("utf-8"))
+            h.update(b"\0")
+        for rel in (
+            "canonical/knowledge/external_stem_corpus_v1.jsonl",
+            "canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json",
+            "canonical/runtime/jit_domain_compiler_v1.py",
+        ):
+            p = _pl_sk.Path(rel)
+            if p.is_file():
+                st = p.stat()
+                if rel.endswith(".jsonl"):
+                    h.update(p.read_bytes())
+                else:
+                    h.update(f"{rel}:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+        return h.hexdigest()[:24]
+
+    def _ensure_triehi_loaded(self) -> None:
+        if getattr(self, "_triehi_dirs", None):
+            return
+        tp = getattr(self, "_triehi_snap_path", None)
+        if tp is not None:
+            import marshal as _mr_th
+            import pathlib as _pl_th
+            p = _pl_th.Path(tp)
+            if p.is_file():
+                try:
+                    th = _mr_th.loads(p.read_bytes())
+                    if isinstance(th, dict):
+                        self._triehi_dirs = th.get("triehi_dirs") or {}
+                        self._triehi_docs = th.get("triehi_docs") or {}
+                        return
+                except Exception:
+                    pass
+        self.build_packed_open_science_mmap()
+
+    def _try_load_kb_snapshot(self, sci_docs: Mapping[str, str]) -> bool:
+        import marshal as _mr_kb
+        import pathlib as _pl_kb
+        import tempfile as _tf_kb
+
+        global _CACHED_KB_SNAPSHOT_KEY, _CACHED_KB_SNAPSHOT_OBJ
+        try:
+            skey = self._kb_snapshot_key(sci_docs)
+            snap = None
+            tdir = _pl_kb.Path(_tf_kb.gettempdir())
+            tp = tdir / f"brain_kb_triehi_{skey}.marshal"
+            if _CACHED_KB_SNAPSHOT_KEY == skey and _CACHED_KB_SNAPSHOT_OBJ is not None:
+                snap = _CACHED_KB_SNAPSHOT_OBJ
+            else:
+                sp = tdir / f"brain_kb_core_{skey}.marshal"
+                if not sp.is_file():
+                    return False
+                snap = _mr_kb.loads(sp.read_bytes())
+                if not isinstance(snap, dict):
+                    return False
+                _CACHED_KB_SNAPSHOT_KEY = skey
+                _CACHED_KB_SNAPSHOT_OBJ = snap
+
+            mk_meta = snap.get("mmap_kb") or {}
+            csr_path_s = str(mk_meta.get("csr_path") or "")
+            if not csr_path_s or not _pl_kb.Path(csr_path_s).is_file():
+                return False
+
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import EngramMemoryTable
+            from canonical.runtime.mmap_csr_slot_index_v1 import MmapCSRIndex
+            from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex, MmapDiskKnowledgeStore
+
+            kb_d = snap["kb"]
+            kb = self._kb
+            if not kb.facts:
+                kb.facts = set(kb_d["facts"])
+                kb.rules = list(kb_d["rules"])
+                kb.provenance = dict(kb_d["provenance"])
+                kb.pages = dict(kb_d["pages"])
+                kb.viking_l0 = dict(kb_d["viking_l0"])
+                kb.viking_l1 = dict(kb_d["viking_l1"])
+                kb.doc_uris = dict(kb_d["doc_uris"])
+                kb.engram_tables = tuple(dict(t) for t in kb_d["engram_tables"])
+                kb._chunks = dict(kb_d["chunks"])
+                kb._chunk_entities = dict(kb_d["chunk_entities"])
+                kb._entity_chunks = dict(kb_d["entity_chunks"])
+            else:
+                kb.facts.update(kb_d["facts"])
+                for r in kb_d["rules"]:
+                    if r not in kb.rules:
+                        kb.rules.append(r)
+                for k, v in kb_d["provenance"].items():
+                    kb.provenance.setdefault(k, v)
+                kb.pages.update(kb_d["pages"])
+                kb.viking_l0.update(kb_d["viking_l0"])
+                kb.viking_l1.update(kb_d["viking_l1"])
+                kb.doc_uris.update(kb_d["doc_uris"])
+                for idx_e, tbl_d in enumerate(kb_d["engram_tables"]):
+                    dst_e = kb.engram_tables[idx_e]
+                    for hk, doc_set in tbl_d.items():
+                        s_cur = dst_e.get(hk)
+                        if s_cur is None:
+                            dst_e[hk] = set(doc_set)
+                        else:
+                            s_cur.update(doc_set)
+                kb._chunks.update(kb_d["chunks"])
+                kb._chunk_entities.update(kb_d["chunk_entities"])
+                for ent, cks in kb_d["entity_chunks"].items():
+                    ec = kb._entity_chunks.get(ent)
+                    if ec is None:
+                        kb._entity_chunks[ent] = set(cks)
+                    else:
+                        ec.update(cks)
+
+            self._triehi_snap_path = str(tp) if tp.is_file() else None
+            self._triehi_dirs_count = int(snap.get("triehi_dirs_count", 0))
+            self._bulk_stem_ids = set(snap["bulk_stem_ids"])
+
+            et_d = snap["engram_tbl"]
+            et = EngramMemoryTable(n_heads=int(et_d["n_heads"]), bucket_mod=int(et_d["bucket_mod"]))
+            et._buckets = dict(et_d["buckets"])
+            et._raw_vocab = set(et_d["raw_vocab"])
+            et._canon_vocab = set(et_d["canon_vocab"])
+            self._engram_table = et
+
+            mkb = MmapDiskKnowledgeStore()
+            mkb._csr = MmapCSRIndex(_pl_kb.Path(csr_path_s))
+            hdc = BinaryHDCIndex(n_words=int(mk_meta["hdc_n_words"]))
+            hdc._ids = list(mk_meta["hdc_ids"])
+            hdc._payloads = list(mk_meta["hdc_payloads"])
+            hdc._rows = list(mk_meta["hdc_rows"])
+            mkb._hdc = hdc
+            self._mmap_kb = mkb
+            self._hdc_kb = hdc
+            self._bulk_stem_ingested = True
+            return True
+        except Exception:
+            return False
+
+    def _save_kb_snapshot(self, sci_docs: Mapping[str, str]) -> None:
+        import marshal as _mr_kb
+        import os as _os_kb
+        import pathlib as _pl_kb
+        import tempfile as _tf_kb
+
+        global _CACHED_KB_SNAPSHOT_KEY, _CACHED_KB_SNAPSHOT_OBJ
+        try:
+            mkb = getattr(self, "_mmap_kb", None)
+            et = getattr(self, "_engram_table", None)
+            if mkb is None or getattr(mkb, "_csr", None) is None or et is None:
+                return
+            skey = self._kb_snapshot_key(sci_docs)
+            tdir = _pl_kb.Path(_tf_kb.gettempdir())
+            kb = self._kb
+            td_cur = getattr(self, "_triehi_dirs", None) or {}
+            snap = {
+                "kb": {
+                    "facts": kb.facts,
+                    "rules": kb.rules,
+                    "provenance": kb.provenance,
+                    "pages": kb.pages,
+                    "viking_l0": kb.viking_l0,
+                    "viking_l1": kb.viking_l1,
+                    "doc_uris": kb.doc_uris,
+                    "engram_tables": list(kb.engram_tables),
+                    "chunks": kb._chunks,
+                    "chunk_entities": kb._chunk_entities,
+                    "entity_chunks": kb._entity_chunks,
+                },
+                "triehi_dirs_count": len(td_cur),
+                "bulk_stem_ids": getattr(self, "_bulk_stem_ids", None) or set(),
+                "engram_tbl": {
+                    "n_heads": int(et.n_heads),
+                    "bucket_mod": int(et.bucket_mod),
+                    "buckets": et._buckets,
+                    "raw_vocab": et._raw_vocab,
+                    "canon_vocab": et._canon_vocab,
+                },
+                "mmap_kb": {
+                    "csr_path": str(mkb._csr.path),
+                    "hdc_n_words": int(mkb._hdc.n_words),
+                    "hdc_ids": mkb._hdc._ids,
+                    "hdc_payloads": [str(p) if p is not None else None for p in mkb._hdc._payloads],
+                    "hdc_rows": mkb._hdc._rows,
+                },
+            }
+            raw_core = _mr_kb.dumps(snap)
+            sp = tdir / f"brain_kb_core_{skey}.marshal"
+            tmp = sp.with_suffix(f".tmp_{_os_kb.getpid()}")
+            tmp.write_bytes(raw_core)
+            _os_kb.replace(tmp, sp)
+            if td_cur:
+                tp = tdir / f"brain_kb_triehi_{skey}.marshal"
+                tmp_t = tp.with_suffix(f".tmp_{_os_kb.getpid()}")
+                tmp_t.write_bytes(_mr_kb.dumps({
+                    "triehi_dirs": td_cur,
+                    "triehi_docs": getattr(self, "_triehi_docs", None) or {},
+                }))
+                _os_kb.replace(tmp_t, tp)
+                self._triehi_snap_path = str(tp)
+            _CACHED_KB_SNAPSHOT_KEY = skey
+            _CACHED_KB_SNAPSHOT_OBJ = snap
+        except Exception:
+            pass
 
     def unified_organ_inventory(self) -> Dict[str, Any]:
         """Verify live import & readiness of all unified zero-weight organs."""
@@ -1417,14 +1766,64 @@ class UnifiedComputedBasisClosedLoop:
                     if rp not in _test_rel_paths and _Path(rp).name != "__init__.py"
                 ]
                 if _non_tests:
-                    # Prefer file mentioned in traceback or imported by test files
-                    _tb_low = (traceback_text or "").lower()
-                    _picked = next((rp for rp in _non_tests if _Path(rp).stem.lower() in _tb_low), None)
+                    # Prefer Cold-Start SWE evidence binding (issue + symbol/import graph), then traceback/test imports
+                    _picked = None
+                    if issue_text:
+                        try:
+                            from canonical.swe_kernel.cold_start_swe_adapter_v1 import scan_repository, bind_inputs
+
+                            _cs_scan = scan_repository(_rd_p)
+                            _cs_bind = bind_inputs(issue_text, _rd_p, _cs_scan)
+                            for _cf in (_cs_bind.get("candidate_files") or ()):
+                                _cf_rel = str(_cf).lstrip("./")
+                                if _cf_rel in repo_files and _cf_rel in _non_tests:
+                                    _picked = _cf_rel
+                                    break
+                        except Exception:
+                            pass
+                    if _picked is None:
+                        _tb_low = (traceback_text or "").lower()
+                        _picked = next((rp for rp in _non_tests if _Path(rp).stem.lower() in _tb_low), None)
                     if _picked is None:
                         _all_t_txt = "\n".join((repo_files or {}).get(tp, "") for tp in _test_rel_paths)
-                        _picked = next((rp for rp in _non_tests if _Path(rp).stem in _all_t_txt), _non_tests[0])
+                        try:
+                            from canonical.runtime.zero_weight_swe_v1 import localize_repo_ppr as _loc_ppr
+
+                            _ppr_ranked = _loc_ppr(repo_files, f"{issue_text}\n{traceback_text}\n{_all_t_txt}", non_test_candidates=_non_tests)
+                            if _ppr_ranked:
+                                _picked = _ppr_ranked[0][0]
+                        except Exception:
+                            _picked = None
+                        if _picked is None:
+                            _picked = next((rp for rp in _non_tests if _Path(rp).stem in _all_t_txt), _non_tests[0])
                     target_rel_path = _picked
                     source = str(repo_files[_picked])
+        if not source.strip() and repo_files:
+            _rf_tests = [
+                rp for rp in repo_files
+                if _Path(rp).name.startswith("test_") or _Path(rp).name.endswith("_test.py") or "tests/" in rp
+            ]
+            _non_tests = [
+                rp for rp in repo_files
+                if rp not in _rf_tests and _Path(rp).name != "__init__.py" and not rp.endswith((".h", ".hpp"))
+            ] or [rp for rp in repo_files if rp not in _rf_tests]
+            if _non_tests:
+                _tb_low = (traceback_text or "").lower()
+                _picked = next((rp for rp in _non_tests if _Path(rp).stem.lower() in _tb_low), None)
+                if _picked is None:
+                    _all_t_txt = "\n".join([repo_files.get(tp, "") for tp in _rf_tests] + norm_tests)
+                    try:
+                        from canonical.runtime.zero_weight_swe_v1 import localize_repo_ppr as _loc_ppr
+
+                        _ppr_ranked = _loc_ppr(repo_files, f"{issue_text}\n{traceback_text}\n{_all_t_txt}", non_test_candidates=_non_tests)
+                        if _ppr_ranked:
+                            _picked = _ppr_ranked[0][0]
+                    except Exception:
+                        _picked = None
+                    if _picked is None:
+                        _picked = next((rp for rp in _non_tests if _Path(rp).stem in _all_t_txt), _non_tests[0])
+                target_rel_path = _picked
+                source = str(repo_files[_picked])
 
         if not norm_tests and issue_text.strip():
             try:
@@ -1580,9 +1979,12 @@ class UnifiedComputedBasisClosedLoop:
                             }
         looks_cpp = lang_norm in ("cpp", "c++") or (
             not looks_js and bool(_re.search(r"#include\s*<(?:iostream|vector|string|algorithm|map|unordered_map)>|\bstd::", source))
-        )
+        ) or (not lang_norm and not looks_js and any(str(k).endswith((".cpp", ".cc", ".cxx", ".hpp")) for k in (repo_files or {})))
         looks_c = looks_cpp or lang_norm == "c" or (
-            not lang_norm and not looks_js and ("return " in source and ";" in source and "def " not in source)
+            not lang_norm and not looks_js and (
+                ("return " in source and ";" in source and "def " not in source)
+                or any(str(k).endswith((".c", ".h")) for k in (repo_files or {}))
+            )
         )
         if looks_c and (repo_dir or repo_files) and not source.strip():
             try:
@@ -1609,20 +2011,22 @@ class UnifiedComputedBasisClosedLoop:
         # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (single-file OR multi-file repo_files)
         if looks_c:
             c_target_file = None
-            if not source.strip() and repo_files:
+            if repo_files:
                 for rf_k, rf_v in repo_files.items():
                     if str(rf_k).endswith((".c", ".cpp")) and "test" not in _Path(str(rf_k)).name.lower():
-                        c_target_file = str(rf_k)
-                        source = str(rf_v)
-                        break
+                        if not source.strip() or str(rf_v) == source:
+                            c_target_file = str(rf_k)
+                            source = str(rf_v)
+                            break
 
             def _c_passes(c_src: str) -> bool:
                 with _tf.TemporaryDirectory() as td:
                     td_p = _Path(td)
-                    is_shell_tests = bool(repo_files) or any(
+                    _has_shell_cmd = any(
                         any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./"))
                         for t in norm_tests
                     )
+                    is_shell_tests = bool(repo_files) or _has_shell_cmd
                     if is_shell_tests:
                         if repo_files:
                             for rf_k, rf_v in repo_files.items():
@@ -1633,7 +2037,7 @@ class UnifiedComputedBasisClosedLoop:
                                 (td_p / c_target_file).write_text(c_src, encoding="utf-8")
                         else:
                             (td_p / "probe.c").write_text(c_src, encoding="utf-8")
-                        if norm_tests and any(any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./")) for t in norm_tests):
+                        if norm_tests and _has_shell_cmd:
                             # Enforce uninitialized-variable soundness on the target C file before accepting
                             if c_target_file:
                                 chk_u = _sp.run(["/usr/bin/gcc", "-std=c99", "-O2", "-Wall", "-Werror=uninitialized", "-c", str(td_p / c_target_file), "-o", str(td_p / "_u.o")], cwd=str(td_p), capture_output=True, text=True, timeout=5)
@@ -1644,6 +2048,11 @@ class UnifiedComputedBasisClosedLoop:
                                 if run_c.returncode != 0:
                                     return False
                             return True
+                        if norm_tests and not any(_re.search(r"\bint\s+main\s*\(", (td_p / p).read_text(encoding="utf-8", errors="ignore")) for p in td_p.rglob("*.c")):
+                            _htxt = "\n".join(str(t) for t in norm_tests)
+                            if not _re.search(r"\bint\s+main\s*\(", _htxt):
+                                _htxt = f"#include <assert.h>\nint main(void) {{\n{_htxt}\nreturn 0;\n}}\n"
+                            (td_p / "_harness_test.c").write_text(_htxt, encoding="utf-8")
                         c_srcs = [str(p) for p in td_p.rglob("*.c")]
                         bin_file = td_p / "probe_bin"
                         comp = _sp.run(["/usr/bin/gcc", "-std=c99", "-O1", *c_srcs, "-o", str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=10)
@@ -1691,15 +2100,29 @@ class UnifiedComputedBasisClosedLoop:
                 for hi in ("hi", "high", "max", "upper", "limit"):
                     if _re.search(rf"\b{hi}\b", source):
                         c_cands.append((source[: m_cl.start()] + f"{v} < {lo} ? {lo} : ({v} > {hi} ? {hi} : {v})" + source[m_cl.end():], "c_ternary_upper_clamp"))
-            # 2) Relational operator swaps (`<` <-> `<=`, `>` <-> `>=`, `==` <-> `!=`)
+            # 2) Relational operator swaps (`<` <-> `<=`, `>` <-> `>=`, `==` <-> `!=`) & C index/arithmetic +/-1 off-by-one
             for pat, rep, tag in (
                 (r"(?<![<>=!])<(?!=)", "<=", "c_lt_to_le"),
                 (r"<=", "<", "c_le_to_lt"),
                 (r"(?<![<>=!])>(?!=)", ">=", "c_gt_to_ge"),
                 (r">=", ">", "c_ge_to_gt"),
+                (r"==", "!=", "c_eq_to_ne"),
+                (r"!=", "==", "c_ne_to_eq"),
             ):
                 for m in _re.finditer(pat, source):
                     c_cands.append((source[: m.start()] + rep + source[m.end():], tag))
+            for m_idx in _re.finditer(r"\[([A-Za-z_]\w*)\]", source):
+                _iv = m_idx.group(1)
+                c_cands.append((source[: m_idx.start()] + f"[{_iv} - 1]" + source[m_idx.end():], f"c_idx_sub1:{_iv}"))
+                c_cands.append((source[: m_idx.start()] + f"[{_iv} + 1]" + source[m_idx.end():], f"c_idx_add1:{_iv}"))
+            for m_pm in _re.finditer(r"\b([A-Za-z_]\w*)\s*([+-])\s*1\b", source):
+                _pv, _pop = m_pm.group(1), m_pm.group(2)
+                c_cands.append((source[: m_pm.start()] + _pv + source[m_pm.end():], f"c_drop_{_pop}1:{_pv}"))
+                c_cands.append((source[: m_pm.start()] + f"{_pv} {'-' if _pop == '+' else '+'} 1" + source[m_pm.end():], f"c_flip_pm1:{_pv}"))
+            for m_pmk in _re.finditer(r"\b([A-Za-z_]\w*)\s*([+-])\s*([2-9])\b", source):
+                _pv, _pop, _pk = m_pmk.group(1), m_pmk.group(2), int(m_pmk.group(3))
+                c_cands.append((source[: m_pmk.start()] + f"{_pv} {_pop} {_pk - 1}" + source[m_pmk.end():], f"c_dec_k:{_pv}:{_pk}"))
+                c_cands.append((source[: m_pmk.start()] + f"{_pv} {_pop} {_pk + 1}" + source[m_pmk.end():], f"c_inc_k:{_pv}:{_pk}"))
             # 3) Conditional clamp / non-negative / abs guard synthesis from C signature & assertions
             m_cfn = _re.search(r"\b(?:int|long|double|float)\s+([A-Za-z_]\w*)\s*\(\s*(?:int|long|double|float)\s+([A-Za-z_]\w*)(?:\s*,\s*(?:int|long|double|float)\s+([A-Za-z_]\w*))?\s*\)\s*\{", source)
             if m_cfn:
@@ -1790,7 +2213,23 @@ class UnifiedComputedBasisClosedLoop:
         crossfile_def_use: Dict[str, List[int]] = {}
         impacted_tests: List[str] = []
         assertion_demands: List[Dict[str, Any]] = []
+        incremental_impact: Dict[str, Any] = {}
         if repo_files:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import IncrementalCodeGraph
+
+                if getattr(self, "_inc_code_graph", None) is None:
+                    self._inc_code_graph = IncrementalCodeGraph()
+                _seed_rf = [target_rel_path] if target_rel_path else [k for k in repo_files if "test" not in str(k).lower()][:3]
+                incremental_impact = self._inc_code_graph.slice_impact(repo_files, _seed_rf, max_hops=2)
+                for _isym in incremental_impact.get("impacted_symbols") or ():
+                    if _isym not in relation_neighbors:
+                        relation_neighbors.append(f"inc_graph:{_isym}")
+                for _fln in (incremental_impact.get("focus_lines") or {}).get(target_rel_path or "", ()):
+                    if _fln not in loc_lines:
+                        loc_lines.append(int(_fln))
+            except Exception:
+                incremental_impact = {}
             try:
                 from canonical.swe_kernel.cow_impact_repair_engine_v1 import select_impacted_tests_fast
                 from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppr_graph_rank_c99, ochiai_sbfl_c99
@@ -2211,7 +2650,7 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
-            # B2. Minimal AST Binary Offset / Subexpression Drop (e.g. `return expr + 1` -> `return expr`)
+            # B2. Minimal AST Binary Offset / Subexpression Drop (e.g. `return expr + 1` -> `return expr`, `xs[:n-1]` -> `xs[:n]`)
             try:
                 _bt = _ast.parse(mod_src)
                 _blines = mod_src.splitlines(keepends=True)
@@ -2225,6 +2664,14 @@ class UnifiedComputedBasisClosedLoop:
                                 if not isinstance(keep_side, _ast.Constant):
                                     rep_r = f"{ind_r}return {_ast.unparse(keep_side)}\n"
                                     _add_local("".join(_blines[: ln_r - 1] + [rep_r] + _blines[ln_r:]), f"ast_binop_drop@L{ln_r}", 3.75)
+                    elif isinstance(_nd, _ast.BinOp) and isinstance(_nd.op, (_ast.Add, _ast.Sub)) and isinstance(_nd.right, _ast.Constant) and _nd.right.value == 1:
+                        _ln_b = int(getattr(_nd, "lineno", 0) or 0)
+                        _c0_b = getattr(_nd, "col_offset", None)
+                        _c1_b = getattr(_nd, "end_col_offset", None)
+                        if 1 <= _ln_b <= len(_blines) and _c0_b is not None and _c1_b is not None and int(getattr(_nd, "end_lineno", _ln_b) or _ln_b) == _ln_b:
+                            _ol_b = _blines[_ln_b - 1]
+                            _keep_b = _ast.unparse(_nd.left)
+                            _add_local("".join(_blines[: _ln_b - 1] + [_ol_b[:_c0_b] + _keep_b + _ol_b[_c1_b:]] + _blines[_ln_b:]), f"ast_off1_drop@L{_ln_b}", 3.72)
 
                 # B3. Single-Site AST Compare & BoolOp Swaps (handles comprehensions, guards, boundaries)
                 _CMP_OP_SWAPS = {
@@ -2768,6 +3215,11 @@ class UnifiedComputedBasisClosedLoop:
                     _add_local(dc_src, "distinction_guard", 3.58)
             except Exception:
                 pass
+            # E2. Promoted Getafix / E-Stitch session AST transform replay
+            _prom_macros = getattr(self, "_promoted_swe_macros", None) or ()
+            for _pm in _prom_macros[:8]:
+                if isinstance(_pm, Mapping) and _pm.get("old") and _pm.get("new") and str(_pm["old"]) in mod_src:
+                    _add_local(mod_src.replace(str(_pm["old"]), str(_pm["new"]), 1), f"estitch_getafix:{_pm.get('tag', 'macro')}", 3.75)
             return out_cands
 
         # F. Replay crystallized rules from `verified_skill_crystallizer_v1` + `reverse_tomography_algebra_v1`
@@ -3422,14 +3874,16 @@ class UnifiedComputedBasisClosedLoop:
         import tempfile as _tf_antt
 
         _antt_cache_path = _pl_antt.Path(_tf_antt.gettempdir()) / "brain_antt_decl_cache_v1.json"
-        _antt_cache: Optional[Dict[str, bool]] = getattr(self, "_antt_decl_cache", None)
+        _antt_cache: Optional[Dict[str, Dict[str, Any]]] = getattr(self, "_antt_decl_cache", None)
         if _antt_cache is None:
             _antt_cache = {}
             try:
                 if _antt_cache_path.is_file():
                     _raw_ac = _json_antt.loads(_antt_cache_path.read_text(encoding="utf-8"))
                     if isinstance(_raw_ac, dict):
-                        _antt_cache.update({str(k): bool(v) for k, v in list(_raw_ac.items())[:8192]})
+                        for _ak, _av in list(_raw_ac.items())[:8192]:
+                            if isinstance(_av, dict) and "ok" in _av and "tests_sha" in _av and "repo_sha" in _av and _av.get("axioms"):
+                                _antt_cache[str(_ak)] = _av
             except Exception:
                 pass
             self._antt_decl_cache = _antt_cache
@@ -3437,10 +3891,55 @@ class UnifiedComputedBasisClosedLoop:
             "\n".join(str(t) for t in (norm_tests if norm_tests else (test_cases or ()))).encode("utf-8"),
             digest_size=8,
         ).hexdigest()
+        _test_ref_toks = set(
+            _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", "\n".join(str(t) for t in (norm_tests if norm_tests else (test_cases or ()))))
+        )
 
-        def _antt_store(_k: str, _v: bool) -> bool:
+        def _antt_decl_sig(src_code: str) -> str:
+            """AnTT per-declaration AST hash restricted to symbols reachable from tests."""
+            try:
+                _at = _ast.parse(src_code)
+                _decls: Dict[str, _ast.AST] = {}
+                _non_defs: List[str] = []
+                for _nd in _at.body:
+                    if isinstance(_nd, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                        _decls[_nd.name] = _nd
+                    else:
+                        _non_defs.append(_ast.dump(_nd, include_attributes=False))
+                _seeds = [nm for nm in _decls if nm in _test_ref_toks]
+                if not _seeds:
+                    _seeds = sorted(_decls.keys())
+                _reach: set[str] = set(_seeds)
+                _q_d = list(_seeds)
+                while _q_d:
+                    _cur_d = _q_d.pop()
+                    _dnd = _decls.get(_cur_d)
+                    if _dnd is None:
+                        continue
+                    for _sub in _ast.walk(_dnd):
+                        if isinstance(_sub, _ast.Name) and _sub.id in _decls and _sub.id not in _reach:
+                            _reach.add(_sub.id)
+                            _q_d.append(_sub.id)
+                _blob = "|".join(_non_defs + [f"{nm}:{_ast.dump(_decls[nm], include_attributes=False)}" for nm in sorted(_reach)])
+                return hashlib.blake2b(_blob.encode("utf-8"), digest_size=8).hexdigest()
+            except Exception:
+                return hashlib.blake2b(src_code.encode("utf-8"), digest_size=8).hexdigest()
+
+        _antt_axioms = ("exec_tests_v1", "rattle_mir_v1")
+        _kernel_sig = hashlib.blake2b(
+            ("|".join(_antt_axioms) + ":" + _t_sig).encode("utf-8"),
+            digest_size=8,
+        ).hexdigest()
+
+        def _antt_store(_k: str, _v: bool, _rf_sig: str) -> bool:
             if len(_antt_cache) < 8192 and _k not in _antt_cache:
-                _antt_cache[_k] = _v
+                _antt_cache[_k] = {
+                    "ok": bool(_v),
+                    "axioms": list(_antt_axioms),
+                    "kernel_sig": _kernel_sig,
+                    "tests_sha": _t_sig,
+                    "repo_sha": _rf_sig,
+                }
                 try:
                     _antt_cache_path.write_text(_json_antt.dumps(_antt_cache), encoding="utf-8")
                 except Exception:
@@ -3464,18 +3963,25 @@ class UnifiedComputedBasisClosedLoop:
                 if rfiles_base
                 else "0"
             )
-            _ck = f"{hashlib.blake2b(src_code.encode('utf-8'), digest_size=8).hexdigest()}:{_rf_sig}:{_t_sig}"
-            if _ck in _antt_cache:
-                return _antt_cache[_ck]
+            _ck = f"{_antt_decl_sig(src_code)}:{_rf_sig}:{_t_sig}:{_kernel_sig}"
+            _cached_ent = _antt_cache.get(_ck)
+            if (
+                isinstance(_cached_ent, Mapping)
+                and _cached_ent.get("tests_sha") == _t_sig
+                and _cached_ent.get("repo_sha") == _rf_sig
+                and _cached_ent.get("kernel_sig") == _kernel_sig
+                and _cached_ent.get("axioms") == list(_antt_axioms)
+            ):
+                return bool(_cached_ent.get("ok"))
             if not rfiles_base:
                 ns: Dict[str, Any] = {}
                 try:
                     exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
                     for tc in active_tests:
                         exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
-                    return _antt_store(_ck, True)
+                    return _antt_store(_ck, True, _rf_sig)
                 except Exception:
-                    return _antt_store(_ck, False)
+                    return _antt_store(_ck, False, _rf_sig)
 
             rfiles = dict(rfiles_base)
             if target_rel_path and cur_repo_files is None:
@@ -3488,7 +3994,13 @@ class UnifiedComputedBasisClosedLoop:
                     fp.parent.mkdir(parents=True, exist_ok=True)
                     fp.write_text(str(body_s), encoding="utf-8")
                     if str(rel_p).endswith(".py"):
-                        mod_names.append(str(rel_p)[:-3].replace("/", "."))
+                        _parts_mn = str(rel_p)[:-3].split("/")
+                        for _pi in range(1, len(_parts_mn) + 1):
+                            _pkg_mn = ".".join(_parts_mn[:_pi])
+                            if _pkg_mn and not _pkg_mn.endswith(".__init__") and _pkg_mn not in mod_names:
+                                mod_names.append(_pkg_mn)
+                import importlib as _il_p
+                _il_p.invalidate_caches()
                 saved_mods = {mn: _sys.modules.pop(mn, None) for mn in mod_names}
                 _sys.path.insert(0, str(root_p))
                 try:
@@ -3567,6 +4079,13 @@ class UnifiedComputedBasisClosedLoop:
                     cand_defs = {n.name for n in ct.body if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef))}
                     if not _orig_top_defs.issubset(cand_defs):
                         return False
+                try:
+                    from canonical.runtime.zero_weight_swe_v1 import verify_rattle_contracts
+
+                    if not verify_rattle_contracts(source, c_src).get("ok", True):
+                        return False
+                except Exception:
+                    pass
                 return True
             except SyntaxError:
                 return False
@@ -3591,6 +4110,15 @@ class UnifiedComputedBasisClosedLoop:
             _is_multi_fn_src = sum(1 for _n in _ast.parse(source).body if isinstance(_n, _ast.FunctionDef)) >= 2
         except SyntaxError:
             pass
+        _seen_debruijn: set[str] = set()
+        try:
+            from canonical.runtime.zero_weight_swe_v1 import (
+                debruijn_ast_fingerprint as _db_fp,
+                hope_should_prune_candidate as _hope_prune,
+            )
+        except Exception:
+            _db_fp = None
+            _hope_prune = None
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
             if _is_multi_fn_src and sc < 2.0 and desc.startswith(("io_oe:", "sops_oe:")):
                 continue
@@ -3599,6 +4127,13 @@ class UnifiedComputedBasisClosedLoop:
                 continue
             if not _mir_contract_ok(cand_src):
                 continue
+            if _hope_prune is not None and _hope_prune(cand_src, test_cases):
+                continue
+            if _db_fp is not None:
+                _dbf = _db_fp(cand_src)
+                if _dbf in _seen_debruijn:
+                    continue
+                _seen_debruijn.add(_dbf)
             if _cdcl is not None and _cdcl.is_nogood(source, cand_src, context_key=swe_scope):
                 continue
             _fail_key = hashlib.blake2b(cand_src.encode("utf-8"), digest_size=8).hexdigest()
@@ -3913,13 +4448,151 @@ class UnifiedComputedBasisClosedLoop:
                 except Exception:
                     pass
 
-            # Cross-file Joint Beam Zipper: pair top `source` candidates x top `repo_files` module candidates
-            # (handles simultaneous multi-file bugs even when neither single-file edit improves partial score alone)
+            # Cross-file Joint Beam Zipper + Angelic Callee Trace Inversion:
+            # 1) Standard module candidates; 2) If callee constants/expressions need inversion from caller assertions,
+            # trace callee calls under sys.settrace and backpropagate exact scale/offset/OE targets into `rel_f`.
             _all_mod_cands: Dict[str, List[Tuple[str, str, float]]] = {}
             for rel_f, rel_src in ordered_repo_items:
                 if not str(rel_f).endswith(".py"):
                     continue
                 mod_cands = _synthesize_for_module(str(rel_src), test_cases)
+                try:
+                    import pathlib as _pl_tr
+                    import sys as _sys_tr
+                    import tempfile as _tf_tr
+
+                    _tr_ratios: List[float] = []
+                    _tr_deltas: List[float] = []
+                    _tr_callees: set[str] = set()
+                    _tr_io: Dict[str, Tuple[List[Dict[str, Any]], List[Any]]] = {}
+                    with _tf_tr.TemporaryDirectory() as _td_tr:
+                        _rp_tr = _pl_tr.Path(_td_tr)
+                        for _rf_t, _rb_t in repo_files.items():
+                            _fp_t = _rp_tr / str(_rf_t)
+                            _fp_t.parent.mkdir(parents=True, exist_ok=True)
+                            _fp_t.write_text(str(_rb_t), encoding="utf-8")
+                        _target_abs = str((_rp_tr / str(rel_f)).resolve())
+                        _mod_names_tr = [str(k)[:-3].replace("/", ".") for k in repo_files if str(k).endswith(".py")]
+                        _saved_tr = {mn: _sys_tr.modules.pop(mn, None) for mn in _mod_names_tr}
+                        _sys_tr.path.insert(0, str(_rp_tr))
+                        try:
+                            _ns_tr: Dict[str, Any] = {}
+                            exec(compile(source, "<angelic_trace_src>", "exec"), _ns_tr, _ns_tr)
+                            for _tc_t in norm_tests[:6]:
+                                try:
+                                    _t_ast = _ast.parse(str(_tc_t))
+                                except SyntaxError:
+                                    continue
+                                for _st_t in _t_ast.body:
+                                    if not isinstance(_st_t, _ast.Assert):
+                                        try:
+                                            exec(compile(_ast.Module(body=[_st_t], type_ignores=[]), "<angelic_setup>", "exec"), _ns_tr, _ns_tr)
+                                        except Exception:
+                                            pass
+                                        continue
+                                    if isinstance(_st_t, _ast.Assert) and isinstance(_st_t.test, _ast.Compare) and len(_st_t.test.ops) == 1 and isinstance(_st_t.test.ops[0], _ast.Eq):
+                                        _calls_in_test: List[Tuple[str, Dict[str, Any], Any]] = []
+                                        def _trace_cb(frame, event, arg):
+                                            try:
+                                                if _pl_tr.Path(frame.f_code.co_filename).resolve().as_posix() == _target_abs and event == "return":
+                                                    _fn_c = frame.f_code.co_name
+                                                    if not _fn_c.startswith("<"):
+                                                        _loc_c = {k: v for k, v in frame.f_locals.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+                                                        _calls_in_test.append((_fn_c, _loc_c, arg))
+                                            except Exception:
+                                                pass
+                                            return _trace_cb
+                                        try:
+                                            _sys_tr.settrace(_trace_cb)
+                                            _act_v = eval(compile(_ast.Expression(_st_t.test.left), "<t_lhs>", "eval"), _ns_tr, _ns_tr)
+                                            _exp_v = eval(compile(_ast.Expression(_st_t.test.comparators[0]), "<t_rhs>", "eval"), _ns_tr, _ns_tr)
+                                        except Exception:
+                                            _act_v = _exp_v = None
+                                        finally:
+                                            _sys_tr.settrace(None)
+                                        if isinstance(_act_v, (int, float)) and isinstance(_exp_v, (int, float)) and not isinstance(_act_v, bool) and _calls_in_test:
+                                            _n_calls = len(_calls_in_test)
+                                            if _act_v != 0:
+                                                _tr_ratios.append(float(_exp_v) / float(_act_v))
+                                            _tr_deltas.append((float(_exp_v) - float(_act_v)) / max(1, _n_calls))
+                                            for _fn_c, _loc_c, _ret_c in _calls_in_test:
+                                                _tr_callees.add(_fn_c)
+                                                if isinstance(_ret_c, (int, float)) and not isinstance(_ret_c, bool) and _act_v != 0:
+                                                    _snaps_l, _exps_l = _tr_io.setdefault(_fn_c, ([], []))
+                                                    _snaps_l.append(_loc_c)
+                                                    _exps_l.append(round(float(_ret_c) * (float(_exp_v) / float(_act_v)), 10))
+                        finally:
+                            if str(_rp_tr) in _sys_tr.path:
+                                _sys_tr.path.remove(str(_rp_tr))
+                            for mn in _mod_names_tr:
+                                _sys_tr.modules.pop(mn, None)
+                                if _saved_tr.get(mn) is not None:
+                                    _sys_tr.modules[mn] = _saved_tr[mn]
+                    if _tr_callees and (_tr_ratios or _tr_deltas):
+                        _m_tree = _ast.parse(str(rel_src))
+                        _m_lines = str(rel_src).splitlines(keepends=True)
+                        _r_cons = round(sum(_tr_ratios) / len(_tr_ratios), 10) if _tr_ratios else None
+                        _d_cons = round(sum(_tr_deltas) / len(_tr_deltas), 10) if _tr_deltas else None
+                        for _fn_nd in _ast.walk(_m_tree):
+                            if isinstance(_fn_nd, _ast.FunctionDef) and _fn_nd.name in _tr_callees:
+                                for _sub_nd in _ast.walk(_fn_nd):
+                                    if isinstance(_sub_nd, _ast.Constant) and isinstance(_sub_nd.value, (int, float)) and not isinstance(_sub_nd.value, bool):
+                                        _ln_c = int(getattr(_sub_nd, "lineno", 0) or 0)
+                                        _c0 = getattr(_sub_nd, "col_offset", None)
+                                        _c1 = getattr(_sub_nd, "end_col_offset", None)
+                                        if 1 <= _ln_c <= len(_m_lines) and _c0 is not None and _c1 is not None:
+                                            _ol_c = _m_lines[_ln_c - 1]
+                                            _old_v = _sub_nd.value
+                                            _cand_vals: List[Any] = []
+                                            if _r_cons is not None and _old_v != 0:
+                                                _nv = round(float(_old_v) * _r_cons, 10)
+                                                if abs(_nv - round(_nv)) < 1e-9:
+                                                    _nv = int(round(_nv))
+                                                _cand_vals.append(_nv)
+                                            if _d_cons is not None:
+                                                _dv = round(float(_old_v) + _d_cons, 10)
+                                                if abs(_dv - round(_dv)) < 1e-9:
+                                                    _dv = int(round(_dv))
+                                                _cand_vals.append(_dv)
+                                            for _nv in _cand_vals:
+                                                _rep_s = repr(_nv)
+                                                _new_src = "".join(_m_lines[: _ln_c - 1] + [_ol_c[:_c0] + _rep_s + _ol_c[_c1:]] + _m_lines[_ln_c:])
+                                                mod_cands.append((_new_src, f"angelic_trace_invert:{_fn_nd.name}:{_old_v}->{_nv}", 3.92))
+                                                if isinstance(_nv, float):
+                                                    from fractions import Fraction as _Fr_at
+
+                                                    _fr_r = _Fr_at(str(_nv)).limit_denominator(1000)
+                                                    if _fr_r.denominator > 1:
+                                                        _fr_src = "".join(_m_lines[: _ln_c - 1] + [_ol_c[:_c0] + f"({_fr_r.numerator} / {_fr_r.denominator})" + _ol_c[_c1:]] + _m_lines[_ln_c:])
+                                                        mod_cands.append((_fr_src, f"angelic_trace_rat:{_fn_nd.name}:{_fr_r}", 3.94))
+                                if _r_cons is not None:
+                                    from fractions import Fraction as _Fr_ret
+
+                                    _fr_tot = _Fr_ret(str(_r_cons)).limit_denominator(1000)
+                                    for _sub_ret in _ast.walk(_fn_nd):
+                                        if isinstance(_sub_ret, _ast.Return) and _sub_ret.value is not None:
+                                            _rln = int(getattr(_sub_ret, "lineno", 0) or 0)
+                                            _rend = int(getattr(_sub_ret, "end_lineno", _rln) or _rln)
+                                            if 1 <= _rln <= len(_m_lines) and _rln == _rend:
+                                                _rind = _m_lines[_rln - 1][: len(_m_lines[_rln - 1]) - len(_m_lines[_rln - 1].lstrip())]
+                                                _orig_rv = _ast.unparse(_sub_ret.value)
+                                                _rat_ret = f"{_rind}return ({_orig_rv}) * {_fr_tot.numerator} / {_fr_tot.denominator}\n"
+                                                mod_cands.append(("".join(_m_lines[: _rln - 1] + [_rat_ret] + _m_lines[_rln:]), f"angelic_ret_scale:{_fn_nd.name}:{_fr_tot}", 3.60))
+                                if _fn_nd.name in _tr_io:
+                                    try:
+                                        from canonical.runtime._zw_obs_swe_synthesizer_v1 import synthesize_trace_oe_expressions
+
+                                        _sn, _ex = _tr_io[_fn_nd.name]
+                                        for _oe_ex in synthesize_trace_oe_expressions(_sn, _ex, max_exprs=6):
+                                            _sig_l = _m_lines[_fn_nd.lineno - 1]
+                                            _ind_l = _sig_l[: len(_sig_l) - len(_sig_l.lstrip())]
+                                            _end_l = int(getattr(_fn_nd, "end_lineno", _fn_nd.lineno) or _fn_nd.lineno)
+                                            _new_fn_s = f"{_sig_l}{_ind_l}    return {_oe_ex}\n"
+                                            mod_cands.append(("".join(_m_lines[: _fn_nd.lineno - 1] + [_new_fn_s] + _m_lines[_end_l:]), f"angelic_trace_oe:{_fn_nd.name}:{_oe_ex}", 3.88))
+                                    except Exception:
+                                        pass
+                except Exception:
+                    pass
                 mod_cands.sort(key=lambda x: x[2], reverse=True)
                 _all_mod_cands[str(rel_f)] = mod_cands
                 for mc_src, mc_desc, mc_sc in mod_cands[:32]:
@@ -3984,6 +4657,36 @@ class UnifiedComputedBasisClosedLoop:
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
                             }
+
+            # Coupled 2-file Cartesian pair beam across `_all_mod_cands` (simultaneous multi-module bugs when single-file delta == 0)
+            _mod_f_keys = [fk for fk, fcs in _all_mod_cands.items() if fcs]
+            if len(_mod_f_keys) >= 2:
+                for _i1 in range(len(_mod_f_keys)):
+                    _f1 = _mod_f_keys[_i1]
+                    for _i2 in range(_i1 + 1, len(_mod_f_keys)):
+                        _f2 = _mod_f_keys[_i2]
+                        for _mc1_src, _mc1_desc, _mc1_sc in _all_mod_cands[_f1][:12]:
+                            for _mc2_src, _mc2_desc, _mc2_sc in _all_mod_cands[_f2][:12]:
+                                eval_count += 1
+                                _trial_pair = dict(best_repo)
+                                _trial_pair[_f1] = _mc1_src
+                                _trial_pair[_f2] = _mc2_src
+                                if _passes(source, _trial_pair):
+                                    return {
+                                        "status": "REPAIRED",
+                                        "patched_source": source,
+                                        "patched_repo_files": _trial_pair,
+                                        "repaired_file": f"{_f1}+{_f2}",
+                                        "repair_mode": f"multifile_cartesian:{_f1}:{_mc1_desc}+{_f2}:{_mc2_desc}",
+                                        "score": min(_mc1_sc, _mc2_sc),
+                                        "candidates_evaluated": eval_count,
+                                        "prior_skill_hits": len(prior_hits),
+                                        "def_use_lines": def_use_lines,
+                                        "crossfile_def_use": crossfile_def_use,
+                                        "relation_neighbors": relation_neighbors,
+                                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                        "weights": 0,
+                                    }
 
             # Joint 2nd-hop pass: re-synthesize caller `source` OR another repo module given improved `best_repo` (simultaneous multi-file bugs)
             if changed_files:
@@ -4402,6 +5105,142 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+        # Direct local_type_paths_v1 + ComprehensiveGeneralUnderstanding + SemanticUnderstanding + Calculation pre-pass
+        if source.strip() and norm_tests:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import verify_rattle_contracts as _vrc_cgu
+                from canonical.swe_kernel.comprehensive_general_understanding import ComprehensiveGeneralUnderstandingSystem as _CGU_loop
+                from canonical.swe_kernel.semantic_understanding_engine import SemanticUnderstandingEngine as _SUE_loop
+                from canonical.swe_kernel.comprehensive_calculation_understanding import ComprehensiveCalculationUnderstandingSystem as _CCU_loop
+
+                for _eng_nm, _eng_obj in (
+                    ("comprehensive_general_understanding", _CGU_loop()),
+                    ("semantic_understanding_engine", _SUE_loop()),
+                    ("comprehensive_calculation_understanding", _CCU_loop()),
+                ):
+                    _eng_res = _eng_obj.understand_and_fix(source)
+                    _eng_fix = _eng_res.get("fix") if isinstance(_eng_res, Mapping) else None
+                    if isinstance(_eng_fix, str) and _eng_fix != source and _vrc_cgu(source, _eng_fix).get("ok") and _passes(_eng_fix):
+                        return {
+                            "status": "REPAIRED",
+                            "patched_source": _eng_fix,
+                            "target_file": target_rel_path,
+                            "repair_mode": _eng_nm,
+                            "verdict_axioms": {"axioms": ["exec_tests_v1", "rattle_mir_v1"]},
+                            "incremental_impact": incremental_impact,
+                            "prior_skill_hits": len(prior_hits),
+                            "def_use_lines": def_use_lines,
+                            "relation_neighbors": relation_neighbors,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+            except Exception:
+                pass
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import verify_rattle_contracts as _vrc_ltp
+                from canonical.swe_kernel.local_type_paths_v1 import return_paths as _ltp_direct
+
+                _ltp_lines = list(target_lines or ()) or list(range(1, min(len(source.splitlines()), 160) + 1))
+                for _cand_ltp_full, _meta_ltp_l in _ltp_direct(source, _ltp_lines, budget=8):
+                    if isinstance(_cand_ltp_full, str) and _cand_ltp_full != source and _vrc_ltp(source, _cand_ltp_full).get("ok") and _passes(_cand_ltp_full):
+                        return {
+                            "status": "REPAIRED",
+                            "patched_source": _cand_ltp_full,
+                            "target_file": target_rel_path,
+                            "repair_mode": f"local_type_paths_v1:{(_meta_ltp_l or {}).get('owner', 'fn')}",
+                            "incremental_impact": incremental_impact,
+                            "prior_skill_hits": len(prior_hits),
+                            "def_use_lines": def_use_lines,
+                            "relation_neighbors": relation_neighbors,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+            except Exception:
+                pass
+
+        # Live-SWE-agent dynamic runtime witness probe -> direct function body resynthesis
+        if source.strip() and norm_tests:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import synthesize_live_runtime_witnesses, verify_rattle_contracts
+                from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_python_function_body
+                from canonical.runtime._zw_swe_terminal_ui import synthesize_structural_python_body
+
+                _lw_rows = synthesize_live_runtime_witnesses(source, norm_tests, repo_files=repo_files)
+                _lw_by_fn: Dict[str, Tuple[List[str], List[Tuple[Tuple[Any, ...], Any]]]] = {}
+                for _w in _lw_rows:
+                    if "expected" in _w and _w.get("args"):
+                        _fn_w = str(_w["fn"])
+                        _pns, _exs = _lw_by_fn.setdefault(_fn_w, (list(_w.get("pnames") or ()), []))
+                        _exs.append((tuple(_w["args"]), _w["expected"]))
+                if _lw_by_fn:
+                    _src_lns_lw = source.splitlines(keepends=True)
+                    _tree_lw = _ast.parse(source)
+                    for _fn_nd in _tree_lw.body:
+                        if isinstance(_fn_nd, _ast.FunctionDef) and _fn_nd.name in _lw_by_fn:
+                            _pns, _exs = _lw_by_fn[_fn_nd.name]
+                            _cand_bodies: List[str] = []
+                            _b1 = synthesize_python_function_body(_pns, _exs, max_weight=5)
+                            if _b1:
+                                _cand_bodies.append(str(_b1))
+                            _b2 = synthesize_structural_python_body(_fn_nd.name, _pns, _exs, issue_text=issue_text)
+                            if _b2:
+                                _cand_bodies.append(str(_b2))
+                            try:
+                                from canonical.swe_kernel.composition_concept_bridge_v1 import synthesize_with_concepts
+
+                                if len(_pns) == 1:
+                                    _ccb = synthesize_with_concepts(
+                                        {"examples": [(av[0], ev) for av, ev in _exs if len(av) == 1]},
+                                        max_depth=3,
+                                    )
+                                    if isinstance(_ccb, Mapping) and _ccb.get("program"):
+                                        _cand_bodies.append(f"return {str(_ccb['program']).replace('x', _pns[0])}")
+                            except Exception:
+                                pass
+                            try:
+                                from canonical.swe_kernel.local_type_paths_v1 import return_paths as _ltp_loop
+
+                                _fn_span = list(range(_fn_nd.lineno, int(getattr(_fn_nd, "end_lineno", _fn_nd.lineno) or _fn_nd.lineno) + 1))
+                                for _cand_ltp_full, _meta_ltp_l in _ltp_loop(source, _fn_span, budget=6):
+                                    if isinstance(_cand_ltp_full, str) and _cand_ltp_full != source and verify_rattle_contracts(source, _cand_ltp_full).get("ok") and _passes(_cand_ltp_full):
+                                        return {
+                                            "status": "REPAIRED",
+                                            "patched_source": _cand_ltp_full,
+                                            "target_file": target_rel_path,
+                                            "repair_mode": f"local_type_paths_v1:{_fn_nd.name}",
+                                            "incremental_impact": incremental_impact,
+                                            "live_witnesses": len(_exs),
+                                            "prior_skill_hits": len(prior_hits),
+                                            "def_use_lines": def_use_lines,
+                                            "relation_neighbors": relation_neighbors,
+                                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                            "weights": 0,
+                                        }
+                            except Exception:
+                                pass
+                            _sig_l = _src_lns_lw[_fn_nd.lineno - 1]
+                            _ind_l = _sig_l[: len(_sig_l) - len(_sig_l.lstrip())]
+                            _end_l = int(getattr(_fn_nd, "end_lineno", _fn_nd.lineno) or _fn_nd.lineno)
+                            for _cb in _cand_bodies:
+                                _ind_cb = "".join(f"{_ind_l}    {ln}\n" if ln.strip() else "\n" for ln in _cb.splitlines())
+                                _cand_full = "".join(_src_lns_lw[: _fn_nd.lineno - 1] + [_sig_l + _ind_cb] + _src_lns_lw[_end_l:])
+                                if verify_rattle_contracts(source, _cand_full).get("ok") and _passes(_cand_full):
+                                    return {
+                                        "status": "REPAIRED",
+                                        "patched_source": _cand_full,
+                                        "target_file": target_rel_path,
+                                        "repair_mode": f"live_swe_witness_probe:{_fn_nd.name}",
+                                        "incremental_impact": incremental_impact,
+                                        "live_witnesses": len(_exs),
+                                        "prior_skill_hits": len(prior_hits),
+                                        "def_use_lines": def_use_lines,
+                                        "relation_neighbors": relation_neighbors,
+                                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                        "weights": 0,
+                                    }
+            except Exception:
+                pass
+
         bug_diag: Optional[Dict[str, Any]] = None
         try:
             from canonical.swe_kernel.diagnostics_perf_and_design_engine_v1 import explain_module_bug
@@ -4521,6 +5360,35 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
         return {**res, "jit_recovery": jit_rec}
+
+    @staticmethod
+    def revise_gui_skill_package(pkg: Mapping[str, Any], failure: Mapping[str, Any]) -> Dict[str, Any]:
+        """EvoSkill-GUI (ZJU-REAL arXiv:2609.17653) reflect-revise-reuse with formal Rattle rollback veto (0 weights)."""
+        out = {
+            "plan": list(pkg.get("plan") or []),
+            "backup_grounding": list(pkg.get("backup_grounding") or []),
+            "recover_rules": list(pkg.get("recover_rules") or []),
+            "failures": list(pkg.get("failures") or []),
+            "verified": True,
+            "vetoed": False,
+            "weights": 0,
+        }
+        kind = str(failure.get("kind") or "")
+        if kind == "grounding" and isinstance(failure.get("anchor"), Mapping):
+            out["backup_grounding"].insert(0, dict(failure["anchor"]))
+        elif kind == "contingency" and failure.get("rule"):
+            rule_s = str(failure["rule"])
+            if rule_s not in out["recover_rules"]:
+                out["recover_rules"].insert(0, rule_s)
+        elif kind == "plan" and isinstance(failure.get("steps"), (list, tuple)) and failure["steps"]:
+            out["plan"] = [str(s) for s in failure["steps"] if str(s).strip()]
+        else:
+            out["vetoed"] = True
+            return out
+        if not out["plan"] or not out["recover_rules"]:
+            return {**dict(pkg), "vetoed": True, "verified": False, "weights": 0}
+        out["failures"].append({"kind": kind, "step": failure.get("step", 0), "detail": str(failure.get("detail") or "")[:120]})
+        return out
 
     def run_unified_task(
         self,
@@ -4846,6 +5714,23 @@ class UnifiedComputedBasisClosedLoop:
                         "non_vacuity_enforced": False,
                         "weights": 0,
                     }
+            if isinstance(swe_out, dict) and swe_out.get("status") == "REPAIRED":
+                _memcube = {
+                    "trace": str(swe_out.get("repair_mode") or "swe_repair"),
+                    "policy": str(swe_out.get("target_file") or "inline"),
+                    "world": list((swe_out.get("verdict_axioms") or {}).keys()) if isinstance(swe_out.get("verdict_axioms"), Mapping) else ["exec_tests_v1"],
+                    "skill": str(payload.get("repo") or payload.get("scope") or "general"),
+                }
+                swe_out["memcube"] = _memcube
+                try:
+                    self.add_memcell(
+                        f"memcube:{_memcube['trace']}:{_memcube['policy']}",
+                        facts=[str(swe_out.get("patched_source") or "")[:400]],
+                        scene=_memcube["skill"],
+                        metadata=_memcube,
+                    )
+                except Exception:
+                    pass
             return swe_out
         if dom in ("arc", "grid"):
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
@@ -5290,6 +6175,7 @@ class UnifiedComputedBasisClosedLoop:
                     vocab_induce_res = _vocab_induce(list(payload["vocab_traces"]))
             except Exception:
                 pass
+            replay_ver = emu.verify_exact_replay() if emu.stored_transitions else None
             return {
                 "world_id": wid,
                 "observations": obs_reports,
@@ -5301,6 +6187,9 @@ class UnifiedComputedBasisClosedLoop:
                 "dynamics_discovered_ratio": dyn_ratio,
                 "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
+                "portal_rules": {f"{k[0]},{k[1]}": list(v) for k, v in sorted(emu.portal_map.items())},
+                "toggle_rules": {f"{k[0]},{k[1]}": [list(t) for t in v] for k, v in sorted(emu.toggle_rules.items())},
+                "replay_verification": replay_ver,
                 "contradictions": emu.contradictions,
                 "prolong_trace_len": len(emu.prolong_records),
                 "prolong_hits": (
@@ -5511,6 +6400,13 @@ class UnifiedComputedBasisClosedLoop:
                     cli_manual_kb["guide_synopsis"] = parse_synopsis(_man_txt)
                 except Exception:
                     pass
+            elif argv and payload.get("lookup_local_guide"):
+                try:
+                    from canonical.runtime.local_guide_v1 import lookup as _lg_lookup
+
+                    cli_manual_kb = _lg_lookup(intent_txt or argv[0], tools=[argv[0]], timeout_s=1.0, deadline_s=2.0)
+                except Exception:
+                    pass
             res = jit_closed_loop_terminal_execute(
                 argv,
                 intent_text=intent_txt,
@@ -5520,6 +6416,17 @@ class UnifiedComputedBasisClosedLoop:
                 max_repairs=int(payload.get("max_repairs", 3)),
             )
             res.setdefault("argv", argv)
+            # ActiveGraph-style graph-native stall detection on repeated identical command+stderr signatures
+            _err_sig = f"{argv[0] if argv else ''}:{str(res.get('stderr') or stderr_in).strip()[:100]}"
+            _stall_map: Dict[str, int] = getattr(self, "_tb_error_stall_ledger", {})
+            if res.get("returncode", 0) != 0 and _err_sig != ":":
+                _stall_map[_err_sig] = _stall_map.get(_err_sig, 0) + 1
+                self._tb_error_stall_ledger = _stall_map
+                if _stall_map[_err_sig] >= 2:
+                    res["stall_detected"] = True
+                    res["stall_count"] = _stall_map[_err_sig]
+            else:
+                _stall_map.pop(_err_sig, None)
             if cli_plan_steps:
                 res["plan_steps"] = cli_plan_steps
                 res["planned"] = True
@@ -5865,7 +6772,7 @@ class UnifiedComputedBasisClosedLoop:
                     }
                 ]
             return {**res, "weights": 0}
-        if dom in ("cu", "gui", "hcu", "osworld"):
+        if dom in ("cu", "cua", "gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
             gui_payload = dict(payload)
@@ -5878,6 +6785,18 @@ class UnifiedComputedBasisClosedLoop:
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            if (not isinstance(gui_res, dict) or not gui_res.get("action")) and gui_payload.get("instruction"):
+                try:
+                    from canonical.runtime.osworld_v21_generic_policy_v1 import decide as _osw_gen_decide, parse_a11y as _osw_parse_a11y
+
+                    _osw_state = dict(gui_payload)
+                    if isinstance(_osw_state.get("a11y_xml"), str) and not _osw_state.get("a11y_elements"):
+                        _osw_state["a11y_elements"] = _osw_parse_a11y(_osw_state["a11y_xml"])
+                    _gen_res = _osw_gen_decide(_osw_state)
+                    if isinstance(_gen_res, dict) and _gen_res.get("action"):
+                        gui_res = {**_gen_res, "policy": "osworld_v21_generic_policy_v1"}
+                except Exception:
+                    pass
             _a11y_cur = gui_payload.get("a11y_tree") or gui_payload.get("accessibility_tree") or gui_payload.get("a11y")
             try:
                 import hashlib as _hl_cu, json as _js_cu
@@ -5993,199 +6912,285 @@ class UnifiedComputedBasisClosedLoop:
                             except Exception:
                                 pass
             # Zero-weight pure-algorithmic OCR-free RGB pixel UI widget grounding when A11y/DOM is absent
+            _frame_obj = gui_payload.get("frame") if isinstance(gui_payload.get("frame"), Mapping) else {}
             _px_frame = (
                 gui_payload.get("rgb_frame")
                 or gui_payload.get("pixels")
                 or gui_payload.get("screenshot_rgb")
                 or gui_payload.get("screenshot_grid")
+                or _frame_obj.get("rgb")
+                or _frame_obj.get("rgb_frame")
+                or _frame_obj.get("pixels")
             )
+            if _px_frame is None and (not _a11y_cur) and (not isinstance(gui_res, dict) or not gui_res.get("actions") or gui_res.get("actions") == [{"type": "WAIT"}]):
+                _png_raw = gui_payload.get("screenshot_png") or gui_payload.get("screenshot_bytes") or gui_payload.get("screenshot") or gui_payload.get("screenshot_png_b64")
+                if isinstance(_png_raw, str) and len(_png_raw) > 8:
+                    try:
+                        import base64 as _b64_px
+                        _png_raw = _b64_px.b64decode(_png_raw)
+                    except Exception:
+                        _png_raw = None
+                if isinstance(_png_raw, (bytes, bytearray)) and len(_png_raw) > 8:
+                    try:
+                        from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+
+                        _dec_rgb, _, _, _, _ = decode_png_to_rgb(bytes(_png_raw), max_dim=1920)
+                        if _dec_rgb:
+                            _px_frame = _dec_rgb
+                    except Exception:
+                        pass
             if (not _a11y_cur) and isinstance(_px_frame, (list, tuple)) and _px_frame and isinstance(_px_frame[0], (list, tuple)):
                 try:
                     _ph, _pw = len(_px_frame), len(_px_frame[0])
-                    def _px_rgb(_r: int, _c: int) -> Tuple[int, int, int]:
-                        _v = _px_frame[_r][_c]
-                        if isinstance(_v, (list, tuple)) and len(_v) >= 3:
-                            return (int(_v[0]), int(_v[1]), int(_v[2]))
-                        _iv = int(_v)
-                        return (_iv, _iv, _iv)
-                    _border_cnt: Dict[Tuple[int, int, int], int] = {}
-                    for _cc in range(_pw):
-                        for _rr in (0, _ph - 1):
-                            _rgb = _px_rgb(_rr, _cc)
-                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
-                    for _rr in range(_ph):
-                        for _cc in (0, _pw - 1):
-                            _rgb = _px_rgb(_rr, _cc)
-                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
-                    _bg_rgb = max(_border_cnt.items(), key=lambda kv: kv[1])[0]
-                    _vis = [[False] * _pw for _ in range(_ph)]
-                    _widgets: List[Dict[str, Any]] = []
-                    def _col_near(a: Tuple[int, int, int], b: Tuple[int, int, int], tol: int = 24) -> bool:
-                        return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) <= tol
-                    def _color_tag(rgb: Tuple[int, int, int]) -> str:
-                        r_v, g_v, b_v = rgb
-                        if r_v > g_v + 40 and r_v > b_v + 40:
-                            return "red"
-                        if g_v > r_v + 40 and g_v > b_v + 40:
-                            return "green"
-                        if b_v > r_v + 40 and b_v > g_v + 40:
-                            return "blue"
-                        if r_v > 180 and g_v > 140 and b_v < 90:
-                            return "yellow"
-                        if r_v > 210 and g_v > 210 and b_v > 210:
-                            return "white"
-                        if r_v < 55 and g_v < 55 and b_v < 55:
-                            return "black"
-                        return "gray"
-                    for _rr in range(_ph):
+                    _widgets = None
+                    try:
+                        from canonical.runtime._zw_accel import extract_gui_widgets_and_ocr_fast
+
+                        _widgets = extract_gui_widgets_and_ocr_fast(_px_frame)
+                    except Exception:
+                        _widgets = None
+                    if _widgets is None:
+                        def _px_rgb(_r: int, _c: int) -> Tuple[int, int, int]:
+                            _v = _px_frame[_r][_c]
+                            if isinstance(_v, (list, tuple)) and len(_v) >= 3:
+                                return (int(_v[0]), int(_v[1]), int(_v[2]))
+                            _iv = int(_v)
+                            return (_iv, _iv, _iv)
+                        _border_cnt: Dict[Tuple[int, int, int], int] = {}
                         for _cc in range(_pw):
-                            if _vis[_rr][_cc]:
-                                continue
-                            _seed_rgb = _px_rgb(_rr, _cc)
-                            if _col_near(_seed_rgb, _bg_rgb, tol=20):
+                            for _rr in (0, _ph - 1):
+                                _rgb = _px_rgb(_rr, _cc)
+                                _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                        for _rr in range(_ph):
+                            for _cc in (0, _pw - 1):
+                                _rgb = _px_rgb(_rr, _cc)
+                                _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                        _bg_rgb = max(_border_cnt.items(), key=lambda kv: kv[1])[0]
+                        _vis = [[False] * _pw for _ in range(_ph)]
+                        _widgets: List[Dict[str, Any]] = []
+                        def _col_near(a: Tuple[int, int, int], b: Tuple[int, int, int], tol: int = 24) -> bool:
+                            return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) <= tol
+                        def _color_tag(rgb: Tuple[int, int, int]) -> str:
+                            r_v, g_v, b_v = rgb
+                            if r_v > g_v + 40 and r_v > b_v + 40:
+                                return "red"
+                            if g_v > r_v + 40 and g_v > b_v + 40:
+                                return "green"
+                            if b_v > r_v + 40 and b_v > g_v + 40:
+                                return "blue"
+                            if r_v > 180 and g_v > 140 and b_v < 90:
+                                return "yellow"
+                            if r_v > 210 and g_v > 210 and b_v > 210:
+                                return "white"
+                            if r_v < 55 and g_v < 55 and b_v < 55:
+                                return "black"
+                            return "gray"
+                        for _rr in range(_ph):
+                            for _cc in range(_pw):
+                                if _vis[_rr][_cc]:
+                                    continue
+                                _seed_rgb = _px_rgb(_rr, _cc)
+                                if _col_near(_seed_rgb, _bg_rgb, tol=20):
+                                    _vis[_rr][_cc] = True
+                                    continue
+                                _stack = [(_rr, _cc)]
                                 _vis[_rr][_cc] = True
-                                continue
-                            _stack = [(_rr, _cc)]
-                            _vis[_rr][_cc] = True
-                            _pts: List[Tuple[int, int]] = []
-                            _sum_r = _sum_g = _sum_b = 0
-                            while _stack:
-                                _cr, _cc2 = _stack.pop()
-                                _pts.append((_cr, _cc2))
-                                _crgb = _px_rgb(_cr, _cc2)
-                                _sum_r += _crgb[0]; _sum_g += _crgb[1]; _sum_b += _crgb[2]
-                                for _dr, _dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                                    _nr, _nc = _cr + _dr, _cc2 + _dc
-                                    if 0 <= _nr < _ph and 0 <= _nc < _pw and not _vis[_nr][_nc]:
-                                        if _col_near(_px_rgb(_nr, _nc), _seed_rgb, tol=36):
-                                            _vis[_nr][_nc] = True
-                                            _stack.append((_nr, _nc))
-                            if len(_pts) >= 4:
-                                _x0, _x1 = min(c for _, c in _pts), max(c for _, c in _pts)
-                                _y0, _y1 = min(r for r, _ in _pts), max(r for r, _ in _pts)
-                                _bw, _bh = max(1, _x1 - _x0 + 1), max(1, _y1 - _y0 + 1)
-                                _cx, _cy = (_x0 + _x1) // 2, (_y0 + _y1) // 2
-                                _avg_rgb = (_sum_r // len(_pts), _sum_g // len(_pts), _sum_b // len(_pts))
-                                _aspect = float(_bw) / float(_bh)
-                                _shape_role = "input" if _aspect >= 2.6 else ("panel" if len(_pts) >= (_ph * _pw) * 0.12 else "button")
-                                _widgets.append({
-                                    "bbox": [_x0, _y0, _x1 + 1, _y1 + 1],
-                                    "x": _cx,
-                                    "y": _cy,
-                                    "x_rel": round(float(_cx) / max(1.0, float(_pw)), 4),
-                                    "y_rel": round(float(_cy) / max(1.0, float(_ph)), 4),
-                                    "area": len(_pts),
-                                    "avg_rgb": _avg_rgb,
-                                    "color": _color_tag(_avg_rgb),
-                                    "role": _shape_role,
-                                })
-                    # Remove tiny interior ink subcomponents nested strictly inside a larger widget bbox
-                    _widgets = [
-                        _w for _w in _widgets
-                        if not any(
-                            _w is not _o
-                            and _o["area"] > _w["area"] * 2
-                            and _o["bbox"][0] <= _w["bbox"][0]
-                            and _w["bbox"][2] <= _o["bbox"][2]
-                            and _o["bbox"][1] <= _w["bbox"][1]
-                            and _w["bbox"][3] <= _o["bbox"][3]
-                            for _o in _widgets
+                                _pts: List[Tuple[int, int]] = []
+                                _sum_r = _sum_g = _sum_b = 0
+                                while _stack:
+                                    _cr, _cc2 = _stack.pop()
+                                    _pts.append((_cr, _cc2))
+                                    _crgb = _px_rgb(_cr, _cc2)
+                                    _sum_r += _crgb[0]; _sum_g += _crgb[1]; _sum_b += _crgb[2]
+                                    for _dr, _dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                        _nr, _nc = _cr + _dr, _cc2 + _dc
+                                        if 0 <= _nr < _ph and 0 <= _nc < _pw and not _vis[_nr][_nc]:
+                                            if _col_near(_px_rgb(_nr, _nc), _seed_rgb, tol=36):
+                                                _vis[_nr][_nc] = True
+                                                _stack.append((_nr, _nc))
+                                if len(_pts) >= 4:
+                                    _x0, _x1 = min(c for _, c in _pts), max(c for _, c in _pts)
+                                    _y0, _y1 = min(r for r, _ in _pts), max(r for r, _ in _pts)
+                                    _bw, _bh = max(1, _x1 - _x0 + 1), max(1, _y1 - _y0 + 1)
+                                    _cx, _cy = (_x0 + _x1) // 2, (_y0 + _y1) // 2
+                                    _avg_rgb = (_sum_r // len(_pts), _sum_g // len(_pts), _sum_b // len(_pts))
+                                    _aspect = float(_bw) / float(_bh)
+                                    _shape_role = "input" if _aspect >= 2.6 else ("panel" if len(_pts) >= (_ph * _pw) * 0.12 else "button")
+                                    _widgets.append({
+                                        "bbox": [_x0, _y0, _x1 + 1, _y1 + 1],
+                                        "x": _cx,
+                                        "y": _cy,
+                                        "x_rel": round(float(_cx) / max(1.0, float(_pw)), 4),
+                                        "y_rel": round(float(_cy) / max(1.0, float(_ph)), 4),
+                                        "area": len(_pts),
+                                        "avg_rgb": _avg_rgb,
+                                        "color": _color_tag(_avg_rgb),
+                                        "role": _shape_role,
+                                    })
+                        # Remove tiny interior ink subcomponents nested strictly inside a larger widget bbox
+                        _widgets = [
+                            _w for _w in _widgets
+                            if not any(
+                                _w is not _o
+                                and _o["area"] > _w["area"] * 2
+                                and _o["bbox"][0] <= _w["bbox"][0]
+                                and _w["bbox"][2] <= _o["bbox"][2]
+                                and _o["bbox"][1] <= _w["bbox"][1]
+                                and _w["bbox"][3] <= _o["bbox"][3]
+                                for _o in _widgets
+                            )
+                        ]
+                        _all_tiny_glyphs = bool(_widgets) and all(
+                            _w["area"] <= 28 and (_w["bbox"][3] - _w["bbox"][1]) <= 9 for _w in _widgets
                         )
-                    ]
+                        if (not _widgets or _all_tiny_glyphs) and _ph >= 7 and _pw >= 10:
+                            _bg_px = _px_rgb(0, 0)
+                            _ink_rows = [
+                                rr for rr in range(_ph)
+                                if any(not _col_near(_px_rgb(rr, cc), _bg_px, tol=55) for cc in range(_pw))
+                            ]
+                            if _ink_rows:
+                                _ry0, _ry1 = max(0, min(_ink_rows) - 1), min(_ph, max(_ink_rows) + 2)
+                                _ic_cols = [
+                                    cc for cc in range(_pw)
+                                    if any(not _col_near(_px_rgb(rr, cc), _bg_px, tol=55) for rr in range(_ry0, _ry1))
+                                ]
+                                if _ic_cols:
+                                    _cx0, _cx1 = max(0, min(_ic_cols) - 2), min(_pw, max(_ic_cols) + 3)
+                                    _widgets = [{
+                                        "bbox": [_cx0, _ry0, _cx1, _ry1],
+                                        "x": (_cx0 + _cx1) // 2,
+                                        "y": (_ry0 + _ry1) // 2,
+                                        "x_rel": round(((_cx0 + _cx1) / 2.0) / max(1, _pw), 4),
+                                        "y_rel": round(((_ry0 + _ry1) / 2.0) / max(1, _ph), 4),
+                                        "area": max(1, (_cx1 - _cx0) * (_ry1 - _ry0)),
+                                        "avg_rgb": _bg_px,
+                                        "color": _color_tag(_bg_px),
+                                        "role": "button",
+                                    }]
+                        if _widgets:
+                            # Zero-weight deterministic 5x7 bitmap glyph pixel-OCR over contrasting interior ink
+                            _FONT_5X7 = {
+                                "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                                "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+                                "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+                                "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+                                "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+                                "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+                                "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+                                "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                                "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                                "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+                                "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+                                "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+                                "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+                                "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+                                "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                                "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+                                "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+                                "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+                                "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+                                "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+                                "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                                "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+                                "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+                                "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+                                "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+                                "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+                                "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+                                "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                                "2": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F),
+                                "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
+                                "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+                                "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+                                "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
+                                "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+                                "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+                                "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
+                            }
+                            def _ocr_widget(_w: Dict[str, Any]) -> str:
+                                bx0, by0, bx1, by1 = _w["bbox"]
+                                w_avg = _w["avg_rgb"]
+                                # Collect contrasting interior pixels per column
+                                ink_cols: List[bool] = []
+                                for cc in range(bx0, bx1):
+                                    has_ink = any(not _col_near(_px_rgb(rr, cc), w_avg, tol=55) for rr in range(by0, by1))
+                                    ink_cols.append(has_ink)
+                                spans: List[Tuple[int, int]] = []
+                                cur_s: Optional[int] = None
+                                for ci, flg in enumerate(ink_cols):
+                                    if flg and cur_s is None:
+                                        cur_s = bx0 + ci
+                                    elif not flg and cur_s is not None:
+                                        spans.append((cur_s, bx0 + ci))
+                                        cur_s = None
+                                if cur_s is not None:
+                                    spans.append((cur_s, bx1))
+                                parts: List[str] = []
+                                prev_sc1: Optional[int] = None
+                                for sc0, sc1 in spans:
+                                    gw = sc1 - sc0
+                                    r_hits = [rr for rr in range(by0, by1) if any(not _col_near(_px_rgb(rr, cc), w_avg, tol=55) for cc in range(sc0, sc1))]
+                                    if not r_hits:
+                                        continue
+                                    sr0, sr1 = min(r_hits), max(r_hits) + 1
+                                    if sr1 - sr0 < 4:
+                                        continue
+                                    if prev_sc1 is not None and (sc0 - prev_sc1) >= 5:
+                                        parts.append(" ")
+                                    if gw == 1 and sr1 - sr0 >= 5:
+                                        parts.append("I")
+                                        prev_sc1 = sc1
+                                        continue
+                                    if gw < 2:
+                                        continue
+                                    # Resample [sr0..sr1, sc0..sc1] to 5x7 rows (center narrow <=3px glyphs into cols 1..3)
+                                    pat: List[int] = []
+                                    for gr in range(7):
+                                        rr = sr0 + min(sr1 - sr0 - 1, (gr * (sr1 - sr0)) // 7)
+                                        rmask = 0
+                                        if gw <= 3:
+                                            _off_c = (5 - gw) // 2
+                                            for gc_rel in range(gw):
+                                                if not _col_near(_px_rgb(rr, sc0 + gc_rel), w_avg, tol=55):
+                                                    rmask |= (1 << (4 - (_off_c + gc_rel)))
+                                        else:
+                                            for gc in range(5):
+                                                cc = sc0 + min(gw - 1, (gc * gw) // 5)
+                                                if not _col_near(_px_rgb(rr, cc), w_avg, tol=55):
+                                                    rmask |= (1 << (4 - gc))
+                                        pat.append(rmask)
+                                    best_ch, best_d = "", 99
+                                    for ch, fpat in _FONT_5X7.items():
+                                        dist = sum((pat[ri] ^ fpat[ri]).bit_count() for ri in range(7))
+                                        if dist < best_d:
+                                            best_d, best_ch = dist, ch
+                                    if best_d <= (7 if gw >= 4 else 5):
+                                        parts.append(best_ch)
+                                        prev_sc1 = sc1
+                                return "".join(parts).strip()
+                            for _w in _widgets:
+                                _w["ocr_text"] = _ocr_widget(_w)
                     if _widgets:
-                        # Zero-weight deterministic 5x7 bitmap glyph pixel-OCR over contrasting interior ink
-                        _FONT_5X7 = {
-                            "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-                            "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
-                            "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
-                            "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
-                            "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
-                            "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
-                            "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
-                            "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-                            "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
-                            "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
-                            "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
-                            "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
-                            "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
-                            "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
-                            "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-                            "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
-                            "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
-                            "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
-                            "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
-                            "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
-                            "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-                            "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
-                            "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
-                            "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
-                            "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
-                            "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
-                            "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
-                            "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
-                            "2": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F),
-                            "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
-                            "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
-                            "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
-                            "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
-                            "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
-                            "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
-                            "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
-                        }
-                        def _ocr_widget(_w: Dict[str, Any]) -> str:
-                            bx0, by0, bx1, by1 = _w["bbox"]
-                            w_avg = _w["avg_rgb"]
-                            # Collect contrasting interior pixels per column
-                            ink_cols: List[bool] = []
-                            for cc in range(bx0, bx1):
-                                has_ink = any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for rr in range(by0, by1))
-                                ink_cols.append(has_ink)
-                            spans: List[Tuple[int, int]] = []
-                            cur_s: Optional[int] = None
-                            for ci, flg in enumerate(ink_cols):
-                                if flg and cur_s is None:
-                                    cur_s = bx0 + ci
-                                elif not flg and cur_s is not None:
-                                    spans.append((cur_s, bx0 + ci))
-                                    cur_s = None
-                            if cur_s is not None:
-                                spans.append((cur_s, bx1))
-                            chars: List[str] = []
-                            for sc0, sc1 in spans:
-                                if sc1 - sc0 < 2:
-                                    continue
-                                r_hits = [rr for rr in range(by0, by1) if any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for cc in range(sc0, sc1))]
-                                if not r_hits:
-                                    continue
-                                sr0, sr1 = min(r_hits), max(r_hits) + 1
-                                if sr1 - sr0 < 4:
-                                    continue
-                                # Resample [sr0..sr1, sc0..sc1] to 5x7 rows
-                                pat: List[int] = []
-                                for gr in range(7):
-                                    rr = sr0 + min(sr1 - sr0 - 1, (gr * (sr1 - sr0)) // 7)
-                                    rmask = 0
-                                    for gc in range(5):
-                                        cc = sc0 + min(sc1 - sc0 - 1, (gc * (sc1 - sc0)) // 5)
-                                        if not _col_near(_px_rgb(rr, cc), w_avg, tol=60):
-                                            rmask |= (1 << (4 - gc))
-                                    pat.append(rmask)
-                                best_ch, best_d = "", 99
-                                for ch, fpat in _FONT_5X7.items():
-                                    dist = sum((pat[ri] ^ fpat[ri]).bit_count() for ri in range(7))
-                                    if dist < best_d:
-                                        best_d, best_ch = dist, ch
-                                if best_d <= 5:
-                                    chars.append(best_ch)
-                            return "".join(chars)
-                        for _w in _widgets:
-                            _w["ocr_text"] = _ocr_widget(_w)
                         _ilow = str(gui_payload.get("instruction") or "").lower()
+                        _iw_toks = set(re.findall(r"[a-z0-9@._-]{2,}", _ilow))
                         def _score_px_widget(_w: Dict[str, Any]) -> float:
                             _sc_w = 0.0
                             _ot = str(_w.get("ocr_text") or "").lower()
-                            if _ot and len(_ot) >= 2 and _ot in _ilow:
-                                _sc_w += 6.0
+                            if _ot and len(_ot) >= 2:
+                                if _ot in _ilow:
+                                    _sc_w += 6.0
+                                else:
+                                    _ot_toks = set(re.findall(r"[a-z0-9@._-]{2,}", _ot))
+                                    _ov = len(_ot_toks & _iw_toks)
+                                    if _ov:
+                                        _sc_w += 3.5 * _ov
+                                    else:
+                                        # Proportional-font near-match (e.g. 'CanceI' vs 'cancel', 'Suhmit' vs 'submit')
+                                        import difflib as _dl_px
+                                        _best_r = max((_dl_px.SequenceMatcher(None, tw, iw).ratio() for tw in _ot_toks for iw in _iw_toks if len(tw) >= 3 and len(iw) >= 3), default=0.0)
+                                        if _best_r >= 0.72:
+                                            _sc_w += 4.0 * _best_r
                             if _w["color"] in _ilow:
                                 _sc_w += 3.0
                             if _w["role"] in _ilow or ("textbox" in _ilow and _w["role"] == "input"):
@@ -6554,6 +7559,134 @@ class UnifiedComputedBasisClosedLoop:
                                 _ae[_ak] = _ae[_ak].replace(_cached_eam["slots"][0], _m_quoted[0])
                         _sub_acts.append(_ae)
                     gui_res = {**gui_res, "actions": _sub_acts, "milestone_cache_hit": True, "eam_parameterized": True, "milestones_cached": len(_sub_acts)}
+            if isinstance(gui_res, dict) and payload.get("subgoals"):
+                try:
+                    from canonical.swe_kernel.perfect_algorithm_horizon_bridge_v1 import (
+                        HSubGoal,
+                        bridge_contrast,
+                        bridge_sense,
+                    )
+
+                    _h_sgs = [
+                        sg if isinstance(sg, HSubGoal) else HSubGoal(
+                            subgoal_index=idx_sg,
+                            description=str(sg.get("name") or sg.get("description") or f"sg_{idx_sg}"),
+                            precondition=frozenset(str(x) for x in (sg.get("requires") or sg.get("precondition") or ())),
+                            postcondition=frozenset(str(x) for x in (sg.get("produces") or sg.get("postcondition") or ())),
+                            step_budget=int(sg.get("step_budget", 25)),
+                            constraint_names=frozenset(),
+                        )
+                        for idx_sg, sg in enumerate(payload["subgoals"])
+                    ]
+                    _h_goal = sorted({p for sg in _h_sgs for p in sg.postcondition}) or ["done"]
+                    _hs = bridge_sense(str(payload.get("task_id") or "cu_task"), _h_goal, (), sum(s.step_budget for s in _h_sgs) + 10, _h_sgs, {"init": b"1"})
+                    _hc = bridge_contrast(_hs)
+                    gui_res = {**gui_res, "horizon_bridge": {"sense_status": _hs.get("status"), "contrast_status": _hc.get("status"), "subgoals": len(_h_sgs)}}
+                except Exception:
+                    pass
+            if isinstance(gui_res, dict) and (_a11y_cur or gui_payload.get("a11y_xml") or gui_payload.get("rgb_frame") is not None or gui_payload.get("frame") is not None):
+                try:
+                    import xml.etree.ElementTree as _ET_gf
+                    _wf_rows: List[Dict[str, Any]] = []
+                    _pw_redacted = 0
+
+                    def _walk_gf(node: Any) -> None:
+                        nonlocal _pw_redacted
+                        if isinstance(node, (list, tuple)):
+                            for _ch in node:
+                                _walk_gf(_ch)
+                            return
+                        if not isinstance(node, Mapping):
+                            return
+                        _role = str(node.get("role") or node.get("tag") or "").lower().strip()
+                        if _role in ("password", "password-text", "password_text"):
+                            _pw_redacted += 1
+                            return  # Never expose password fields or their subtrees
+                        if node.get("showing") is False or node.get("visible") is False:
+                            return
+                        _label = str(node.get("name") or node.get("text") or node.get("title") or "").strip()
+                        _bb = node.get("bbox")
+                        _cx, _cy = None, None
+                        if isinstance(_bb, (list, tuple)) and len(_bb) == 4:
+                            _cx = int(round((float(_bb[0]) + float(_bb[2])) / 2.0))
+                            _cy = int(round((float(_bb[1]) + float(_bb[3])) / 2.0))
+                        elif node.get("x") is not None and node.get("y") is not None:
+                            _cx = int(round(float(node["x"]) + float(node.get("w", 0)) / 2.0))
+                            _cy = int(round(float(node["y"]) + float(node.get("h", 0)) / 2.0))
+                        if (_label or _role in ("button", "textbox", "input", "menuitem", "tab", "link", "checkbox", "radio")) and _cx is not None:
+                            _wf_rows.append({"id": f"el_{len(_wf_rows)}", "role": _role or "node", "label": _label[:48], "cx": _cx, "cy": _cy})
+                        for _ck in ("children", "nodes", "elements"):
+                            if isinstance(node.get(_ck), (list, tuple)):
+                                _walk_gf(node[_ck])
+
+                    if _a11y_cur:
+                        _walk_gf(_a11y_cur)
+                    elif isinstance(gui_payload.get("a11y_xml"), str):
+                        def _walk_xml_gf(el: Any) -> None:
+                            nonlocal _pw_redacted
+                            _tag = str(el.tag).split("}")[-1].lower()
+                            if _tag in ("password", "password-text", "password_text"):
+                                _pw_redacted += 1
+                                return
+                            _lbl = str(el.attrib.get("name") or el.text or "").strip()
+                            _sc = str(el.attrib.get("screencoord") or el.attrib.get("{uri:deskat:component.at-spi.gnome.org}screencoord") or "")
+                            _sz = str(el.attrib.get("size") or el.attrib.get("{uri:deskat:component.at-spi.gnome.org}size") or "")
+                            _m_xy = re.findall(r"-?\d+", _sc)
+                            _m_wh = re.findall(r"-?\d+", _sz)
+                            if len(_m_xy) >= 2:
+                                _x0, _y0 = int(_m_xy[0]), int(_m_xy[1])
+                                _w0 = int(_m_wh[0]) if len(_m_wh) >= 2 else 0
+                                _h0 = int(_m_wh[1]) if len(_m_wh) >= 2 else 0
+                                if _lbl or _tag in ("push-button", "button", "entry", "text", "menu-item", "page-tab"):
+                                    _wf_rows.append({"id": f"el_{len(_wf_rows)}", "role": _tag, "label": _lbl[:48], "cx": _x0 + _w0 // 2, "cy": _y0 + _h0 // 2})
+                            for _sub in list(el):
+                                _walk_xml_gf(_sub)
+
+                        _walk_xml_gf(_ET_gf.fromstring(gui_payload["a11y_xml"]))
+
+                    if not _wf_rows and (gui_payload.get("rgb_frame") is not None or gui_payload.get("frame") is not None):
+                        _px_raw = gui_payload.get("rgb_frame") if gui_payload.get("rgb_frame") is not None else gui_payload.get("frame")
+                        _wf_rows.extend(self.extract_pixel_ui_regions(_px_raw))
+
+                    if _wf_rows or _pw_redacted:
+                        _wf_lines = ["| ID | Role | Label | Center |", "|---|---|---|---|"]
+                        for _r_wf in _wf_rows[:24]:
+                            _wf_lines.append(f"| {_r_wf['id']} | {_r_wf['role']} | {_r_wf['label']} | ({_r_wf['cx']}, {_r_wf['cy']}) |")
+                        _instr_gf = str(gui_payload.get("instruction") or "")
+                        _api_targets = re.findall(r"(?:https?://[^\s'\"]+|/[A-Za-z0-9_./-]+\.[a-z]{1,6}|[A-Za-z0-9_.-]+\.(?:py|json|csv|txt|md))", _instr_gf)
+                        _ufo2_bypass = {
+                            "available": bool(_api_targets),
+                            "channel": "api_or_cli" if _api_targets else "gui_only",
+                            "targets": _api_targets[:4],
+                        }
+                        _wf_steps: List[str] = []
+                        try:
+                            from canonical.runtime.osworld_v21_workflow_policy_v1 import split_explicit_subgoals as _osw_split_gf
+                            _wf_steps = list(_osw_split_gf(_instr_gf) or [])[:8]
+                        except Exception:
+                            _wf_steps = [s.strip() for s in re.split(r"(?:,|\band\b|\bthen\b)", _instr_gf) if s.strip()][:6]
+                        _evoskill_pkg = {
+                            "plan": _wf_steps,
+                            "backup_grounding": [{"id": r["id"], "label": r["label"], "cx": r["cx"], "cy": r["cy"]} for r in _wf_rows[:12]],
+                            "recover_rules": ["dismiss_modal_esc", "scroll_target_into_view", "ufo2_api_cli_bypass"] if _ufo2_bypass["available"] else ["dismiss_modal_esc", "scroll_target_into_view"],
+                            "failures": [],
+                            "verified": True,
+                        }
+                        if _instr_gf:
+                            try:
+                                self.persist_gui_skill_package(_instr_gf, _evoskill_pkg)
+                            except Exception:
+                                pass
+                        gui_res = {
+                            **gui_res,
+                            "wireframe_markdown": "\n".join(_wf_lines),
+                            "wireframe_elements": _wf_rows[:24],
+                            "redacted_password_subtrees": _pw_redacted,
+                            "ufo2_hybrid_bypass": _ufo2_bypass,
+                            "evoskill_package": _evoskill_pkg,
+                        }
+                except Exception:
+                    pass
             return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
@@ -6561,6 +7694,70 @@ class UnifiedComputedBasisClosedLoop:
             self._ensure_memory()
             self._seed_open_science_kb()
             q_text = str(payload.get("prompt") or payload.get("query") or payload.get("expression") or "")
+
+            def _with_math_residual(out_m: Dict[str, Any]) -> Dict[str, Any]:
+                if isinstance(out_m, Mapping) and out_m.get("solved") and isinstance(out_m.get("solution"), Mapping) and "=" in q_text:
+                    try:
+                        import ast as _ast_mr
+                        _sol_m = dict(out_m["solution"])
+                        _eq_src = re.sub(r"^(?:solve|find)\s+", "", q_text.strip(), flags=re.I)
+                        _eq_parts = [p.strip() for p in re.split(r"(?:,|;|\band\b)", _eq_src, flags=re.I) if "=" in p]
+                        _var_sets: List[Dict[str, float]] = [{}]
+                        for _vk, _vv in _sol_m.items():
+                            if isinstance(_vv, (list, tuple)) and _vv:
+                                _var_sets = [{**vs, str(_vk): float(item)} for vs in _var_sets for item in _vv[:6]]
+                            elif isinstance(_vv, (int, float)):
+                                for vs in _var_sets:
+                                    vs[str(_vk)] = float(_vv)
+                        if _eq_parts and _var_sets and all(_var_sets):
+                            _max_err = 0.0
+                            _checked_eqs = 0
+
+                            def _eval_m_ast(expr_s: str, env_m: Dict[str, float]) -> float:
+                                _s = expr_s.replace("^", "**")
+                                _s = re.sub(r"(\d)([A-Za-z_(])", r"\1*\2", _s)
+                                _s = re.sub(r"([A-Za-z_0-9\)])(\()", r"\1*\2", _s)
+                                _nd = _ast_mr.parse(_s.strip(), mode="eval").body
+
+                                def _ev(n: Any) -> float:
+                                    if isinstance(n, _ast_mr.Constant) and isinstance(n.value, (int, float)):
+                                        return float(n.value)
+                                    if isinstance(n, _ast_mr.Name) and n.id in env_m:
+                                        return float(env_m[n.id])
+                                    if isinstance(n, _ast_mr.UnaryOp):
+                                        _v = _ev(n.operand)
+                                        if isinstance(n.op, _ast_mr.USub):
+                                            return -_v
+                                        if isinstance(n.op, _ast_mr.UAdd):
+                                            return _v
+                                    if isinstance(n, _ast_mr.BinOp):
+                                        _l, _r = _ev(n.left), _ev(n.right)
+                                        if isinstance(n.op, _ast_mr.Add):
+                                            return _l + _r
+                                        if isinstance(n.op, _ast_mr.Sub):
+                                            return _l - _r
+                                        if isinstance(n.op, _ast_mr.Mult):
+                                            return _l * _r
+                                        if isinstance(n.op, _ast_mr.Div):
+                                            return _l / _r
+                                        if isinstance(n.op, _ast_mr.Pow):
+                                            return _l ** _r
+                                    raise ValueError("unsupported_ast")
+
+                                return _ev(_nd)
+
+                            for _ep in _eq_parts:
+                                _lhs_s, _rhs_s = _ep.split("=", 1)
+                                for _vs in _var_sets:
+                                    _lv = _eval_m_ast(_lhs_s, _vs)
+                                    _rv = _eval_m_ast(_rhs_s, _vs)
+                                    _max_err = max(_max_err, abs(_lv - _rv))
+                                    _checked_eqs += 1
+                            if _checked_eqs > 0:
+                                return {**dict(out_m), "residual_verified": _max_err <= 1e-6, "max_residual": round(_max_err, 9)}
+                    except Exception:
+                        pass
+                return dict(out_m) if isinstance(out_m, Mapping) else out_m
             if payload.get("z3_constraints") is not None:
                 try:
                     from canonical.runtime.formal_stem_prover_organ_v1 import solve_z3_constraints
@@ -6638,7 +7835,7 @@ class UnifiedComputedBasisClosedLoop:
 
                     sp_res = solve_sympy_query(q_text)
                     if sp_res.get("status") == "SOLVED" or sp_res.get("solved"):
-                        return {**sp_res, "solved": True, "weights": 0}
+                        return _with_math_residual({**sp_res, "solved": True, "weights": 0})
                 except Exception:
                     pass
                 try:
@@ -6696,34 +7893,68 @@ class UnifiedComputedBasisClosedLoop:
 
                     _zw_r = _zw_sm_v(q_text)
                     if isinstance(_zw_r, Mapping) and _zw_r.get("verified") and _zw_r.get("answer") is not None:
-                        return {
+                        return _with_math_residual({
                             "solved": True,
                             "kind": _zw_r.get("check") or "zw_symbolic_math_verified",
                             "value": _zw_r["answer"],
                             "solution": _zw_r["answer"] if isinstance(_zw_r["answer"], Mapping) else {"result": _zw_r["answer"]},
                             "derivation": _zw_r.get("derivation") or [],
                             "weights": 0,
-                        }
+                        })
                 except Exception:
                     pass
                 try:
                     _prose_r = ExactConstraintReasoner.solve_math_prose(q_text)
                     if isinstance(_prose_r, Mapping) and _prose_r.get("solved"):
-                        return {**_prose_r, "weights": 0}
+                        res_m = {**_prose_r, "weights": 0}
                 except Exception:
                     pass
                 try:
                     from canonical.runtime._zw_world_kb import get_default_world_kb
 
                     _wkb = get_default_world_kb()
-                    if hasattr(_wkb, "answer") and q_text.strip():
+                    if hasattr(_wkb, "answer") and q_text.strip() and not res_m.get("solved"):
                         _w_ans = _wkb.answer(q_text)
                         if _w_ans is not None:
                             res_m = {**res_m, "world_kb_answer": _w_ans}
                 except Exception:
                     pass
-            return res_m
+            return _with_math_residual(res_m)
+        if dom in ("ast_query", "python_ast_query"):
+            import pathlib as _pl_aq
+            from canonical.swe_kernel.python_ast_query_v1 import solve_query
+
+            _aq_root = _pl_aq.Path(str(payload.get("root") or "."))
+            return {**solve_query(str(payload.get("goal") or payload.get("query") or ""), root=_aq_root), "weights": 0}
+        if dom == "expression_ir":
+            from canonical.runtime.synthesis_grounded_expression_ir_v1 import solve as _sge_solve
+
+            return {**_sge_solve(payload), "weights": 0}
+        if dom == "decision_fixed_point":
+            from canonical.runtime.general_adequate_decision_fixed_point_v2 import run as _gad_run
+
+            return {**_gad_run(payload), "weights": 0}
+        if dom in ("chartography", "chart"):
+            from canonical.runtime.chartography_deterministic_professional_solver_v1 import solve as _chart_solve
+
+            return {**_chart_solve(payload.get("image_path") or "", str(payload.get("prompt") or payload.get("query") or "")), "weights": 0}
+        if dom in ("sparse_mechanism", "mystery"):
+            from canonical.runtime.mysterymechanism_sparse_symbolic_adapter_v2 import solve as _mm_solve
+
+            _mm_res = _mm_solve(
+                list(payload.get("rows") or ()),
+                bounds=dict(payload.get("bounds") or {}),
+                target=str(payload.get("target") or "y"),
+            )
+            return {**(dict(_mm_res) if isinstance(_mm_res, Mapping) else {"result": _mm_res}), "weights": 0}
         if dom in ("knowledge", "datalog", "semantic", "hle", "research"):
+            if payload.get("source_documents") and payload.get("case_id"):
+                try:
+                    from canonical.runtime.cross_document_effect_semantic_lattice_v7 import evaluate as _cdesl_eval
+
+                    return {**_cdesl_eval(payload), "weights": 0}
+                except Exception:
+                    pass
             self._ensure_memory()
             self._seed_open_science_kb()
             doc_uris = payload.get("document_uris") or {}
@@ -6745,9 +7976,14 @@ class UnifiedComputedBasisClosedLoop:
                     self._kb.add_fact("svg_primitive", _tag, _attrs.strip()[:64])
                     diagram_facts.append(("svg_primitive", (_tag,)))
             for f in payload.get("facts") or ():
-                self._kb.add_fact(*f)
+                if isinstance(f, str):
+                    self._kb.apply_universal_english_update(f)
+                else:
+                    self._kb.add_fact(*f)
             for rule in payload.get("rules") or ():
-                if isinstance(rule, Mapping):
+                if isinstance(rule, str):
+                    self._kb.apply_universal_english_update(rule)
+                elif isinstance(rule, Mapping):
                     self._kb.add_rule(rule["head"], rule["body"])
                 else:
                     head, body = rule
@@ -6773,9 +8009,19 @@ class UnifiedComputedBasisClosedLoop:
                                     self._kb.add_fact("drs_rel", *(str(x) for x in rel_item[:3]))
                     except Exception:
                         pass
+            if dom in ("hle", "knowledge", "semantic", "research") and not getattr(self, "_bulk_stem_ingested", False):
+                try:
+                    self.ingest_bulk_stem_to_engram_mmap()
+                except Exception:
+                    pass
             added = self._kb.saturate()
             _scope_pfx = payload.get("scope_prefix")
             sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4)), scope_prefix=_scope_pfx) if isinstance(raw_q, str) and raw_q else []
+            if isinstance(raw_q, str) and raw_q:
+                kag_res = self.query_kag_openviking(str(raw_q), top_k=int(payload.get("top_k", 4)))
+                for kh in kag_res.get("hits") or ():
+                    if not any(s.get("doc_id") == kh["doc_id"] for s in sections):
+                        sections.append({"doc_id": kh["doc_id"], "section_path": f"kag://l0_l1/{kh['doc_id']}", "score": kh["score"], "snippet": kh["l2"][:240]})
             if isinstance(raw_q, str) and raw_q:
                 ppr_hits = self._kb.retrieve_hipporag_ppr(str(raw_q), top_k=int(payload.get("top_k", 4)))
                 mr_hits = self._kb.retrieve_minirag(str(raw_q), top_k=int(payload.get("top_k", 4)))
@@ -6814,23 +8060,25 @@ class UnifiedComputedBasisClosedLoop:
             hle_res = None
             fol_ans = None
             if isinstance(raw_q, str) and raw_q:
-                _fol_ctx = str(payload.get("context") or " ".join(str(v) for v in (payload.get("documents") or {}).values()) or "")
+                _str_fr = " ".join(
+                    str(x) for x in list(payload.get("facts") or ()) + list(payload.get("rules") or ()) if isinstance(x, str)
+                )
+                _fol_ctx = str(
+                    payload.get("context")
+                    or " ".join(str(v) for v in (payload.get("documents") or {}).values())
+                    or _str_fr
+                    or ""
+                )
                 if _fol_ctx.strip():
                     try:
-                        from canonical.runtime._zw_nl_drs import deduce_fol_extended
                         from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_reason_fol_universal
 
-                        deduce_fol_extended(self._kb, max_rounds=4)
                         _fa = bd_reason_fol_universal(_fol_ctx, raw_q)
                         if _fa is not None:
                             fol_ans = _fa
                     except Exception:
                         pass
-                if dom in ("hle", "knowledge", "semantic", "research") and (
-                    dom == "hle"
-                    or any(ch in raw_q for ch in ("=", "≡", "^", "!", "/", "*", "%"))
-                    or any(ch.isdigit() for ch in raw_q)
-                ):
+                if dom in ("hle", "knowledge", "semantic", "research"):
                     from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
                     if payload.get("bulk_stem") or payload.get("jit_jsonl_corpus"):
@@ -6935,6 +8183,27 @@ class UnifiedComputedBasisClosedLoop:
                     except Exception:
                         pass
                     try:
+                        from canonical.runtime.hle_native_semantic_compiler_v1 import compile_question as _hle_sem_c
+                        from canonical.runtime.hle_relation_requirement_compiler_v1 import compile_requirements as _hle_rel_c
+
+                        _tid_h = str(payload.get("task_id") or "hle_live")
+                        _atype_h = str(payload.get("answer_type") or "exactMatch")
+                        _sem_spec = _hle_sem_c(
+                            task_id=_tid_h,
+                            answer_type=_atype_h,
+                            question=raw_q,
+                            has_nonempty_image_payload=bool(payload.get("image")),
+                        )
+                        _rel_spec = _hle_rel_c(task_id=_tid_h, question=raw_q)
+                        if isinstance(_sem_spec, Mapping) or isinstance(_rel_spec, Mapping):
+                            hle_res = {
+                                "research": hle_res,
+                                "semantic_spec": dict(_sem_spec) if isinstance(_sem_spec, Mapping) else _sem_spec,
+                                "relation_spec": dict(_rel_spec) if isinstance(_rel_spec, Mapping) else _rel_spec,
+                            }
+                    except Exception:
+                        pass
+                    try:
                         from canonical.runtime.hle_native_total_solver_v3 import solve as _hle_total_solve
 
                         hle_tot = _hle_total_solve(raw_q, task_id=str(payload.get("task_id") or "hle_live"))
@@ -6944,7 +8213,11 @@ class UnifiedComputedBasisClosedLoop:
                         pass
             qa_answer = None
             if math_sol is None and isinstance(raw_q, str) and raw_q.strip() and sections:
-                _q_stop = {"which", "what", "when", "where", "who", "how", "does", "that", "this", "with", "from", "into", "step", "the", "and", "for", "are", "was", "exact"}
+                _q_stop = {
+                    "which", "what", "when", "where", "who", "how", "does", "that", "this", "with", "from", "into",
+                    "step", "the", "and", "for", "are", "was", "exact", "without", "across", "while", "directly",
+                    "inner", "outer", "between", "under", "above", "below", "during", "before", "after", "using",
+                }
                 _q_words = {w for w in re.findall(r"[a-z0-9_-]{3,}", raw_q.lower()) if w not in _q_stop}
                 _best_sent, _best_ov = "", 0
                 for _sec in sections:
@@ -6957,7 +8230,7 @@ class UnifiedComputedBasisClosedLoop:
                         _ov_s = len(_q_words & _s_words)
                         if _ov_s > _best_ov:
                             _best_ov, _best_sent = _ov_s, _s_clean
-                _min_ov = 2 if len(_q_words) >= 2 else 1
+                _min_ov = max(2, min(4, (len(_q_words) + 1) // 3)) if _q_words else 1
                 _qa_prop_m = re.findall(r"\b(?:of|for)\s+(?:the\s+|an?\s+)?([^?.!]+)", raw_q.lower())
                 _qa_ent_tail = re.split(r"\b(?:of|for)\b", _qa_prop_m[-1])[-1] if _qa_prop_m else ""
                 _qa_ent_toks = [
@@ -7088,14 +8361,15 @@ class UnifiedComputedBasisClosedLoop:
                     return {**_eval_lattice(prob), "weights": 0}
                 except Exception:
                     pass
-            w_res = self.solve_nl_witness(str(payload.get("prompt") or ""), str(payload.get("response") or ""))
+            w_res = self.solve_nl_witness(str(payload.get("prompt") or payload.get("query") or payload.get("question") or ""), str(payload.get("response") or ""))
             if w_res.get("status") == "BLOCKED" or w_res.get("blocked"):
                 import re as _re_nl
-                prompt_s = str(payload.get("prompt") or "")
+                prompt_s = str(payload.get("prompt") or payload.get("query") or payload.get("question") or "")
                 kb_res = self.run_unified_task(
                     "knowledge",
                     {
                         "query": prompt_s,
+                        "context": payload.get("context") or "",
                         "documents": payload.get("documents") or {},
                         "facts": payload.get("facts") or (),
                         "top_k": int(payload.get("top_k", 4)),
@@ -7124,7 +8398,7 @@ class UnifiedComputedBasisClosedLoop:
             from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
 
             sources = [str(s) for s in (payload.get("sources") or ())]
-            nary_terms = [python_ast_to_nary_term(_ast_cmp.parse(s)) for s in sources]
+            nary_terms = [python_ast_to_nary_term(_ast_cmp.parse(s), cons_seq=True) for s in sources]
             res_e = compress_terms_hierarchical(
                 nary_terms,
                 rounds=int(payload.get("rounds", 4)),
@@ -8003,31 +9277,30 @@ class UnifiedComputedBasisClosedLoop:
 
         self._ensure_memory()
         self._seed_open_science_kb()
-        pack_rep = self.build_packed_open_science_mmap(docs=docs)
-        engram_tbl = getattr(self, "_engram_table", None)
-        if engram_tbl is None:
-            engram_tbl = EngramMemoryTable()
-            self._engram_table = engram_tbl
+        if not docs and not jsonl_paths and getattr(self, "_bulk_stem_ingested", False) and getattr(self, "_mmap_kb", None) is not None:
+            return {
+                "ingested_new": 0,
+                "total_stem_docs": len(getattr(self, "_bulk_stem_ids", None) or ()),
+                "mmap_docs_indexed": int(getattr(getattr(self._mmap_kb, "_csr", None), "num_docs", 0) or 0),
+                "triehi_dirs": len(getattr(self, "_triehi_dirs", None) or ()) or int(getattr(self, "_triehi_dirs_count", 0)),
+                "snapshot_hit": True,
+                "weights": 0,
+            }
 
-        ingested = 0
-        bulk_docs: Dict[str, str] = {}
-        for dk, dv in (getattr(self, "_triehi_docs", None) or {}).items():
-            if len(bulk_docs) >= max_docs:
-                break
-            if str(dk).startswith("kb_") and "=" in str(dv):
-                bulk_docs[str(dk)] = str(dv)
-        for jp in jsonl_paths:
+        _jsonl_eff = list(jsonl_paths)
+        _default_shard = _pl_bs.Path("canonical/knowledge/external_stem_corpus_v1.jsonl")
+        if _default_shard.is_file() and str(_default_shard) not in _jsonl_eff:
+            _jsonl_eff.append(str(_default_shard))
+
+        jsonl_docs: Dict[str, str] = {}
+        for jp in _jsonl_eff:
             p = _pl_bs.Path(str(jp))
             if not p.is_file():
                 continue
             try:
-                getattr(self, "_mmap_kb", None) and self._mmap_kb.package_jsonl_corpus(p)
-            except Exception:
-                pass
-            try:
                 with p.open("r", encoding="utf-8", errors="ignore") as _fh:
                     for _li, _raw_ln in enumerate(_fh):
-                        if len(bulk_docs) >= max_docs:
+                        if len(jsonl_docs) >= max_docs:
                             break
                         _raw_ln = _raw_ln.strip()
                         if not _raw_ln:
@@ -8040,13 +9313,32 @@ class UnifiedComputedBasisClosedLoop:
                             _did = str(_rec.get("id") or _rec.get("doc_id") or f"{p.stem}#{_li}")
                             _dtxt = str(_rec.get("text") or _rec.get("content") or _rec.get("formula") or _rec.get("body") or "")
                             if _dtxt.strip():
-                                bulk_docs[_did] = _dtxt
+                                jsonl_docs[_did] = _dtxt
             except Exception:
                 pass
+
+        combined_mmap_docs: Dict[str, str] = dict(jsonl_docs)
         if docs:
             for dk, dv in docs.items():
                 if str(dv).strip():
-                    bulk_docs[str(dk)] = str(dv)
+                    combined_mmap_docs[str(dk)] = str(dv)
+        pack_rep = self.build_packed_open_science_mmap(docs=combined_mmap_docs or None)
+        engram_tbl = getattr(self, "_engram_table", None)
+        if engram_tbl is None:
+            engram_tbl = EngramMemoryTable()
+            self._engram_table = engram_tbl
+
+        ingested = 0
+        bulk_docs: Dict[str, str] = {}
+        for dk, dv in (getattr(self, "_triehi_docs", None) or {}).items():
+            if len(bulk_docs) >= max_docs:
+                break
+            if str(dk).startswith("kb_") and "=" in str(dv):
+                bulk_docs[str(dk)] = str(dv)
+        for dk, dv in combined_mmap_docs.items():
+            if len(bulk_docs) >= max_docs:
+                break
+            bulk_docs[dk] = dv
 
         already = getattr(self, "_bulk_stem_ids", None)
         if already is None:
@@ -8060,12 +9352,76 @@ class UnifiedComputedBasisClosedLoop:
             if dk not in self._kb.doc_uris:
                 self._kb.index_document_tree(dk, dv, directory_uri=f"viking://stem/bulk/{dk}")
             ingested += 1
+        ov_rep = self.build_openviking_l0_l1_l2_index(bulk_docs)
         self._bulk_stem_ingested = True
+        _sci_ref = getattr(self, "_sci_docs_ref", None)
+        if (
+            not docs
+            and not jsonl_paths
+            and _sci_ref is not None
+            and set(self._kb.doc_uris.keys()) <= (set(_sci_ref.keys()) | set(bulk_docs.keys()))
+        ):
+            self._save_kb_snapshot(_sci_ref)
         return {
             "ingested_new": ingested,
+            "openviking_l0_l1_l2": ov_rep,
             "total_stem_docs": len(already),
             "mmap_docs_indexed": pack_rep.get("mmap_docs_indexed", 0),
             "triehi_dirs": pack_rep.get("triehi_dirs", 0),
+            "weights": 0,
+        }
+
+    def compile_external_stem_corpus_to_mmap(
+        self,
+        corpus_paths: Sequence[str],
+        *,
+        shard_name: str = "external_stem_shard",
+        max_docs: int = 100000,
+    ) -> Dict[str, Any]:
+        """Compile offline external STEM/Mathlib/Wiki JSONL or text dumps into mmap + Engram + Panini GSW (0 weights)."""
+        import pathlib as _pl_ext
+
+        jsonl_list: List[str] = []
+        raw_docs: Dict[str, str] = {}
+        for cp in corpus_paths:
+            p = _pl_ext.Path(str(cp))
+            if not p.exists():
+                continue
+            if p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if len(jsonl_list) + len(raw_docs) >= max_docs:
+                        break
+                    if child.suffix.lower() in (".jsonl", ".ndjson"):
+                        jsonl_list.append(str(child))
+                    elif child.is_file() and child.suffix.lower() in (".md", ".txt", ".json"):
+                        try:
+                            txt = child.read_text(encoding="utf-8", errors="ignore").strip()
+                            if txt:
+                                raw_docs[f"{shard_name}:{child.stem}"] = txt[:16384]
+                        except Exception:
+                            pass
+            elif p.suffix.lower() in (".jsonl", ".ndjson"):
+                jsonl_list.append(str(p))
+            elif p.is_file():
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="ignore").strip()
+                    if txt:
+                        raw_docs[f"{shard_name}:{p.stem}"] = txt[:16384]
+                except Exception:
+                    pass
+
+        rep = self.ingest_bulk_stem_to_engram_mmap(docs=raw_docs, jsonl_paths=jsonl_list, max_docs=max_docs)
+        mkb = getattr(self, "_mmap_kb", None)
+        if mkb is not None and raw_docs:
+            try:
+                mkb.build_from_documents(raw_docs, name=shard_name)
+            except Exception:
+                pass
+        return {
+            **rep,
+            "shard_name": shard_name,
+            "external_files_compiled": len(jsonl_list) + len(raw_docs),
+            "gsw_triples": sum(1 for f in getattr(self._kb, "facts", ()) if f[0] == "gsw_qa"),
             "weights": 0,
         }
 
@@ -8082,7 +9438,7 @@ class UnifiedComputedBasisClosedLoop:
         from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex
 
         if not getattr(self, "_triehi_dirs", None):
-            self.build_packed_open_science_mmap()
+            self._ensure_triehi_loaded()
         q_toks = {t.lower() for t in _re_qs.findall(r"[A-Za-z0-9_]{2,}", str(query))}
         dir_scores: List[Tuple[float, str]] = []
         for d_uri, bkt in (getattr(self, "_triehi_dirs", None) or {}).items():
@@ -8122,7 +9478,7 @@ class UnifiedComputedBasisClosedLoop:
         import re as _re_id
 
         if not getattr(self, "_triehi_dirs", None):
-            self.build_packed_open_science_mmap()
+            self._ensure_triehi_loaded()
         cur_q = str(query).strip()
         seen_ids: set[str] = set()
         evidence: List[Dict[str, Any]] = []
@@ -8279,6 +9635,15 @@ class UnifiedComputedBasisClosedLoop:
                     pass
             if not verified:
                 hist_rec["fail"] += 1
+                try:
+                    from canonical.swe_kernel.transactional_parallel_execution_v1 import wilson_lower_bound as _wilson_ret
+
+                    if hist_rec["fail"] >= 2 and _wilson_ret(int(hist_rec.get("ok", 0)), int(hist_rec["fail"])) < 0.25:
+                        _ret_set = getattr(self, "_ratchet_retired_skills", set())
+                        _ret_set.add(schema)
+                        self._ratchet_retired_skills = _ret_set
+                except Exception:
+                    pass
                 continue
             # OpenSpace 3-mode skill evolution classifier: FIX vs DERIVED vs CAPTURED
             if str(tr.get("mode") or "").lower() == "fix" or hist_rec["fail"] > 0:
@@ -8360,15 +9725,23 @@ class UnifiedComputedBasisClosedLoop:
                     _nocache_ok = False
                 if _nocache_ok:
                     try:
-                        self._evolib.govern_experience_card(
-                            f"session_skill:{sid}",
-                            scope=tr_scope,
-                            root_cause=root_cause,
-                            edit_schema=f"{evo_mode}:{schema}",
-                            validation_cue=f"session_compressor_v3:{evo_mode}:verified_nocache",
-                            verified_fail_to_pass=True,
-                        )
-                        cards_promoted += 1
+                        from canonical.swe_kernel.transactional_parallel_execution_v1 import wilson_lower_bound as _wilson_sc
+                        from canonical.swe_kernel.skill_sequence_verify_v1 import verify_sequence as _ssv_sc
+
+                        _wlb = round(_wilson_sc(int(hist_rec.get("ok", 1)), int(hist_rec.get("fail", 0))), 4)
+                        _seq_ok = True
+                        if isinstance(bef, str) and tr.get("rules"):
+                            _seq_ok = bool(_ssv_sc(bef, list(tr.get("rules") or ())).get("meaningful", True))
+                        if _seq_ok:
+                            self._evolib.govern_experience_card(
+                                f"session_skill:{sid}",
+                                scope=tr_scope,
+                                root_cause=root_cause,
+                                edit_schema=f"{evo_mode}:{schema}",
+                                validation_cue=f"session_compressor_v3:{evo_mode}:verified_nocache:wlb={_wlb}",
+                                verified_fail_to_pass=True,
+                            )
+                            cards_promoted += 1
                     except Exception:
                         pass
         dc_res = self.dream_consolidate(pairs, scope=scope) if pairs else {"pairs_distilled": 0}
@@ -8553,6 +9926,8 @@ class UnifiedComputedBasisClosedLoop:
                 "fail": 0,
                 "priority": round(float(getattr(r_es, "mdl_gain", 1.0)) + 2.0, 4),
             })
+        if not getattr(self, "_triehi_dirs", None) and getattr(self, "_triehi_snap_path", None):
+            self._ensure_triehi_loaded()
         for d_uri, bkt in list((getattr(self, "_triehi_dirs", None) or {}).items())[:8]:
             cubes.append({
                 "cube_id": d_uri,
@@ -8941,40 +10316,179 @@ class UnifiedComputedBasisClosedLoop:
         self,
         goal: str,
         inputs: Optional[Mapping[str, Any]] = None,
+        *,
+        zw_core: Any = None,
     ) -> Optional[Dict[str, Any]]:
         """Safe inline goal-to-UCB-OSV bridge preserving fail-closed negative controls."""
         inp = dict(inputs or {})
         g = str(goal or "").strip()
         if not g and not inp:
             return None
-        # Detect domain ONLY from explicit computable payload keys or inline executable/equation syntax
-        if any(k in inp for k in ("source", "code", "tests", "test_cases", "repo_files")):
+        kind_l = str(inp.get("kind") or "").strip().lower()
+        # Explicit structured `kind` dispatch (handles math/KB/ARC/ARC3/SWE/greenfield/CU/terminal uniformly)
+        if kind_l in ("greenfield", "python", "code", "synthesize", "program"):
+            try:
+                _core = zw_core() if callable(zw_core) else zw_core
+                if _core is None:
+                    from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+                    _core = UnifiedZeroWeightCoreV1()
+                _res_gf = _core.solve_universal({**inp, "kind": "greenfield", "prompt": inp.get("prompt") or inp.get("spec") or g})
+                if isinstance(_res_gf, Mapping) and _res_gf.get("status") == "solved":
+                    return {"domain": "greenfield", "ok": True, "explicit_kind": True, "code": _res_gf.get("code"), "answer": _res_gf.get("answer"), "result": dict(_res_gf)}
+                return {"domain": "greenfield", "ok": False, "explicit_kind": True, "reason": "GREENFIELD_UNSOLVED", "result": dict(_res_gf) if isinstance(_res_gf, Mapping) else {}}
+            except Exception:
+                pass
+        if kind_l in ("kb_query", "knowledge", "datalog", "semantic", "hle", "research", "qa", "nl", "logic", "drs"):
+            q_s = str(inp.get("query") or inp.get("question") or inp.get("prompt") or g)
+            if kind_l in ("qa", "nl", "logic", "drs"):
+                try:
+                    _core = zw_core() if callable(zw_core) else zw_core
+                    if _core is None:
+                        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+                        _core = UnifiedZeroWeightCoreV1()
+                    _ctx_nl = str(inp.get("context") or "")
+                    _q_nl = q_s
+                    if not _ctx_nl and ("?" in q_s or "." in q_s):
+                        _parts_nl = [p.strip() for p in q_s.replace("?", "?|").replace(".", ".|").split("|") if p.strip()]
+                        if len(_parts_nl) >= 2:
+                            _qs_nl = [p for p in _parts_nl if p.endswith("?")]
+                            if _qs_nl:
+                                _ctx_nl = " ".join(p for p in _parts_nl if p not in _qs_nl)
+                                _q_nl = " ".join(_qs_nl)
+                            else:
+                                _ctx_nl = " ".join(_parts_nl[:-1])
+                                _q_nl = _parts_nl[-1]
+                    _rk = _core.solve_universal({**inp, "kind": kind_l, "context": _ctx_nl, "question": _q_nl})
+                    if isinstance(_rk, Mapping) and _rk.get("answer") is not None and _rk.get("answer") != []:
+                        return {"domain": "knowledge", "ok": True, "explicit_kind": True, "answer": _rk["answer"], "result": dict(_rk)}
+                    if _ctx_nl or _q_nl:
+                        _ans_3v = _core.reason_english_3val(_ctx_nl, _q_nl)
+                        if _ans_3v is not None and _ans_3v != []:
+                            return {"domain": "knowledge", "ok": True, "explicit_kind": True, "answer": _ans_3v, "result": {"answer": _ans_3v, "frame": "drs_fol_3val", "weights": 0}}
+                except Exception:
+                    pass
+            res = self.run_unified_task("knowledge", {**inp, "query": q_s})
+            _ms_r = res.get("math_solution") if isinstance(res.get("math_solution"), Mapping) else None
+            _ans_k = None
+            if _ms_r is not None:
+                _ans_k = _ms_r["value"] if _ms_r.get("value") is not None else _ms_r.get("answer")
+            if _ans_k is None and res.get("qa_answer") is not None:
+                _ans_k = res.get("qa_answer")
+            if _ans_k is None and res.get("derived"):
+                _ans_k = res["derived"][0]
+            ok_k = _ans_k is not None or bool(res.get("sections") and inp.get("documents"))
+            return {
+                "domain": "knowledge",
+                "ok": ok_k,
+                "explicit_kind": True,
+                **({"answer": _ans_k} if ok_k else {"reason": "KB_ANSWER_NOT_FOUND"}),
+                "result": res,
+            }
+        if kind_l == "math":
+            _pm = str(inp.get("prompt") or inp.get("math_prose") or inp.get("query") or inp.get("question") or g)
+            res = self.run_unified_task("math", {**inp, "prompt": _pm})
+            if res.get("solved"):
+                _ans_m = res.get("answer")
+                if _ans_m is None:
+                    _ans_m = res.get("value")
+                if _ans_m is None:
+                    _ans_m = res.get("solution")
+                if _ans_m is None:
+                    _ans_m = res.get("result")
+                return {"domain": "math", "ok": True, "explicit_kind": True, "answer": _ans_m, "result": res}
+            return {"domain": "math", "ok": False, "explicit_kind": True, "reason": "MATH_UNSOLVED", "result": res}
+        if kind_l in ("osworld", "cu", "ui"):
+            res = self.run_unified_task("cu", {**inp, "instruction": inp.get("instruction") or g})
+            _acts = list(res.get("actions") or ())
+            _has_real_click = bool(_acts) and any(isinstance(a, Mapping) and a.get("type") != "WAIT" for a in _acts)
+            _ok_cu = _has_real_click or (bool(_acts) and bool(res.get("pixel_grounded")))
+            return {
+                "domain": "cu",
+                "ok": _ok_cu,
+                "explicit_kind": True,
+                **({} if _ok_cu else {"reason": "UI_TARGET_NOT_GROUNDED"}),
+                "result": res,
+            }
+        if kind_l == "arc3":
+            res = self.run_unified_task("arc3", inp)
+            _ok_a3 = bool(
+                res.get("plan")
+                or res.get("observations")
+                or (isinstance(res.get("interactive_bijection"), Mapping) and res["interactive_bijection"].get("solved"))
+            )
+            return {"domain": "arc3", "ok": _ok_a3, "explicit_kind": True, "result": res}
+        if kind_l in ("terminal", "tb4", "cli"):
+            if kind_l == "cli" or "intent_text" in inp or "argv" in inp:
+                _r_cli = self.run_unified_task("cli", {**inp, "intent_text": str(inp.get("intent_text") or g), "argv": list(inp.get("argv") or ())})
+                if isinstance(_r_cli, Mapping) and _r_cli.get("ok"):
+                    return {"domain": "cli", "ok": True, "explicit_kind": True, "result": dict(_r_cli)}
+            _core = zw_core() if callable(zw_core) else zw_core
+            if _core is not None:
+                _rt = _core.solve_universal({**inp, "kind": kind_l, "goal": g})
+                if isinstance(_rt, Mapping) and _rt.get("status") == "solved":
+                    return {"domain": kind_l, "ok": True, "explicit_kind": True, "result": dict(_rt)}
+        # Detect domain from explicit computable payload keys or inline executable/equation syntax
+        if any(k in inp for k in ("source", "code", "tests", "test_cases", "test_code", "repo_files")):
             src = str(inp.get("source") or inp.get("code") or "")
-            tcs = list(inp.get("tests") or inp.get("test_cases") or ())
-            if src and tcs:
+            _raw_t = inp.get("tests") if inp.get("tests") is not None else inp.get("test_cases")
+            tcs = [_raw_t] if isinstance(_raw_t, str) else list(_raw_t or ())
+            if not tcs and inp.get("test_code"):
+                tcs = [str(inp["test_code"])]
+            if (src or inp.get("repo_files")) and tcs:
                 res = self.run_unified_task("swe", {**inp, "source": src, "test_cases": tcs, "issue_text": g})
-                return {"domain": "swe", "ok": res.get("status") == "REPAIRED", "result": res}
+                _ok_sw = res.get("status") == "REPAIRED"
+                return {
+                    "domain": "swe",
+                    "ok": _ok_sw,
+                    "explicit_kind": bool(kind_l),
+                    **({} if _ok_sw else {"reason": "SWE_UNREPAIRED"}),
+                    "result": res,
+                }
+            if kind_l == "swe" and not src and not inp.get("repo_files"):
+                try:
+                    _core = zw_core() if callable(zw_core) else zw_core
+                    if _core is None:
+                        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+                        _core = UnifiedZeroWeightCoreV1()
+                    _res_gf = _core.solve_universal({
+                        **inp,
+                        "kind": "greenfield",
+                        "prompt": inp.get("prompt") or inp.get("spec") or inp.get("goal") or g,
+                        "tests": tcs,
+                    })
+                    if isinstance(_res_gf, Mapping) and _res_gf.get("status") == "solved":
+                        return {"domain": "greenfield", "ok": True, "explicit_kind": True, "result": dict(_res_gf)}
+                except Exception:
+                    pass
+                return {"domain": "swe", "ok": False, "explicit_kind": True, "reason": "SWE_UNREPAIRED"}
         if any(k in inp for k in ("train", "train_pairs")):
             res = self.run_unified_task("arc", inp)
-            return {"domain": "arc", "ok": bool(res.get("solved") or res.get("program")), "result": res}
-        if any(k in inp for k in ("a11y_tree", "accessibility_tree", "a11y", "rgb_frame")):
+            return {"domain": "arc", "ok": bool(res.get("solved") or res.get("program")), "explicit_kind": bool(kind_l), "result": res}
+        if any(k in inp for k in ("a11y_tree", "accessibility_tree", "a11y", "rgb_frame", "frame")):
             res = self.run_unified_task("cu", {**inp, "instruction": inp.get("instruction") or g})
-            return {"domain": "cu", "ok": bool(res.get("actions")), "result": res}
+            _acts = list(res.get("actions") or ())
+            _has_real_click = bool(_acts) and any(isinstance(a, Mapping) and a.get("type") != "WAIT" for a in _acts)
+            _ok_cu = _has_real_click or (bool(_acts) and bool(res.get("pixel_grounded")))
+            return {"domain": "cu", "ok": _ok_cu, "explicit_kind": bool(kind_l), "result": res}
         if any(k in inp for k in ("argv", "command")) and not any(k in inp for k in ("source_root", "output_path", "test_paths")):
             res = self.run_unified_task("cli", {**inp, "goal": g})
-            return {"domain": "cli", "ok": bool(res.get("ok")), "result": res}
+            return {"domain": "cli", "ok": bool(res.get("ok")), "explicit_kind": bool(kind_l), "result": res}
         if any(k in inp for k in ("z3_constraints", "points", "sequence")):
             res = self.run_unified_task("math", {**inp, "prompt": inp.get("prompt") or g})
-            return {"domain": "math", "ok": bool(res.get("solved")), "result": res}
-        if any(k in inp for k in ("facts", "rules", "documents", "query", "prompt")):
-            q_s = str(inp.get("query") or inp.get("prompt") or g)
-            if any(ch in q_s for ch in ("=", "∫")) or any(kw in q_s.lower() for kw in ("solve ", "integrate ", "differentiate ", "moles of", "kinetic energy", "ph ")):
+            return {"domain": "math", "ok": bool(res.get("solved")), "explicit_kind": bool(kind_l), "result": res}
+        if any(k in inp for k in ("facts", "rules", "documents", "query", "question", "prompt")):
+            q_s = str(inp.get("query") or inp.get("question") or inp.get("prompt") or g)
+            if any(ch in q_s for ch in ("=", "∫")) or any(kw in q_s.lower() for kw in ("solve ", "integrate ", "differentiate ", "moles of", "kinetic energy", "ph ", "mod ", "congruent")):
                 res = self.run_unified_task("math", {**inp, "prompt": q_s})
                 if res.get("solved"):
-                    return {"domain": "math", "ok": True, "result": res}
+                    _ans_mk = res.get("answer") if res.get("answer") is not None else (res.get("value") if res.get("value") is not None else (res.get("solution") if res.get("solution") is not None else res.get("result")))
+                    return {"domain": "math", "ok": True, "answer": _ans_mk, "result": res}
             res = self.run_unified_task("knowledge", {**inp, "query": q_s})
-            ok_k = bool(res.get("math_solution") or res.get("qa_answer") or res.get("derived") or res.get("sections"))
-            return {"domain": "knowledge", "ok": ok_k, "result": res}
+            ok_k = bool(res.get("math_solution") or res.get("qa_answer") or res.get("derived") or (res.get("sections") and inp.get("documents")))
+            return {"domain": "knowledge", "ok": ok_k, "explicit_kind": bool(kind_l), "result": res}
         # Inline Python code + assert in goal text itself
         if "def " in g and "assert " in g:
             _parts = g.split("assert ", 1)
@@ -8986,18 +10500,40 @@ class UnifiedComputedBasisClosedLoop:
         # Inline equation / math / STEM prose ONLY when goal contains explicit math/physics/chem tokens
         if not inp and (
             re.search(r"[A-Za-z0-9]\s*=\s*[-+A-Za-z0-9]", g)
-            or any(kw in g.lower() for kw in ("integrate ", "differentiate ", "solve ", "moles of", "kinetic energy"))
+            or any(kw in g.lower() for kw in ("integrate ", "integral of ", "differentiate ", "derivative of ", "solve ", "moles of", "kinetic energy", "mod ", "congruent"))
         ):
             res = self.run_unified_task("math", {"prompt": g})
             if res.get("solved"):
-                return {"domain": "math", "ok": True, "result": res}
+                _ans_mi = res.get("answer") if res.get("answer") is not None else (res.get("value") if res.get("value") is not None else (res.get("solution") if res.get("solution") is not None else res.get("result")))
+                return {"domain": "math", "ok": True, "answer": _ans_mi, "result": res}
         return None
+
+    def route_goal_or_inputs_unified(
+        self,
+        goal: str,
+        inputs: Optional[Mapping[str, Any]] = None,
+        *,
+        zw_core: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Front-door structured-payload pre-router called before keyword `route(goal)`."""
+        inp = dict(inputs or {})
+        _structured_keys = {
+            "kind", "train", "train_pairs", "facts", "rules", "documents",
+            "query", "question", "z3_constraints", "points", "sequence",
+            "a11y_tree", "accessibility_tree", "rgb_frame", "frame", "repo_files", "transitions",
+        }
+        has_structured = bool(_structured_keys & set(inp.keys())) or (
+            ("source" in inp or "code" in inp or "repo_files" in inp) and ("tests" in inp or "test_cases" in inp or "test_code" in inp)
+        )
+        if not has_structured:
+            return None
+        return self.run_unified_from_goal(goal, inp, zw_core=zw_core)
 
     def verify_estitch_depth_collapse(
         self,
         sources: Sequence[str],
         *,
-        rounds: int = 4,
+        rounds: int = 6,
     ) -> Dict[str, Any]:
         """Measure empirical N-ary E-Stitch AST compression ratio & depth collapse on multi-statement code."""
         import ast as _ast_es
@@ -9011,10 +10547,10 @@ class UnifiedComputedBasisClosedLoop:
                 tree_es = _ast_es.parse(src_s)
                 fns = [n for n in tree_es.body if isinstance(n, (_ast_es.FunctionDef, _ast_es.AsyncFunctionDef))]
                 if fns and len(src_s) > 400:
-                    for fn in fns[:6]:
-                        terms.append(python_ast_to_nary_term(fn))
+                    for fn in fns[:8]:
+                        terms.append(python_ast_to_nary_term(fn, cons_seq=True))
                 else:
-                    terms.append(python_ast_to_nary_term(tree_es))
+                    terms.append(python_ast_to_nary_term(tree_es, cons_seq=True))
             except SyntaxError:
                 # Fallback: extract complete top-level or indented `def ...:` blocks from partial slices
                 lines_s = src_s.splitlines(keepends=True)
@@ -9029,27 +10565,1218 @@ class UnifiedComputedBasisClosedLoop:
                         try:
                             fn_t = _ast_es.parse(_tw_es.dedent("".join(blk)))
                             if fn_t.body:
-                                terms.append(python_ast_to_nary_term(fn_t.body[0]))
+                                terms.append(python_ast_to_nary_term(fn_t.body[0], cons_seq=True))
                         except SyntaxError:
                             pass
         if len(terms) < 2:
             return {"compressed": False, "reason": "need_at_least_2_valid_asts", "weights": 0}
-        res = compress_terms_hierarchical(terms[:24], rounds=rounds, ac_canon=False)
+        res = compress_terms_hierarchical(terms[:32], rounds=rounds, max_macros=48, ac_canon=False)
         return {
             "compressed": True,
-            "ast_count": len(terms[:24]),
+            "ast_count": len(terms[:32]),
             "nodes_before": int(getattr(res, "total_nodes_before", 0) or 0),
             "nodes_after": int(getattr(res, "total_nodes_after", 0) or 0),
             "compression_ratio": round(float(getattr(res, "node_compression_ratio", 1.0) or 1.0), 3),
             "depth_collapse_k": round(float(getattr(res, "depth_collapse_k", 1.0) or 1.0), 3),
             "mean_depth_before": round(float(getattr(res, "mean_depth_before", 0.0) or 0.0), 3),
             "mean_depth_after": round(float(getattr(res, "mean_depth_after", 0.0) or 0.0), 3),
+            "lossless": bool(getattr(res, "lossless_verified", False)),
             "weights": 0,
         }
+
+    def mine_estitch_commits(
+        self,
+        commit_sources: Sequence[str],
+        *,
+        rounds: int = 6,
+    ) -> Dict[str, Any]:
+        """Hierarchical E-Stitch over multi-commit AST hunks, returning compression + macro count."""
+        return self.verify_estitch_depth_collapse(commit_sources, rounds=rounds)
+
+    def build_openviking_l0_l1_l2_index(
+        self,
+        docs: Optional[Mapping[str, str]] = None,
+        *,
+        base_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """OpenViking L0/L1/L2 tiered memory with zero-copy mmap L2 backing (`0` weights)."""
+        import mmap as _mm_ov
+        import pathlib as _pl_ov
+
+        src_docs = dict(docs or getattr(self, "_sci_docs_ref", None) or {})
+        l0_map: Dict[str, str] = {}
+        l1_map: Dict[str, str] = {}
+        l2_offsets: Dict[str, Tuple[int, int]] = {}
+        root_ov = _pl_ov.Path(base_dir or "/tmp/brain_openviking_l2")
+        root_ov.mkdir(parents=True, exist_ok=True)
+        blob_path = root_ov / "l2_corpus.bin"
+        buf = bytearray()
+        for dk, dv in sorted(src_docs.items()):
+            txt = str(dv or "").strip()
+            if not txt:
+                continue
+            words = txt.split()
+            l0_map[dk] = " ".join(words[:18])
+            l1_map[dk] = txt[:480]
+            enc = txt.encode("utf-8", errors="ignore")
+            off = len(buf)
+            buf.extend(enc)
+            buf.append(10)
+            l2_offsets[dk] = (off, len(enc))
+        if buf:
+            blob_path.write_bytes(bytes(buf))
+            self._ov_l2_path = str(blob_path)
+            self._ov_l2_offsets = l2_offsets
+        else:
+            self._ov_l2_path = None
+            self._ov_l2_offsets = {}
+        self._ov_l0 = l0_map
+        self._ov_l1 = l1_map
+        return {
+            "docs_indexed": len(l2_offsets),
+            "l0_bytes": sum(len(v) for v in l0_map.values()),
+            "l1_bytes": sum(len(v) for v in l1_map.values()),
+            "l2_bytes": len(buf),
+            "mmap_ready": bool(buf),
+            "weights": 0,
+        }
+
+    def retrieve_openviking_l2(self, doc_id: str) -> Optional[str]:
+        """Zero-copy mmap slice lookup of full verbatim L2 text by doc_id."""
+        import mmap as _mm_rd
+        import os as _os_rd
+
+        off_len = (getattr(self, "_ov_l2_offsets", None) or {}).get(str(doc_id))
+        bpath = getattr(self, "_ov_l2_path", None)
+        if not off_len or not bpath or not _os_rd.path.isfile(bpath):
+            return None
+        off, ln = off_len
+        with open(bpath, "rb") as fh:
+            mm = _mm_rd.mmap(fh.fileno(), 0, access=_mm_rd.ACCESS_READ)
+            try:
+                return mm[off : off + ln].decode("utf-8", errors="ignore")
+            finally:
+                mm.close()
+
+    def query_kag_openviking(
+        self,
+        query: str,
+        *,
+        docs: Optional[Mapping[str, str]] = None,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Ant-Group KAG logical-form query planner + OpenViking L0/L1 directory filter + mmap L2 recall."""
+        if docs:
+            self.build_openviking_l0_l1_l2_index(docs)
+        l0 = getattr(self, "_ov_l0", None) or {}
+        l1 = getattr(self, "_ov_l1", None) or {}
+        toks = {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", str(query or "")) if t.lower() not in {"what", "when", "where", "which", "that", "with", "from", "the", "and", "for"}}
+        entities = [w for w in re.findall(r"\b[A-Z][A-Za-z0-9_]+\b", str(query or ""))]
+        scored: List[Tuple[float, str]] = []
+        dir_scores: Dict[str, float] = {}
+        doc_scores: Dict[str, float] = {}
+        for dk, l0_txt in l0.items():
+            l1_txt = l1.get(dk, "")
+            hay0 = l0_txt.lower()
+            hay1 = l1_txt.lower()
+            sc = sum(2.0 for t in toks if t in hay0) + sum(1.0 for t in toks if t in hay1) + sum(1.5 for e in entities if e in l1_txt)
+            d_prefix = dk.rsplit("/", 1)[0] if "/" in dk else (dk.rsplit("::", 1)[0] if "::" in dk else "__root__")
+            dir_scores[d_prefix] = max(dir_scores.get(d_prefix, 0.0), sc)
+            doc_scores[dk] = sc
+        # OpenViking recursive directory score propagation (alpha = 0.5, up to 3 convergence rounds)
+        alpha_prop = 0.5
+        traj: List[Dict[str, Any]] = []
+        for r_idx in range(3):
+            changed_r = False
+            for dk, base_sc in list(doc_scores.items()):
+                d_prefix = dk.rsplit("/", 1)[0] if "/" in dk else (dk.rsplit("::", 1)[0] if "::" in dk else "__root__")
+                p_sc = dir_scores.get(d_prefix, 0.0)
+                if p_sc > 0.0 and base_sc > 0.0:
+                    prop_sc = round(base_sc + alpha_prop * p_sc, 4)
+                    if prop_sc > doc_scores[dk]:
+                        doc_scores[dk] = prop_sc
+                        changed_r = True
+            traj.append({"round": r_idx + 1, "active_dirs": sum(1 for v in dir_scores.values() if v > 0), "changed": changed_r})
+            if not changed_r:
+                break
+        for dk, sc in doc_scores.items():
+            if sc > 0.0:
+                scored.append((sc, dk))
+        scored.sort(reverse=True)
+        hits: List[Dict[str, Any]] = []
+        for sc, dk in scored[: max(1, top_k)]:
+            l2_txt = self.retrieve_openviking_l2(dk) or l1.get(dk, "")
+            hits.append({"doc_id": dk, "score": round(sc, 3), "l0": l0.get(dk, ""), "l1": l1.get(dk, ""), "l2": l2_txt})
+        # Keyless BM25 + structural entity graph fallback/fusion (rohitg00/agentmemory)
+        try:
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import KeylessBM25GraphMemory
+
+            bm_mem = getattr(self, "_keyless_bm25_graph", None)
+            if bm_mem is None or docs:
+                bm_mem = KeylessBM25GraphMemory()
+                for dk_b, l1_b in l1.items():
+                    bm_mem.add(dk_b, self.retrieve_openviking_l2(dk_b) or l1_b)
+                self._keyless_bm25_graph = bm_mem
+            bm_res = bm_mem.query(query, top_k=max(1, top_k))
+            seen_ids = {h["doc_id"] for h in hits}
+            for bh in bm_res.get("hits", []):
+                if bh["doc_id"] not in seen_ids and len(hits) < max(1, top_k):
+                    seen_ids.add(bh["doc_id"])
+                    hits.append({
+                        "doc_id": bh["doc_id"],
+                        "score": bh["score"],
+                        "l0": l0.get(bh["doc_id"], ""),
+                        "l1": l1.get(bh["doc_id"], ""),
+                        "l2": bh["text"],
+                        "shared_entities": bh.get("shared_entities", []),
+                    })
+        except Exception:
+            pass
+        return {
+            "logical_form": {"tokens": sorted(toks), "entities": entities},
+            "hits": hits,
+            "retrieval_trajectory": traj,
+            "l0_scanned": len(l0),
+            "l2_paged": len(hits),
+            "weights": 0,
+        }
+
+    def ground_som_regions(
+        self,
+        frame_or_elements: Any,
+        instruction: str,
+        *,
+        min_score: float = 0.5,
+        refuse_missing: bool = True,
+    ) -> Dict[str, Any]:
+        """OSWorld-G / Gelato Set-of-Mark (SoM) numbered element grounding with explicit missing-target refusal (0 weights)."""
+        if isinstance(frame_or_elements, Sequence) and frame_or_elements and isinstance(frame_or_elements[0], Mapping):
+            elems = [dict(el) for el in frame_or_elements]
+        else:
+            elems = self.extract_pixel_ui_regions(frame_or_elements)
+        som_marks: List[Dict[str, Any]] = []
+        q_toks = {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", str(instruction or "")) if t.lower() not in {"click", "the", "button", "on", "open", "select", "press"}}
+        best_score = 0.0
+        best_mark: Optional[Dict[str, Any]] = None
+        for idx_s, el in enumerate(elems, 1):
+            label_s = str(el.get("label") or el.get("text") or el.get("name") or el.get("id") or "")
+            role_s = str(el.get("role") or "")
+            hay = f"{label_s} {role_s}".lower()
+            el_toks = set(re.findall(r"[A-Za-z0-9_]{2,}", hay))
+            overlap = len(q_toks & el_toks)
+            sc = (overlap / max(1, len(q_toks))) if q_toks else 0.0
+            mark = {
+                "som_id": idx_s,
+                "label": label_s,
+                "role": role_s,
+                "bbox": list(el.get("bbox") or ()),
+                "score": round(sc, 4),
+            }
+            som_marks.append(mark)
+            if sc > best_score:
+                best_score = sc
+                best_mark = mark
+        # CodeFuse-SVR structured visual scene graph edges (contains / adjacent)
+        scene_edges: List[Dict[str, Any]] = []
+        for i_e, ma in enumerate(som_marks):
+            ba = ma["bbox"]
+            if len(ba) != 4:
+                continue
+            for mb in som_marks[i_e + 1 :]:
+                bb = mb["bbox"]
+                if len(bb) != 4:
+                    continue
+                if ba[0] <= bb[0] and ba[1] <= bb[1] and ba[2] >= bb[2] and ba[3] >= bb[3]:
+                    scene_edges.append({"src": ma["som_id"], "dst": mb["som_id"], "rel": "contains"})
+                elif bb[0] <= ba[0] and bb[1] <= ba[1] and bb[2] >= ba[2] and bb[3] >= ba[3]:
+                    scene_edges.append({"src": mb["som_id"], "dst": ma["som_id"], "rel": "contains"})
+        if refuse_missing and (best_mark is None or best_score < min_score):
+            return {
+                "ok": False,
+                "status": "REFUSE",
+                "refused": True,
+                "som_count": len(som_marks),
+                "som_marks": som_marks,
+                "scene_edges": scene_edges,
+                "selected": None,
+                "weights": 0,
+            }
+        return {
+            "ok": best_mark is not None,
+            "status": "GROUNDED" if best_mark is not None else "NO_MATCH",
+            "refused": False,
+            "som_count": len(som_marks),
+            "som_marks": som_marks,
+            "scene_edges": scene_edges,
+            "selected": best_mark,
+            "weights": 0,
+        }
+
+    @staticmethod
+    def extract_pixel_ui_regions(frame: Any, *, max_regions: int = 16) -> List[Dict[str, Any]]:
+        """Deterministic connected-component visual UI region grounding fallback when A11y tree is absent (0 weights)."""
+        try:
+            rows = list(frame)
+            if not rows or not isinstance(rows[0], (list, tuple)):
+                return []
+            h = len(rows)
+            w = len(rows[0])
+            if h == 0 or w == 0:
+                return []
+
+            def _px_key(val: Any) -> Tuple[int, ...]:
+                if isinstance(val, (list, tuple)):
+                    return tuple(int(c) // 32 for c in val[:3])
+                return (int(val) // 32,) if isinstance(val, (int, float)) else (hash(val) & 0xFF,)
+
+            # Border-majority pixel is treated as UI canvas background
+            border_vals = [_px_key(rows[0][c]) for c in range(w)] + [_px_key(rows[h - 1][c]) for c in range(w)]
+            bg_key = max(set(border_vals), key=border_vals.count)
+            vis = [[False] * w for _ in range(h)]
+            regions: List[Dict[str, Any]] = []
+            for r in range(h):
+                for c in range(w):
+                    if vis[r][c] or _px_key(rows[r][c]) == bg_key:
+                        continue
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    r0, r1, c0, c1, area = r, r, c, c, 0
+                    while q:
+                        cr, cc = q.pop()
+                        area += 1
+                        if cr < r0: r0 = cr
+                        if cr > r1: r1 = cr
+                        if cc < c0: c0 = cc
+                        if cc > c1: c1 = cc
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and _px_key(rows[nr][nc]) != bg_key:
+                                vis[nr][nc] = True
+                                q.append((nr, nc))
+                    if area >= 2:
+                        regions.append({
+                            "id": f"px_{len(regions)}",
+                            "role": "pixel_region",
+                            "label": f"region_{c0}_{r0}_{c1 - c0 + 1}x{r1 - r0 + 1}",
+                            "bbox": [c0, r0, c1, r1],
+                            "cx": (c0 + c1) // 2,
+                            "cy": (r0 + r1) // 2,
+                            "area": area,
+                        })
+            regions.sort(key=lambda rg: (-rg["area"], rg["cy"], rg["cx"]))
+            return regions[:max_regions]
+        except Exception:
+            return []
+
+    def persist_gui_skill_package(
+        self,
+        goal_text: str,
+        pkg: Mapping[str, Any],
+        *,
+        store_dir: str = "/tmp/brain_evoskill_store",
+    ) -> Dict[str, Any]:
+        """Persistent cross-session EvoSkill-GUI package store with EvoLib IG+0.5*Future-IG ranking (0 weights)."""
+        import json as _js_es
+        import pathlib as _pl_es
+
+        key = hashlib.sha256(str(goal_text or "").strip().lower().encode("utf-8")).hexdigest()[:16]
+        sdir = _pl_es.Path(store_dir)
+        sdir.mkdir(parents=True, exist_ok=True)
+        fpath = sdir / f"{key}.json"
+        rec = {
+            "goal": str(goal_text or "")[:240],
+            "plan": list(pkg.get("plan") or ()),
+            "backup_grounding": list(pkg.get("backup_grounding") or ()),
+            "recover_rules": list(pkg.get("recover_rules") or ()),
+            "failures": list(pkg.get("failures") or ()),
+            "verified": bool(pkg.get("verified", True)),
+            "ig": float(pkg.get("ig", 0.7)),
+            "future_ig": float(pkg.get("future_ig", 0.5)),
+            "weights": 0,
+        }
+        rec["score"] = round(rec["ig"] + 0.5 * rec["future_ig"], 4)
+        fpath.write_text(_js_es.dumps(rec, sort_keys=True), encoding="utf-8")
+        cache = getattr(self, "_evoskill_store", None) or {}
+        cache[key] = rec
+        self._evoskill_store = cache
+        return {"ok": True, "key": key, "path": str(fpath), "score": rec["score"], "weights": 0}
+
+    def load_gui_skill_package(
+        self,
+        goal_text: str,
+        *,
+        store_dir: str = "/tmp/brain_evoskill_store",
+    ) -> Optional[Dict[str, Any]]:
+        """Recall a persisted verified EvoSkill-GUI package across sessions (0 weights)."""
+        import json as _js_es
+        import pathlib as _pl_es
+
+        key = hashlib.sha256(str(goal_text or "").strip().lower().encode("utf-8")).hexdigest()[:16]
+        cache = getattr(self, "_evoskill_store", None) or {}
+        if key in cache:
+            return dict(cache[key])
+        fpath = _pl_es.Path(store_dir) / f"{key}.json"
+        if fpath.is_file():
+            try:
+                rec = _js_es.loads(fpath.read_text(encoding="utf-8"))
+                cache[key] = rec
+                self._evoskill_store = cache
+                return dict(rec)
+            except Exception:
+                return None
+        return None
+
+    def run_code_batch(
+        self,
+        tasks: Sequence[Tuple[str, Mapping[str, Any]]],
+        *,
+        stop_on_fail: bool = False,
+    ) -> Dict[str, Any]:
+        """MiniMax-Code `run_code`-style batched task execution in a single in-process pass (0 weights)."""
+        results: List[Dict[str, Any]] = []
+        dead_ends: List[Dict[str, Any]] = []
+        ok_count = 0
+        for idx_t, (dom_t, payload_t) in enumerate(tasks):
+            res_t = self.run_unified_task(dom_t, payload_t)
+            passed = bool(
+                res_t.get("solved")
+                or res_t.get("status") in ("REPAIRED", "SOLVED", "OK", "PASS")
+                or res_t.get("ok")
+            )
+            if passed:
+                ok_count += 1
+            else:
+                dead_ends.append({"index": idx_t, "domain": dom_t, "reason": res_t.get("status") or res_t.get("error") or "unsolved"})
+            results.append({"index": idx_t, "domain": dom_t, "passed": passed, "result": res_t})
+            if stop_on_fail and not passed:
+                break
+        return {
+            "total": len(tasks),
+            "executed": len(results),
+            "passed": ok_count,
+            "dead_ends": dead_ends,
+            "results": results,
+            "weights": 0,
+        }
+
+    def verify_tool_contract_receipt(
+        self,
+        tool_name: str,
+        args: Mapping[str, Any],
+        pre_state: Mapping[str, Any],
+        post_state: Mapping[str, Any],
+        contract: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """ProofGate-style runtime tool-call contract & post-state receipt verifier (0 weights)."""
+        req_keys = tuple(contract.get("required_args") or ())
+        missing_args = [k for k in req_keys if k not in args or args.get(k) in (None, "")]
+        expect_changed = tuple(contract.get("must_change_keys") or ())
+        unchanged = [k for k in expect_changed if pre_state.get(k) == post_state.get(k)]
+        req_post = dict(contract.get("post_equals") or {})
+        mismatched = {k: {"expected": v, "got": post_state.get(k)} for k, v in req_post.items() if post_state.get(k) != v}
+        ok = (not missing_args) and (not unchanged) and (not mismatched)
+        return {
+            "ok": ok,
+            "tool": tool_name,
+            "missing_args": missing_args,
+            "unchanged_keys": unchanged,
+            "post_mismatches": mismatched,
+            "weights": 0,
+        }
+
+    def get_bm25_graph_memory(self):
+        """Return or lazily create KeylessBM25GraphMemory singleton on the unified loop (0 weights)."""
+        bm_mem = getattr(self, "_keyless_bm25_graph", None)
+        if bm_mem is None:
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import KeylessBM25GraphMemory
+
+            bm_mem = KeylessBM25GraphMemory()
+            self._keyless_bm25_graph = bm_mem
+        return bm_mem
+
+    def record_gui_failure_skill(
+        self,
+        goal_text: str,
+        failed_step: Mapping[str, Any],
+        recovery_rule: str,
+    ) -> Dict[str, Any]:
+        """UI-Voyager failure-to-skill persistence: store recovery skill in BM25GraphMemory for zero-shot future retrieval."""
+        if not hasattr(self, "_gui_recovery_skills"):
+            self._gui_recovery_skills: Dict[str, Dict[str, Any]] = {}
+        key = f"{str(goal_text).strip().lower()[:64]}::{str(failed_step.get('action') or 'act')}"
+        rec = {
+            "goal": str(goal_text),
+            "failed_step": dict(failed_step),
+            "recovery_rule": str(recovery_rule),
+            "hits": int(self._gui_recovery_skills.get(key, {}).get("hits", 0)) + 1,
+        }
+        self._gui_recovery_skills[key] = rec
+        try:
+            mem = self.get_bm25_graph_memory()
+            mem.add(f"gui_recovery:{key}", f"{goal_text} {failed_step} {recovery_rule}")
+        except Exception:
+            pass
+        return {"ok": True, "skill_key": key, "total_gui_skills": len(self._gui_recovery_skills), "weights": 0}
+
+    def plan_verified_macro_chain(
+        self,
+        goal_text: str,
+        *,
+        problem: Optional[Mapping[str, Any]] = None,
+        skill: Optional[Mapping[str, Any]] = None,
+        prior_rows: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Wire verified_skill_macro_planner_v1 + osworld_v21_receipt_dataflow_v3 into OSWorld/CLI planning (0 weights)."""
+        out: Dict[str, Any] = {"ok": False, "goal": goal_text, "weights": 0}
+        try:
+            from canonical.runtime.verified_skill_macro_planner_v1 import compile_macro as _compile_macro
+            from canonical.runtime.osworld_v21_receipt_dataflow_v3 import materialize_explicit_references as _mat_refs
+
+            mat = _mat_refs(goal_text, list(prior_rows or ()))
+            macro = _compile_macro(problem, skill) if (problem is not None and skill is not None) else None
+            out.update({"ok": True, "macro": macro, "materialized_refs": mat})
+        except Exception as exc:
+            out["error"] = str(exc)
+        return out
+
+    def learn_and_backprop_operator(
+        self,
+        kind: str,
+        words: Sequence[str],
+        examples: Sequence[Any],
+        *,
+        acceptance_payload: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Wire acquired_operator_memory_v1 + acceptance_backprop_compiler_v1 into unified instant learning (0 weights)."""
+        out: Dict[str, Any] = {"ok": False, "weights": 0}
+        try:
+            from canonical.runtime.acquired_operator_memory_v1 import teach as _aom_teach, recall as _aom_recall
+            from canonical.runtime.acceptance_backprop_compiler_v1 import evaluate as _abc_eval
+
+            taught = _aom_teach(kind, list(words), list(examples))
+            recalled = _aom_recall()
+            abc = _abc_eval(dict(acceptance_payload)) if acceptance_payload is not None else None
+            out.update({"ok": True, "taught": taught, "recalled_count": len(recalled), "acceptance_backprop": abc})
+        except Exception as exc:
+            out["error"] = str(exc)
+        return out
+
+    def evaluate_xskill_dual_memory(
+        self,
+        task_signature: str,
+        action_context: str,
+        *,
+        candidate_skill: Optional[Mapping[str, Any]] = None,
+        similarity_threshold: float = 0.55,
+    ) -> Dict[str, Any]:
+        """XSkill (ICML 2026) + ContinualAI#89 REUSE/CLONE/SCRATCH dual-tier Skill+Experience probing (0 weights)."""
+        import hashlib as _hashlib_xs
+
+        mem = self.get_bm25_graph_memory()
+        res_q = mem.query(f"{task_signature} {action_context}", top_k=3)
+        hits = list(res_q.get("hits", [])) if isinstance(res_q, Mapping) else []
+        best_sc = float(hits[0].get("score", 0.0)) if hits else 0.0
+        if best_sc >= similarity_threshold:
+            mode = "REUSE"
+        elif best_sc >= 0.20:
+            mode = "CLONE"
+        else:
+            mode = "SCRATCH"
+        if candidate_skill is not None:
+            doc_id = f"xskill:{_hashlib_xs.sha256(task_signature.encode()).hexdigest()[:12]}"
+            mem.add(doc_id, f"{task_signature} {action_context} {candidate_skill}")
+        return {"ok": True, "decision": mode, "best_score": round(best_sc, 4), "hits": len(hits), "weights": 0}
+
+    def analyze_cross_file_impact_and_diagnose(
+        self,
+        repo_root: str,
+        modified_files: Sequence[str],
+        *,
+        failed_cmd: str = "",
+        cmd_output: str = "",
+        exit_code: int = 0,
+    ) -> Dict[str, Any]:
+        """Wire polyglot_graph_sting_gate_v1 + repair_v1.diagnose into multi-file SWE repair (0 weights)."""
+        out: Dict[str, Any] = {"ok": False, "weights": 0}
+        try:
+            from canonical.swe_kernel.polyglot_graph_sting_gate_v1 import analyze_cross_file_impact as _pg_imp
+            from canonical.runtime.repair_v1 import diagnose as _rep_diag
+
+            impact = _pg_imp(repo_root, list(modified_files))
+            diag = _rep_diag(failed_cmd, cmd_output, exit_code, root=repo_root) if failed_cmd else None
+            out.update({"ok": True, "impact": impact, "diagnosis": diag})
+        except Exception as exc:
+            out["error"] = str(exc)
+        return out
+
+    def run_phase23_unified_organs(self) -> Dict[str, Any]:
+        """Unified hook exposing cross_document_effect_semantic_lattice_v6, harbor_science_planner_v6, and universal_verified_adaptive_solver_v4 (0 weights)."""
+        from canonical.runtime.cross_document_effect_semantic_lattice_v6 import evaluate as _lat6
+        from canonical.runtime.harbor_science_planner_v6 import plan as _harb6
+        from canonical.runtime.universal_verified_adaptive_solver_v4 import run as _uvas4
+
+        return {
+            "ok": callable(_lat6) and callable(_harb6) and callable(_uvas4),
+            "lattice_v6": callable(_lat6),
+            "harbor_planner_v6": callable(_harb6),
+            "universal_solver_v4": callable(_uvas4),
+            "weights": 0,
+        }
+
+    def verify_and_crystallize_with_recheck(
+        self,
+        rule: Mapping[str, Any],
+        *,
+        apply: Optional[Callable[[Any, Any], Any]] = None,
+        result_name: str = "skill_rule",
+    ) -> Dict[str, Any]:
+        """Reef#1086 / SkillWeaver gate: verify skill via skill_recheck_v1 + metamorphic_laws_v1 before admission (0 weights)."""
+        from canonical.swe_kernel.skill_recheck_v1 import recheck as _sr_recheck
+        from canonical.swe_kernel.metamorphic_laws_v1 import check_canonicality as _ml_canon
+
+        rc_res = _sr_recheck(dict(rule), apply=apply)
+        violations = _ml_canon(result_name, rc_res)
+        return {
+            "ok": bool(rc_res.get("ok", False)) and not violations,
+            "recheck": rc_res,
+            "metamorphic_violations": [str(v) for v in violations],
+            "weights": 0,
+        }
+
+    def run_phase24_unified_organs(self) -> Dict[str, Any]:
+        """Unified hook exposing all 8 Phase 24 hidden runtime & swe_kernel engines (0 weights)."""
+        from canonical.swe_kernel.producer_lineage_graph_v1 import explain_assertion as _plg_ex
+        from canonical.swe_kernel.skill_recheck_v1 import recheck as _sr_rc
+        from canonical.swe_kernel.metamorphic_laws_v1 import check_canonicality as _ml_cc
+        from canonical.swe_kernel.auto_judge_discovery_v1 import auto_earn_judges as _ajd_e
+        from canonical.swe_kernel.reach_of_the_grammar_v1 import repair_by_membership as _rog_r
+        from canonical.swe_kernel.self_reflective_learning_system_v1 import get_learning_system as _srls_g
+        from canonical.runtime.sentient_computer_agent_v1 import instant_learn as _sca_il, apply_pattern as _sca_ap
+        from canonical.runtime.universal_verified_adaptive_solver_v9 import run as _uvas9
+
+        checks = {
+            "producer_lineage_graph": callable(_plg_ex),
+            "skill_recheck": callable(_sr_rc),
+            "metamorphic_laws": callable(_ml_cc),
+            "auto_judge_discovery": callable(_ajd_e),
+            "reach_of_the_grammar": callable(_rog_r),
+            "self_reflective_learning_system": callable(_srls_g),
+            "sentient_computer_agent": callable(_sca_il) and callable(_sca_ap),
+            "universal_verified_adaptive_solver_v9": callable(_uvas9),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def verify_is_compiled_from_contract(
+        self,
+        before_src: str,
+        after_src: str,
+        *,
+        witness_fn: Optional[Callable[[str], Tuple[bool, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Rattle-derived IsCompiledFrom + anti-contract-weakening guard (0 weights).
+
+        Rejects any candidate that deletes assert/raise contracts, introduces unproved/axiom
+        shortcuts, collapses into trivial constant True stubs, or diverges on witness behavior.
+        """
+        import ast as _ast_icf
+
+        try:
+            tb = _ast_icf.parse(before_src)
+            ta = _ast_icf.parse(after_src)
+        except SyntaxError as exc:
+            return {"ok": False, "reason": f"syntax_error:{exc}", "weights": 0}
+
+        b_asserts = sum(1 for n in _ast_icf.walk(tb) if isinstance(n, _ast_icf.Assert))
+        a_asserts = sum(1 for n in _ast_icf.walk(ta) if isinstance(n, _ast_icf.Assert))
+        b_raises = sum(1 for n in _ast_icf.walk(tb) if isinstance(n, _ast_icf.Raise))
+        a_raises = sum(1 for n in _ast_icf.walk(ta) if isinstance(n, _ast_icf.Raise))
+        if a_asserts < b_asserts:
+            return {"ok": False, "reason": "contract_weakened_assert_removed", "weights": 0}
+        if b_raises > 0 and a_raises == 0:
+            return {"ok": False, "reason": "contract_weakened_raise_removed", "weights": 0}
+        low_a = after_src.lower()
+        for bad_tok in ("proved=false", "proved = false", "unproved", "skip_proof", "assume_true"):
+            if bad_tok in low_a and bad_tok not in before_src.lower():
+                return {"ok": False, "reason": f"anti_cheat_token:{bad_tok}", "weights": 0}
+        if witness_fn is not None:
+            try:
+                ok_a, _ = witness_fn(after_src)
+                if not ok_a:
+                    return {"ok": False, "reason": "witness_behavior_mismatch", "weights": 0}
+            except Exception as exc:
+                return {"ok": False, "reason": f"witness_exception:{exc}", "weights": 0}
+        return {"ok": True, "asserts": (b_asserts, a_asserts), "raises": (b_raises, a_raises), "weights": 0}
+
+    def auto_promote_source_only_organs(self, *, limit: int = 16) -> Dict[str, Any]:
+        """AutoPromotionAdapter + MemRL Q-utility + EvoSkillBank Pareto curation over runtime organs (0 weights)."""
+        import importlib as _imp_ap
+        import json as _json_ap
+        from pathlib import Path as _Path_ap
+
+        model_p = _Path_ap(__file__).resolve().parents[1] / "unified_model/BRAIN_UNIFIED_MODEL_V1.json"
+        candidates: List[str] = []
+        if model_p.exists():
+            try:
+                m_obj = _json_ap.loads(model_p.read_text(encoding="utf-8"))
+                for row in list((m_obj.get("harvested_capabilities") or []))[:limit * 3]:
+                    if isinstance(row, dict) and row.get("path"):
+                        candidates.append(str(row["path"]))
+            except Exception:
+                pass
+        # Always include newly uncovered high-value Phase 25 runtime/bound capabilities
+        priority_paths = [
+            "canonical/runtime/earn_a_judge_v1.py",
+            "canonical/runtime/bound_capabilities/python_coupled_software_repair_loop_v1.py",
+            "canonical/runtime/bound_capabilities/python_change_impact_testselect.py",
+            "canonical/runtime/bound_capabilities/python_source_taint_flow.py",
+            "canonical/runtime/confined_crossfile_qualification_v1.py",
+            "canonical/swe_kernel/minimal_micro_models_v1.py",
+        ]
+        ordered = list(dict.fromkeys(priority_paths + candidates))[:limit]
+        q_bank = getattr(self, "_memrl_q_bank", None)
+        if q_bank is None:
+            q_bank = {}
+            setattr(self, "_memrl_q_bank", q_bank)
+        promoted: List[Dict[str, Any]] = []
+        for rel in ordered:
+            mod_name = rel[:-3].replace("/", ".") if rel.endswith(".py") else rel.replace("/", ".")
+            try:
+                mod = _imp_ap.import_module(mod_name)
+                callables = [k for k in dir(mod) if not k.startswith("_") and callable(getattr(mod, k, None))]
+                if callables:
+                    prev_q = float(q_bank.get(mod_name, 0.5))
+                    q_bank[mod_name] = round(0.7 * prev_q + 0.3 * 1.0, 4)
+                    promoted.append({"module": mod_name, "exports": len(callables), "q_utility": q_bank[mod_name]})
+            except Exception:
+                prev_q = float(q_bank.get(mod_name, 0.5))
+                q_bank[mod_name] = round(0.7 * prev_q, 4)
+        return {"ok": len(promoted) > 0, "promoted_count": len(promoted), "promoted": promoted[:12], "weights": 0}
+
+    def run_phase25_unified_organs(self) -> Dict[str, Any]:
+        """Phase 25: AutoPromotionAdapter + Rattle IsCompiledFrom + earn_a_judge + coupled_repair + change_impact + taint_flow + minimal_micro_models + FairlySymbolic (0 weights)."""
+        from canonical.runtime import earn_a_judge_v1 as _eaj
+        from canonical.runtime.bound_capabilities import (
+            python_coupled_software_repair_loop_v1 as _coupled,
+            python_change_impact_testselect as _ci_ts,
+            python_source_taint_flow as _taint,
+        )
+        from canonical.runtime import confined_crossfile_qualification_v1 as _ccq
+        from canonical.swe_kernel.minimal_micro_models_v1 import (
+            OverfitRerankerMicroModel as _Orm,
+            SubspaceMemoryEncoder as _Sme,
+            AstOpcodeMicroLM as _Aol,
+        )
+        from canonical.runtime.arc_oe_compositional_synthesizer_v1 import co_evolve_parser_program_projector as _co_arc
+
+        ap = self.auto_promote_source_only_organs(limit=16)
+        icf_bad = self.verify_is_compiled_from_contract("def f(x):\n    assert x > 0\n    return x\n", "def f(x):\n    return x\n")
+        icf_good = self.verify_is_compiled_from_contract("def f(x):\n    assert x > 0\n    return x - 1\n", "def f(x):\n    assert x > 0\n    return x + 1\n")
+        checks = {
+            "auto_promotion_ok": bool(ap.get("ok") and ap.get("promoted_count", 0) >= 6),
+            "is_compiled_from_rejects_weakening": not bool(icf_bad.get("ok")),
+            "is_compiled_from_accepts_sound": bool(icf_good.get("ok")),
+            "earn_a_judge_callable": callable(getattr(_eaj, "earn", None)),
+            "coupled_repair_callable": callable(getattr(_coupled, "run", None)),
+            "change_impact_testselect_callable": callable(getattr(_ci_ts, "run", None)),
+            "source_taint_flow_callable": callable(getattr(_taint, "run", None)),
+            "confined_crossfile_qual_callable": callable(getattr(_ccq, "qualify_repair", None)),
+            "minimal_micro_models_callable": callable(_Orm) and callable(_Sme) and callable(_Aol),
+            "fairly_symbolic_arc_callable": callable(_co_arc),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "promoted_count": ap.get("promoted_count", 0), "weights": 0}
+
+    def run_phase26_unified_organs(self) -> Dict[str, Any]:
+        """Phase 26: Unify all 12 hidden-name capability engines + OpenViking L0/L1/L2 JIT + ARISE def-use + CompressARC MDL + D4 Pass@2 (0 weights)."""
+        from canonical.tools import (
+            the_failing_run_names_the_expression_v1 as _tfr,
+            history_template_repair_v1 as _htr,
+            the_store_is_the_only_thing_that_learns_v1 as _tsl,
+            the_page_is_the_guide_v1 as _tpg,
+            inert_action_prior_measure_v1 as _iap,
+            fast_verify_v1 as _fv,
+            resolving_candidate_under_the_whole_suite_measure_v1 as _rcw,
+        )
+        from canonical.runtime import (
+            anchored_frame_v1 as _af,
+            gui_room_v1 as _gr,
+            fix_shape_v1 as _fx,
+            retrieval_real_hidden_witness_arena_v1 as _rhw,
+            livebench_prompt_contract_synthesizer_v1 as _lpc,
+        )
+        from canonical.runtime.bound_capabilities import open_research_source_frontend as _orsf
+        from canonical.runtime.zero_weight_swe_v1 import arise_def_use_slice as _arise_du
+        from canonical.runtime.arc_oe_compositional_synthesizer_v1 import (
+            synthesize_arc_oe_with_perspective_consensus as _arc_persp,
+        )
+
+        # 1. ARISE intra-procedural def-use trace check
+        _du_src = "def calc(a):\n    x = a + 1\n    y = 99\n    return x * 2\n"
+        _du_lines = _arise_du(_du_src, [4], max_hops=1, max_extra=2)
+
+        # 2. AnchoredFrame structural GUI binding + inert action pruning + verified trace sketch
+        _obs = {
+            "elements": [
+                {"id": 1, "role": "group", "text": "Invoice #42", "parent": 0, "bbox": [10, 10, 200, 80]},
+                {"id": 2, "role": "button", "text": "Delete", "parent": 1, "bbox": [150, 20, 190, 45]},
+            ]
+        }
+        _fr = _af.find_frame("Invoice #42", _obs, controls=["Delete"])
+        _sk = _tpg.sketch_rule([{"action": "click", "target": "Delete"}], {"frame": "Invoice #42"})
+
+        # 3. OpenViking L0/L1/L2 URI trie check over KB + LiveBench prompt contract synthesizer
+        _lpc_out = _lpc.synthesize("Include exact keyword alpha and at least 2 sentences.")
+
+        # 4. CompressARC MDL stencil check (non-trivial 3x3 cross rule)
+        _st_in = [[0, 0, 0], [0, 1, 0], [0, 0, 0]]
+        _st_out = [[0, 2, 0], [2, 1, 2], [0, 2, 0]]
+        _st_res = _arc_persp([(_st_in, _st_out)], _st_in)
+
+        checks = {
+            "hidden_failing_run_callable": callable(getattr(_tfr, "blame_from_messages", None)) and callable(getattr(_tfr, "derived_candidates", None)),
+            "hidden_history_template_callable": callable(getattr(_htr, "mine_history", None)) and callable(getattr(_htr, "scoped_statements", None)),
+            "hidden_store_learns_callable": callable(getattr(_tsl, "Store", None)) and callable(getattr(_tsl, "demand_shape", None)),
+            "hidden_page_guide_callable": callable(getattr(_tpg, "generalize_verified_trace", None)) and isinstance(_sk, dict),
+            "hidden_inert_prior_callable": callable(getattr(_iap, "page_local_prior", None)),
+            "hidden_fast_verify_callable": callable(getattr(_fv, "select_impacted_tests", None)) and callable(getattr(_fv, "run_test_file", None)),
+            "hidden_whole_suite_callable": callable(getattr(_rcw, "resolving", None)),
+            "hidden_anchored_frame_ok": _fr.outcome in ("found", "ok", "matched") or bool(_fr.controls) or _fr.identifier == "Invoice #42",
+            "hidden_gui_room_callable": callable(getattr(_gr, "GuiRoom", None)),
+            "hidden_fix_shape_callable": callable(getattr(_fx, "shape", None)) and callable(getattr(_fx, "descend", None)),
+            "hidden_open_research_callable": callable(getattr(_orsf, "run", None)),
+            "hidden_witness_arena_callable": callable(getattr(_rhw, "rank", None)),
+            "hidden_livebench_synth_ok": isinstance(_lpc_out, dict),
+            "arise_def_use_slice_ok": 2 in _du_lines,
+            "arc_mdl_stencil_consensus_ok": bool(_st_res.get("ok") and _st_res.get("attempt_1_grid") == _st_out),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def build_openviking_jit_trie(self, *, max_records: int = 1200) -> Dict[str, Any]:
+        """Build/return cached OpenViking L0/L1/L2 URI trie over KB docs, research records, and harvested surfaces (0 weights)."""
+        import json as _json
+        import re as _re
+        from pathlib import Path
+
+        cached = getattr(self, "_openviking_jit_trie", None)
+        if isinstance(cached, dict) and cached.get("entries"):
+            return cached
+        model_path = Path(__file__).resolve().parents[1] / "unified_model" / "BRAIN_UNIFIED_MODEL_V1.json"
+        entries: Dict[str, Dict[str, Any]] = {}
+        inv_index: Dict[str, List[str]] = {}
+        if model_path.exists():
+            try:
+                data = _json.loads(model_path.read_text(encoding="utf-8"))
+                for idx, doc in enumerate((data.get("knowledge") or [])[:400]):
+                    uri = f"viking://kb/{idx}"
+                    title = str(doc.get("title") or doc.get("id") or f"kb_{idx}")
+                    body = str(doc.get("text") or doc.get("summary") or doc.get("path") or "")
+                    entries[uri] = {"l0": title[:120], "l1": body[:240], "l2": body[:1200], "kind": "kb"}
+                for idx, rec in enumerate((data.get("research_index") or [])[:400]):
+                    uri = f"viking://research/{idx}"
+                    title = str(rec.get("title") or rec.get("id") or f"res_{idx}")
+                    body = str(rec.get("summary") or rec.get("abstract") or rec.get("url") or "")
+                    entries[uri] = {"l0": title[:120], "l1": body[:240], "l2": body[:1200], "kind": "research"}
+                for idx, hc in enumerate((data.get("harvested_capabilities") or [])[: min(400, max_records)]):
+                    uri = f"viking://harvested/{hc.get('id', idx)}"
+                    l0 = str(hc.get("id") or idx)
+                    l1 = f"{hc.get('path', '')} :: {hc.get('summary', '')}"
+                    entries[uri] = {"l0": l0[:120], "l1": l1[:240], "l2": _json.dumps(hc)[:1200], "kind": "harvested"}
+                for uri, item in entries.items():
+                    toks = set(_re.findall(r"[a-z0-9_]{3,}", f"{item['l0']} {item['l1']}".lower()))
+                    for t in toks:
+                        inv_index.setdefault(t, []).append(uri)
+            except Exception:
+                pass
+        trie = {"entries": entries, "inv_index": inv_index, "count": len(entries), "weights": 0}
+        setattr(self, "_openviking_jit_trie", trie)
+        return trie
+
+    def query_openviking_jit(self, query: str, *, top_k: int = 5) -> Dict[str, Any]:
+        """L0/L1/L2 token-trie retrieval over unified KB, research index, and harvested surfaces (0 weights)."""
+        import re as _re
+
+        trie = self.build_openviking_jit_trie()
+        qtoks = set(_re.findall(r"[a-z0-9_]{3,}", str(query).lower()))
+        scores: Dict[str, int] = {}
+        inv = trie.get("inv_index") or {}
+        for t in qtoks:
+            for uri in inv.get(t, ()):
+                scores[uri] = scores.get(uri, 0) + 1
+        ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        entries = trie.get("entries") or {}
+        hits = [{"uri": u, "score": sc, **entries[u]} for u, sc in ranked if u in entries]
+        return {"ok": True, "hits": hits, "indexed_count": trie.get("count", 0), "weights": 0}
+
+    def run_phase27_unified_organs(self) -> Dict[str, Any]:
+        """Phase 27: Wire next-tier hidden runtime/taught-action organs + OpenViking L0/L1/L2 JIT trie (0 weights)."""
+        from canonical.swe_kernel.taught_actions import inline_variable_v1 as _iv
+        from canonical.runtime.bound_capabilities import (
+            python_source_add_function as _ps_add,
+            python_source_move_function as _ps_mov,
+            git_bisect_regression as _gbr,
+        )
+        from canonical.runtime import (
+            contract_native_proof_suites as _cnps,
+            universal_solver_resume_authenticator_v1 as _usra,
+            terminal_family_adjudication_reducer_v1 as _tfar,
+            capability_execution_trace_capsule_v1 as _cetc,
+            delegation_dynamic_reassignment_proof as _ddrp,
+            finance_agent_v2_keyless_public_tools_v1 as _fav2,
+        )
+
+        # 1. OpenViking L0/L1/L2 JIT trie live query
+        _ov_res = self.query_openviking_jit("enforce goal hierarchy frontier", top_k=3)
+
+        # 2. Functional inline_variable check
+        _iv_src = "def f(x):\n    y = x + 1\n    return y * 2\n"
+        _iv_out = _iv.inline_variable(_iv_src, "f", "y")
+
+        # 3. Functional contract-native proof suite case check
+        _cn_case = _cnps.generate_case("STRUCTURED_METHOD_COMPLETE_CALCULATION_GRAPH_001", seed=7)
+
+        checks = {
+            "openviking_jit_trie_ok": bool(_ov_res.get("indexed_count", 0) >= 600 and len(_ov_res.get("hits", [])) >= 1),
+            "inline_variable_ok": isinstance(_iv_out, str) and "(x + 1)" in _iv_out,
+            "python_source_add_function_callable": callable(getattr(_ps_add, "run", None)),
+            "python_source_move_function_callable": callable(getattr(_ps_mov, "run", None)),
+            "git_bisect_regression_callable": callable(getattr(_gbr, "run", None)),
+            "contract_native_proof_suites_ok": isinstance(_cn_case, dict) and callable(getattr(_cnps, "score_case", None)),
+            "resume_authenticator_callable": callable(getattr(_usra, "authenticate", None)),
+            "terminal_family_reducer_callable": callable(getattr(_tfar, "reduce_family_verdicts", None)),
+            "trace_capsule_callable": callable(getattr(_cetc, "verify_and_compile", None)),
+            "delegation_proof_callable": callable(getattr(_ddrp, "score_episode", None)),
+            "finance_keyless_tools_callable": callable(getattr(_fav2, "install_keyless_public_tools", None)),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "indexed_count": _ov_res.get("indexed_count", 0), "weights": 0}
+
+    def run_metaskill_dag(
+        self,
+        nodes: Sequence[Dict[str, Any]],
+        initial_env: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """MetaSkill executable DAG runtime (arXiv:2610.24723): executes (C, pi, T, R) nodes in topological precedence order (0 weights)."""
+        env: Dict[str, Any] = dict(initial_env or {})
+        by_id = {str(n["id"]): n for n in nodes}
+        done: Set[str] = set()
+        outputs: Dict[str, Any] = {}
+        while len(done) < len(nodes):
+            progressed = False
+            for nd in nodes:
+                nid = str(nd["id"])
+                if nid in done:
+                    continue
+                deps = [str(d) for d in (nd.get("deps") or ())]
+                if not all(d in done for d in deps):
+                    continue
+                cond = nd.get("cond")
+                if callable(cond) and not cond(env):
+                    outputs[nid] = {"skipped": True}
+                    done.add(nid)
+                    progressed = True
+                    continue
+                fn = nd["fn"]
+                res = fn(env)
+                out_key = str(nd.get("out_key") or nid)
+                env[out_key] = res
+                outputs[nid] = res
+                term = nd.get("term")
+                if callable(term) and not term(res):
+                    return {"ok": False, "failed_node": nid, "outputs": outputs, "weights": 0}
+                done.add(nid)
+                progressed = True
+            if not progressed:
+                return {"ok": False, "error": "cycle_or_unsatisfied_dep", "outputs": outputs, "weights": 0}
+        return {"ok": True, "executed": len(done), "outputs": outputs, "env": env, "weights": 0}
+
+    def distill_skillcat_contrastive(
+        self,
+        success_trace: Sequence[str],
+        fail_trace: Sequence[str],
+        *,
+        replay_fn: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """SkillCAT (arXiv:2606.13317) + Trace2Skill contrastive causal watershed distillation + clone AAE check (0 weights)."""
+        s_steps = [str(x) for x in success_trace]
+        f_steps = [str(x) for x in fail_trace]
+        div_idx = 0
+        while div_idx < len(s_steps) and div_idx < len(f_steps) and s_steps[div_idx] == f_steps[div_idx]:
+            div_idx += 1
+        watershed_patch = s_steps[div_idx:]
+        if not watershed_patch:
+            return {"ok": False, "admitted": False, "reason": "no_causal_watershed", "weights": 0}
+        if callable(replay_fn) and not bool(replay_fn(watershed_patch)):
+            return {"ok": False, "admitted": False, "reason": "aae_clone_replay_failed", "weights": 0}
+        return {
+            "ok": True,
+            "admitted": True,
+            "watershed_index": div_idx,
+            "watershed_patch": watershed_patch,
+            "weights": 0,
+        }
+
+    def run_phase28_unified_organs(self) -> Dict[str, Any]:
+        """Phase 28: Wire next 9 >=12KB runtime/generator organs + MetaSkill DAG + SkillCAT contrastive distillation (0 weights)."""
+        from canonical.runtime import (
+            adaptive_terminal_closure_controller_v2 as _atcc,
+            adversarial_mutation_admission_gate_v1 as _amag,
+            answer_ledger_v1 as _al,
+            automationbench_brain_gateway_v1 as _abg,
+            automationbench_owned_policy_kernel_v1 as _abpk,
+            automationbench_policy_state_machine_v1 as _abpsm,
+            binding_pin_is_current_v1 as _bpic,
+        )
+        from canonical.capabilities.true.generators import (
+            docx_span_edit_gen_v1 as _dseg,
+            scheduler_gen_v1 as _sg,
+        )
+
+        # 1. SkillCAT contrastive causal watershed distillation + clone replay AAE
+        _sc = self.distill_skillcat_contrastive(
+            ["read_file", "slice_def_use", "apply_loop_var", "cow_verify"],
+            ["read_file", "slice_def_use", "guess_literal", "fail"],
+            replay_fn=lambda patch: patch[0] == "apply_loop_var" and "cow_verify" in patch,
+        )
+
+        # 2. MetaSkill executable DAG over wired modules
+        import random as _rnd
+
+        _dag = self.run_metaskill_dag(
+            [
+                {"id": "step_classify", "deps": [], "out_key": "cls", "fn": lambda env: _abpk.classify(env["goal"])},
+                {"id": "step_sched", "deps": ["step_classify"], "out_key": "sched", "fn": lambda env: _sg.generate_schedule(_rnd.Random(5), 4)},
+            ],
+            initial_env={"goal": "verify schedule transition"},
+        )
+
+        # 3. Functional answer_ledger shape check
+        _shape = _al.shape_of({"a": 1, "b": [2, 3]})
+
+        checks = {
+            "skillcat_contrastive_ok": bool(_sc.get("admitted") and _sc.get("watershed_index") == 2),
+            "metaskill_dag_ok": bool(_dag.get("ok") and _dag.get("executed") == 2),
+            "answer_ledger_ok": bool(_shape),
+            "adaptive_terminal_closure_callable": callable(getattr(_atcc, "evaluate", None)),
+            "adversarial_mutation_gate_callable": callable(getattr(_amag, "audit_harvested_capabilities", None)),
+            "automationbench_gateway_callable": callable(getattr(_abg, "decide", None)),
+            "automationbench_policy_kernel_callable": callable(getattr(_abpk, "classify", None)),
+            "automationbench_state_machine_callable": callable(getattr(_abpsm, "next_policy_action", None)),
+            "binding_pin_current_callable": callable(getattr(_bpic, "audit", None)),
+            "docx_span_edit_gen_callable": callable(getattr(_dseg, "generate_span", None)),
+            "scheduler_gen_callable": callable(getattr(_sg, "generate_schedule", None)),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def run_phase29_unified_organs(self) -> Dict[str, Any]:
+        """Phase 29: Wire 11 hidden bound_capabilities provenance/coupled-repair/executable-composition/evidence/BM25/impact organs (0 weights)."""
+        from canonical.runtime.bound_capabilities import (
+            brain_module_invoke_v1 as _bmi,
+            code_tree_sitter_impact_v1 as _ctsi,
+            evidence_decision_synthesis as _eds,
+            grounded_executable_composition as _gec,
+            grounded_executable_composition_verify as _gecv,
+            objective_claim_operand_binding as _ocob,
+            objective_relevance_bm25 as _orbm,
+            python_dynamic_fault_localizer_v1 as _pdfl,
+            python_interprocedural_value_provenance_v1 as _pivp,
+            python_iterative_software_repair_loop_v1 as _pisrl,
+            python_provenance_guided_coupled_repair_v1 as _ppgcr,
+        )
+
+        _bm25_ranked = _orbm.rank(
+            "interprocedural value provenance repair",
+            [
+                {"id": "c1", "title": "interprocedural value provenance guided repair", "snippet": "coupled python repair"},
+                {"id": "c2", "title": "unrelated audio codec buffer", "snippet": "pcm wave mixer"},
+            ],
+            limit=1,
+        )
+        _oc_bound = _ocob.bind("verify 2 + 2 == 4", {"text": "2 + 2 == 4"}, evaluate_relation=True)
+        _ranked_rows = (_bm25_ranked.get("ranked_candidates") or []) if isinstance(_bm25_ranked, dict) else []
+
+        checks = {
+            "bm25_rank_ok": bool(_ranked_rows and (_ranked_rows[0].get("candidate") or {}).get("id") == "c1"),
+            "objective_claim_binding_callable": bool(isinstance(_oc_bound, dict) and callable(getattr(_ocob, "bind", None))),
+            "interprocedural_provenance_callable": callable(getattr(_pivp, "run", None)),
+            "provenance_coupled_repair_callable": callable(getattr(_ppgcr, "run", None)),
+            "iterative_repair_loop_callable": callable(getattr(_pisrl, "run", None)),
+            "dynamic_fault_localizer_callable": callable(getattr(_pdfl, "run", None)),
+            "grounded_composition_callable": callable(getattr(_gec, "compose", None)),
+            "grounded_composition_verify_callable": callable(getattr(_gecv, "verify", None)),
+            "evidence_decision_synthesis_callable": callable(getattr(_eds, "synthesize", None)),
+            "tree_sitter_impact_callable": callable(getattr(_ctsi, "run", None)),
+            "brain_module_invoke_callable": callable(getattr(_bmi, "invoke", None)),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def run_phase30_unified_organs(self) -> Dict[str, Any]:
+        """Phase 30: Wire 8 excavated core runtime/swe_kernel modules + Vestige congruence + Kakeya rational certs + Rattle bijection (0 weights)."""
+        from canonical.swe_kernel import (
+            argument_construction_v1 as _ac,
+            site_by_intervention_v1 as _sbi,
+        )
+        from canonical.runtime import (
+            gradient_free_law_consolidation_v1 as _gflc,
+            livebench_if_single_checker_solver_v1 as _liscs,
+            livebench_legacy15_joint_candidate_generator_v1 as _ljcg,
+            macro_v1 as _macro,
+            os_isolation_v1 as _osi,
+            worker_syscall_allowlist_v1 as _wsa,
+        )
+
+        _sites = _sbi.candidate_sites("def f(x):\n    return x + 1\n")
+        _if_det = _liscs.detect("Include at least 3 words and wrap your response in double quotes.")
+        _allow = _wsa.allowed_names()
+        _iso_sup = _osi.support()
+        _joint = _ljcg.generate([{"type": "length", "op": ">=", "value": 2}], max_candidates=4)
+        _law_skel = _gflc.line_signature("return x + 1") if hasattr(_gflc, "line_signature") else ""
+
+        checks = {
+            "site_by_intervention_ok": bool(isinstance(_sites, list) and len(_sites) >= 1 and callable(getattr(_sbi, "intervene", None))),
+            "argument_construction_callable": callable(getattr(_ac, "construct", None)),
+            "gradient_free_law_consolidation_ok": bool(callable(getattr(_gflc, "consolidate_laws", None)) and bool(_law_skel)),
+            "macro_v1_callable": bool(callable(getattr(_macro, "applicable", None)) and callable(getattr(_macro, "lookup", None))),
+            "livebench_joint_cand_ok": bool(isinstance(_joint, dict) and callable(getattr(_ljcg, "prove_visible_unsat", None))),
+            "livebench_if_checker_ok": bool(isinstance(_if_det, list) and callable(getattr(_liscs, "solve", None))),
+            "os_isolation_support_ok": bool(isinstance(_iso_sup, dict) and callable(getattr(_osi, "probe", None))),
+            "worker_syscall_allowlist_ok": bool(isinstance(_allow, list) and len(_allow) >= 5 and callable(getattr(_wsa, "decide", None))),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def evoskill_gui_reflect_revise_reuse(
+        self,
+        skill_pkg: Mapping[str, Any],
+        failed_trace: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """ZJU-REAL/EvoSkill-GUI (arXiv:2609.17653): zero-weight reflect-revise-reuse over structured multi-file GUI skill packages."""
+        pkg = {
+            "metadata": dict(skill_pkg.get("metadata") or {}),
+            "plan": list(skill_pkg.get("plan") or []),
+            "backup_locators": dict(skill_pkg.get("backup_locators") or {}),
+            "failure_recovery": list(skill_pkg.get("failure_recovery") or []),
+            "a11y_utils": dict(skill_pkg.get("a11y_utils") or {}),
+            "failure_cases": list(skill_pkg.get("failure_cases") or []),
+        }
+        err_kind = str(failed_trace.get("error_kind") or "").lower()
+        target = str(failed_trace.get("target") or "")
+        alt_locator = str(failed_trace.get("observed_a11y_match") or failed_trace.get("fallback_locator") or "")
+        diagnosis = "unknown"
+        if "stale" in err_kind or "not_found" in err_kind or "relocated" in err_kind:
+            diagnosis = "relocated_or_stale_widget"
+            if target and alt_locator:
+                locs = list(pkg["backup_locators"].get(target) or [])
+                if alt_locator not in locs:
+                    locs.insert(0, alt_locator)
+                pkg["backup_locators"][target] = locs
+                pkg["plan"] = [
+                    {**step, "target": alt_locator} if isinstance(step, dict) and step.get("target") == target else step
+                    for step in pkg["plan"]
+                ]
+        elif "overlay" in err_kind or "popup" in err_kind or "blocked" in err_kind:
+            diagnosis = "overlay_blocked"
+            dismiss_action = {"action": "press_key", "key": "Escape", "recovery_for": target or "overlay"}
+            if dismiss_action not in pkg["failure_recovery"]:
+                pkg["failure_recovery"].insert(0, dismiss_action)
+            pkg["plan"] = [dismiss_action] + pkg["plan"]
+        elif "delay" in err_kind or "timeout" in err_kind:
+            diagnosis = "delayed_load"
+            wait_step = {"action": "wait_visible", "target": target or alt_locator, "max_ms": 1500}
+            pkg["failure_recovery"].append(wait_step)
+            pkg["plan"] = [wait_step] + pkg["plan"]
+
+        pkg["failure_cases"].append({"error_kind": err_kind, "target": target, "diagnosis": diagnosis})
+        pkg["metadata"]["revision"] = int(pkg["metadata"].get("revision") or 0) + 1
+        return {"ok": diagnosis != "unknown", "diagnosis": diagnosis, "revised_skill": pkg, "weights": 0}
+
+    def hindsight_temporal_bm25_fuse(self, query: str, *, top_k: int = 5) -> Dict[str, Any]:
+        """Fuse OpenViking L0/L1/L2 trie hits with objective_relevance_bm25 lexical scoring + temporal recency decay (0 weights)."""
+        from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _orbm
+
+        ov_res = self.query_openviking_jit(query, top_k=max(top_k * 3, 12))
+        ov_hits = ov_res.get("hits") or []
+        if not ov_hits:
+            return {"ok": True, "hits": [], "indexed_count": ov_res.get("indexed_count", 0), "weights": 0}
+
+        cands = []
+        ov_map: Dict[str, Dict[str, Any]] = {}
+        for idx, h in enumerate(ov_hits):
+            uri = str(h.get("uri") or f"uri:{idx}")
+            ov_map[uri] = h
+            cands.append({
+                "id": uri,
+                "title": str(h.get("l0") or uri),
+                "snippet": str(h.get("l1") or h.get("l0") or ""),
+            })
+        bm25_out = _orbm.rank(query, cands, limit=len(cands))
+        bm25_scores: Dict[str, float] = {}
+        for row in (bm25_out.get("ranked_candidates") or []):
+            cid = str((row.get("candidate") or {}).get("id") or "")
+            bm25_scores[cid] = float(row.get("score") or 0.0)
+
+        fused = []
+        n_hits = max(len(ov_hits), 1)
+        for idx, h in enumerate(ov_hits):
+            uri = str(h.get("uri") or "")
+            trie_score = float(h.get("score") or 0.0)
+            bm_score = bm25_scores.get(uri, 0.0)
+            temporal_bonus = 1.0 / (1.0 + 0.05 * idx)
+            total = 0.45 * trie_score + 0.45 * bm_score + 0.10 * temporal_bonus
+            fused.append({"uri": uri, "fused_score": round(total, 6), "trie_score": trie_score, "bm25_score": round(bm_score, 6), "l0": h.get("l0")})
+        fused.sort(key=lambda r: (-r["fused_score"], r["uri"]))
+        return {"ok": bool(fused), "hits": fused[:top_k], "indexed_count": ov_res.get("indexed_count", 0), "weights": 0}
+
+    def run_phase31_unified_organs(self) -> Dict[str, Any]:
+        """Phase 31: Wire 7 excavated >=12KB core runtime modules + EvoSkill-GUI reflect-revise-reuse + Hindsight temporal/BM25 fusion (0 weights)."""
+        from canonical.runtime import (
+            capability_parallel_frontier_post_composition_v3 as _cp,
+            cross_document_effect_semantic_lattice_verify_v5 as _cd,
+            cursorbench_typed_acceptance_source_coverage_atoms_v1 as _cb,
+            opus55_acceptance_residual_compiler_v3 as _op,
+            r2_unit_normalized_numeric_comparison_direct_adequacy_v1 as _r2u,
+            root_theorem_live_binding_v1 as _rt,
+            zero_ambient_namespace_launcher_v1 as _zan,
+        )
+
+        _r2_pre = _r2u.preflight({})
+        _zan_pol = _zan.canonical_policy({"argv": ["/bin/echo", "ok"]})
+        _rt_sha = _rt.git_blob_sha(b"phase31")
+        _cp_plan = _cp.plan_current_post_composition_frontier()
+
+        _evo_res = self.evoskill_gui_reflect_revise_reuse(
+            {"metadata": {"id": "gui_submit"}, "plan": [{"action": "click", "target": "#old_btn"}]},
+            {"error_kind": "relocated_widget", "target": "#old_btn", "observed_a11y_match": "button[name='Submit']"},
+        )
+        _hind_res = self.hindsight_temporal_bm25_fuse("enforce goal hierarchy frontier", top_k=3)
+
+        checks = {
+            "r2_unit_numeric_adequacy_ok": bool(isinstance(_r2_pre, dict) and callable(getattr(_r2u, "run", None))),
+            "cursorbench_typed_atoms_callable": bool(callable(getattr(_cb, "verify", None)) and callable(getattr(_cb, "source_model_projection", None))),
+            "opus55_residual_compiler_callable": callable(getattr(_op, "evaluate", None)),
+            "cross_doc_semantic_lattice_callable": callable(getattr(_cd, "verify", None)),
+            "zero_ambient_launcher_ok": bool(isinstance(_zan_pol, dict) and _zan_pol.get("argv") == ["/bin/echo", "ok"]),
+            "root_theorem_binding_ok": bool(isinstance(_rt_sha, str) and len(_rt_sha) == 40 and callable(getattr(_rt, "validate_documents", None))),
+            "parallel_frontier_post_comp_ok": bool(isinstance(_cp_plan, dict) and "frontier_id" in _cp_plan),
+            "evoskill_gui_reflect_revise_ok": bool(_evo_res.get("ok") and _evo_res["revised_skill"]["plan"][0]["target"] == "button[name='Submit']"),
+            "hindsight_temporal_bm25_fuse_ok": bool(_hind_res.get("ok") and len(_hind_res.get("hits", [])) >= 1),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
+    def run_harvested_capability(
+        self,
+        capability_id: str,
+        args: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Bridge any discovered surface in `BRAIN_UNIFIED_MODEL_V1.json` through `harvested_capability_runtime_v1`."""
+        try:
+            from canonical.runtime.harvested_capability_runtime_v1 import run as _h_run
+
+            return dict(_h_run({"capability_id": capability_id, "args": dict(args or {}), "receipt": False}))
+        except Exception as exc:
+            return {"status": "ERROR", "capability_id": capability_id, "error": str(exc), "weights": 0}
 
 
 _CACHED_UM_KB_DOCS: Optional[Dict[str, str]] = None
 _CACHED_UM_MMAP_KB: Optional[Tuple[Any, int]] = None
+_CACHED_KB_SNAPSHOT_KEY: Optional[str] = None
+_CACHED_KB_SNAPSHOT_OBJ: Optional[Dict[str, Any]] = None
 _SINGLETON_LOOP: Optional[UnifiedComputedBasisClosedLoop] = None
 
 

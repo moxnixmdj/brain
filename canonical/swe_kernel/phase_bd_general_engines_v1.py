@@ -1645,10 +1645,21 @@ def bd_diagnose_cli_multi(
                 "suggested_command": f"install or add {cmd} to PATH",
             })
         elif "no such file or directory" in low or "filenotfounderror:" in low or "enoent" in low:
-            fp = _extract_quoted_token(ln, "No such file or directory:")
+            fp = ""
+            if "No such file or directory:" in ln:
+                tail_ns = ln.rsplit("No such file or directory:", 1)[1].strip()
+                if tail_ns and tail_ns[0] in ("'", '"'):
+                    end_ns = tail_ns.find(tail_ns[0], 1)
+                    fp = tail_ns[1:end_ns] if end_ns > 1 else tail_ns.strip("'\"")
+                elif tail_ns:
+                    cand_fp = tail_ns.split()[0].strip(":,;'\"")
+                    if not cand_fp.startswith("["):
+                        fp = cand_fp
             if not fp:
+                fp = _extract_quoted_token(ln, "No such file or directory:")
+            if not fp or fp.startswith("["):
                 parts = [p.strip() for p in ln.split(":")]
-                fp = parts[-2] if len(parts) >= 2 else ""
+                fp = next((p.strip("'\" ") for p in reversed(parts) if p.strip() and not p.strip().startswith("[") and "no such file" not in p.lower()), "")
             _add_diag({
                 "tool": "posix",
                 "kind": "file_not_found",

@@ -62,6 +62,7 @@ from canonical.runtime.zero_weight_swe_v1 import (
     ObsEGraph,
     RepoSymbolGraph,
     ast_equivalent,
+    ast_equivalent_any,
     repair_historical_project,
     closed_loop_repair_file,
     induce_conditional_guard,
@@ -389,7 +390,7 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
             if any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands):
                 rfp_dev_small_exact += 1
                 rfp_dev_small_ast += 1
-            elif any(ast_equivalent(cs, a) for cs, _, _ in cands):
+            elif ast_equivalent_any([cs for cs, _, _ in cands], a):
                 rfp_dev_small_ast += 1
 
     # LOCKED BLIND split (never inspected or fit!)
@@ -411,7 +412,7 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
             cands = miner.generate_candidates(b, target_lines=hunk_lines[:16], max_candidates=120)
             norm_a = re.sub(r"\s+\n", "\n", a.strip())
             matched_str = any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands)
-            matched_ast = matched_str or any(ast_equivalent(cs, a) for cs, _, _ in cands)
+            matched_ast = matched_str or ast_equivalent_any([cs for cs, _, _ in cands], a)
             if matched_str:
                 rfp_blind_exact += 1
                 if is_small:

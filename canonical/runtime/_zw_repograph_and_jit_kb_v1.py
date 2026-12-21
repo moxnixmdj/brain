@@ -2753,29 +2753,49 @@ class InstantJITKnowledgeEngine:
         py_files: Sequence[Any],
         timeout_s: float = 10.0,
     ) -> Optional[bool]:
-        """CoW `os.fork()` zygote runner for both `pytest` and `unittest` (supports `-B -m`)."""
+        """CoW `os.fork()` zygote runner for `pytest`, `unittest`, and `-c` inline runners (supports `-B`)."""
         import os as _os
         import sys as _sys
-        if not hasattr(_os, "fork") or len(effective_cmd) < 3 or "-m" not in effective_cmd[1:4]:
+        if not hasattr(_os, "fork") or len(effective_cmd) < 3:
             return None
-        _m_idx = list(effective_cmd).index("-m")
-        if _m_idx + 1 >= len(effective_cmd):
+        _cmd_list = list(effective_cmd)
+        _is_c = "-c" in _cmd_list[1:4]
+        _is_m = "-m" in _cmd_list[1:4]
+        if not _is_c and not _is_m:
             return None
-        _runner = effective_cmd[_m_idx + 1]
-        if _runner not in ("pytest", "unittest"):
-            return None
-        _args = list(effective_cmd[_m_idx + 2:])
+        _runner = ""
+        _args: List[str] = []
+        _inline_code_obj = None
         _mod_obj = None
-        if _runner == "pytest":
+        if _is_c:
+            _c_idx = _cmd_list.index("-c")
+            if _c_idx + 1 >= len(_cmd_list):
+                return None
+            _runner = "-c"
+            _code_str = str(_cmd_list[_c_idx + 1])
+            _args = _cmd_list[_c_idx + 2:]
             try:
-                import pytest as _mod_obj
-            except Exception:
+                _inline_code_obj = compile(_code_str, "<cow_inline_runner>", "exec")
+            except SyntaxError:
                 return None
         else:
-            try:
-                import unittest as _mod_obj
-            except Exception:
+            _m_idx = _cmd_list.index("-m")
+            if _m_idx + 1 >= len(_cmd_list):
                 return None
+            _runner = _cmd_list[_m_idx + 1]
+            if _runner not in ("pytest", "unittest"):
+                return None
+            _args = _cmd_list[_m_idx + 2:]
+            if _runner == "pytest":
+                try:
+                    import pytest as _mod_obj
+                except Exception:
+                    return None
+            else:
+                try:
+                    import unittest as _mod_obj
+                except Exception:
+                    return None
         _root_stems = {getattr(p, "stem", "") for p in py_files}
         r_fd, w_fd = _os.pipe()
         pid = _os.fork()
@@ -2783,11 +2803,11 @@ class InstantJITKnowledgeEngine:
             try:
                 import io as _io_ut
                 import signal as _sig
-                _sig.alarm(max(1, int(timeout_s) + 1))
+                _sig.setitimer(_sig.ITIMER_REAL, max(0.25, float(timeout_s)))
                 _os.chdir(str(root))
                 if str(root) not in _sys.path:
                     _sys.path.insert(0, str(root))
-                if _runner == "unittest":
+                if _runner in ("unittest", "-c"):
                     _root_res = str(root.resolve())
                     for _mn, _m in list(_sys.modules.items()):
                         _mf = getattr(_m, "__file__", None) or ""
@@ -2797,7 +2817,12 @@ class InstantJITKnowledgeEngine:
                 _os.dup2(devnull, 1)
                 _os.dup2(devnull, 2)
                 _os.close(devnull)
-                if _runner == "pytest":
+                if _runner == "-c":
+                    _sys.argv = ["-c"] + _args
+                    _ns_c: Dict[str, Any] = {"__name__": "__main__", "__file__": "<string>"}
+                    exec(_inline_code_obj, _ns_c, _ns_c)
+                    _os.write(w_fd, b"1")
+                elif _runner == "pytest":
                     rc = int(_mod_obj.main(_args))
                     _os.write(w_fd, b"1" if rc == 0 else b"0")
                 else:
@@ -4144,3 +4169,120 @@ def build_visual_scene_graph(
         "edges": edges[:192],
         "weights": 0,
     }
+
+
+class KeylessBM25GraphMemory:
+    """AgentMemory (rohitg00/agentmemory) keyless BM25 + structural entity graph fusion (0 weights).
+
+    Combines pure-Python Okapi BM25 lexical scoring with an entity co-occurrence graph
+    and 1-hop associative neighbor propagation for strict multi-hop JIT recall without embeddings.
+    """
+
+    def __init__(self, *, k1: float = 1.5, b: float = 0.75) -> None:
+        self.k1 = float(k1)
+        self.b = float(b)
+        self.docs: dict[str, str] = {}
+        self.doc_tf: dict[str, Counter[str]] = {}
+        self.doc_len: dict[str, int] = {}
+        self.df: Counter[str] = Counter()
+        self.postings: dict[str, set[str]] = defaultdict(set)
+        self.entity_docs: dict[str, set[str]] = defaultdict(set)
+        self.doc_entities: dict[str, set[str]] = defaultdict(set)
+        self.adj: dict[str, Counter[str]] = defaultdict(Counter)
+        self._total_len: int = 0
+
+    @staticmethod
+    def _extract_entities(text: str) -> set[str]:
+        ents: set[str] = set()
+        for m in re.findall(r"\b(?:[A-Z][A-Za-z0-9_]{1,}|[a-z_]+_[a-z0-9_]+)\b", text or ""):
+            ents.add(m.lower())
+        return ents
+
+    def add(self, doc_id: str, text: str, *, extra_entities: Sequence[str] = ()) -> None:
+        did = str(doc_id)
+        txt = str(text or "")
+        if did in self.docs:
+            old_tf = self.doc_tf.get(did) or Counter()
+            for t in old_tf:
+                self.df[t] = max(0, self.df[t] - 1)
+                self.postings[t].discard(did)
+            self._total_len = max(0, self._total_len - self.doc_len.get(did, 0))
+            for ent in self.doc_entities.get(did, ()):
+                self.entity_docs[ent].discard(did)
+        toks = _ident_tokens(txt)
+        tf = Counter(toks)
+        self.docs[did] = txt
+        self.doc_tf[did] = tf
+        self.doc_len[did] = len(toks)
+        self._total_len += len(toks)
+        for t in tf:
+            self.df[t] += 1
+            self.postings[t].add(did)
+        ents = self._extract_entities(txt) | {str(e).lower() for e in extra_entities if str(e).strip()}
+        self.doc_entities[did] = ents
+        ent_list = sorted(ents)[:16]
+        for e in ent_list:
+            self.entity_docs[e].add(did)
+        for i in range(len(ent_list)):
+            ei = ent_list[i]
+            for j in range(i + 1, len(ent_list)):
+                ej = ent_list[j]
+                self.adj[ei][ej] += 1
+                self.adj[ej][ei] += 1
+
+    def query(self, query_text: str, *, top_k: int = 5) -> dict[str, Any]:
+        n_docs = len(self.docs)
+        if n_docs == 0:
+            return {"hits": [], "graph_entities": [], "weights": 0}
+        q_toks = list(dict.fromkeys(_ident_tokens(str(query_text or ""))))
+        q_ents = self._extract_entities(str(query_text or ""))
+        avg_dl = max(1.0, self._total_len / max(1, n_docs))
+
+        # BM25 lexical scores
+        bm25_scores: dict[str, float] = defaultdict(float)
+        cand_docs: set[str] = set()
+        for t in q_toks:
+            cand_docs.update(self.postings.get(t, ()))
+        for e in q_ents:
+            cand_docs.update(self.entity_docs.get(e, ()))
+
+        # 1-hop structural entity graph expansion (PPR-like associative bridge)
+        expanded_ents: dict[str, float] = {e: 1.0 for e in q_ents}
+        for e in q_ents:
+            deg = sum(self.adj.get(e, {}).values()) or 1
+            for nb, wt in sorted(self.adj.get(e, {}).items(), key=lambda kv: -kv[1])[:6]:
+                expanded_ents[nb] = max(expanded_ents.get(nb, 0.0), 0.55 * (wt / deg))
+                cand_docs.update(self.entity_docs.get(nb, ()))
+
+        for did in cand_docs:
+            tf = self.doc_tf[did]
+            dl = max(1, self.doc_len[did])
+            sc = 0.0
+            for t in q_toks:
+                f = tf.get(t, 0)
+                if f <= 0:
+                    continue
+                df_t = self.df.get(t, 0)
+                idf = math.log(1.0 + (n_docs - df_t + 0.5) / (df_t + 0.5))
+                sc += idf * ((f * (self.k1 + 1.0)) / (f + self.k1 * (1.0 - self.b + self.b * (dl / avg_dl))))
+            graph_bonus = sum(expanded_ents.get(e, 0.0) for e in self.doc_entities.get(did, ()))
+            bm25_scores[did] = sc + 1.25 * graph_bonus
+
+        ranked = sorted(bm25_scores.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(top_k))]
+        hits = [
+            {
+                "doc_id": did,
+                "score": round(sc, 4),
+                "text": self.docs[did],
+                "shared_entities": sorted(self.doc_entities[did] & set(expanded_ents.keys()))[:8],
+            }
+            for did, sc in ranked
+            if sc > 0.0
+        ]
+        return {
+            "hits": hits,
+            "graph_entities": sorted(expanded_ents.keys())[:12],
+            "doc_count": n_docs,
+            "weights": 0,
+        }
+

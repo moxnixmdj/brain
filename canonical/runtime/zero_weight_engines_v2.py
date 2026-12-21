@@ -317,6 +317,7 @@ class BinaryHDCIndex:
         self._rows: List[Tuple[int, ...]] = []
         self._bank_c: Any = None
         self._lib = zwp.load_fast_c_lib()
+    _FEAT_BYTES_CACHE: Dict[Tuple[int, str], bytes] = {}
     def encode_text(self, text: str) -> Tuple[int, ...]:
         toks = _zw_toks(text.lower(), 1)
         feats: List[str] = list(toks)
@@ -328,33 +329,40 @@ class BinaryHDCIndex:
             feats.append(f"{toks[i]}_{toks[i+1]}")
         if not feats:
             return (0,) * self.n_words
-        acc = [0] * self.n_bits
+        need_bytes = self.n_words * 8
+        cache = BinaryHDCIndex._FEAT_BYTES_CACHE
+        if len(cache) > 32768:
+            cache.clear()
+        raw_buf = bytearray()
         for f in feats:
-            # Expand SHA-256 chunks deterministically to fill n_words * 64 bits
-            need_bytes = self.n_words * 8
-            buf = bytearray()
-            ctr = 0
-            fb = f.encode("utf-8")
-            while len(buf) < need_bytes:
-                buf.extend(hashlib.blake2b(fb + bytes([ctr]), digest_size=32).digest())
-                ctr += 1
+            ck = (self.n_words, f)
+            fb_row = cache.get(ck)
+            if fb_row is None:
+                buf = bytearray()
+                ctr = 0
+                fb = f.encode("utf-8")
+                while len(buf) < need_bytes:
+                    buf.extend(hashlib.blake2b(fb + bytes([ctr]), digest_size=32).digest())
+                    ctr += 1
+                fb_row = bytes(buf[:need_bytes])
+                cache[ck] = fb_row
+            raw_buf.extend(fb_row)
+        try:
+            from canonical.runtime._zw_accel import hdc_majority_from_bytes_fast
+            fast_w = hdc_majority_from_bytes_fast(bytes(raw_buf), len(feats), self.n_words)
+            if fast_w is not None:
+                return fast_w
+        except Exception:
+            pass
+        acc = [0] * self.n_bits
+        for fi in range(len(feats)):
+            off = fi * need_bytes
             for w in range(self.n_words):
-                val = int.from_bytes(buf[w * 8 : (w + 1) * 8], "little")
+                val = int.from_bytes(raw_buf[off + w * 8 : off + (w + 1) * 8], "little")
                 base = w * 64
                 for b in range(64):
-                    if (val >> b) & 1:
-                        acc[base + b] += 1
-                    else:
-                        acc[base + b] -= 1
-        words: List[int] = []
-        for w in range(self.n_words):
-            base = w * 64
-            wv = 0
-            for b in range(64):
-                if acc[base + b] >= 0:
-                    wv |= 1 << b
-            words.append(wv)
-        return tuple(words)
+                    acc[base + b] += 1 if ((val >> b) & 1) else -1
+        return tuple(sum((1 << b) for b in range(64) if acc[w * 64 + b] >= 0) for w in range(self.n_words))
     def add(self, item_id: str, text: str, payload: Any = None) -> None:
         self._ids.append(item_id)
         self._payloads.append(payload)

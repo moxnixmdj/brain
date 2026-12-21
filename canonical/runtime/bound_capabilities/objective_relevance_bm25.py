@@ -170,7 +170,7 @@ def _bm25_scores(query_tokens, docs, k1=1.5, b=0.75):
     lengths=[len(x) for x in docs]
     avgdl=(sum(lengths)/n) if n else 0.0
     if avgdl<=0:
-        return [0.0]*n
+        return [(0.0,{}) for _ in range(n)]
     dfs={}
     for doc in docs:
         for term in set(doc):
