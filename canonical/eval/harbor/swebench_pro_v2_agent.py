@@ -621,6 +621,39 @@ def run_engine_on_tree(
                                 }
                     except Exception:
                         pass
+                    _probe_edits3b = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                    _probe_diff3b = diff_trees(before, snapshot_tree(tree))
+                    if not _probe_edits3b and _probe_diff3b == {"modified": [], "added": [], "removed": []}:
+                        try:
+                            from canonical.runtime.zero_weight_swe_v1 import (
+                                RepoSymbolGraph as _ZWSymGraph,
+                                closed_loop_repair_file as _zw_closed_repair,
+                            )
+
+                            _rg = _ZWSymGraph.from_directory(str(tree))
+                            _cand_files = _rg.rank_files_for_query(instruction[:4000], top_k=3) if hasattr(_rg, "rank_files_for_query") else []
+                            for _cf in _cand_files:
+                                _cf_path = tree / str(_cf)
+                                if not _cf_path.is_file():
+                                    continue
+                                _r_zw_file = _zw_closed_repair(
+                                    repo_root=str(tree),
+                                    rel_path=str(_cf),
+                                    issue_text=instruction[:8000],
+                                    max_candidates=32,
+                                )
+                                if isinstance(_r_zw_file, Mapping) and _r_zw_file.get("repaired") and _r_zw_file.get("patched_source"):
+                                    _pf_zwf = {str(_cf): str(_r_zw_file["patched_source"])}
+                                    result = {
+                                        "status": f"ZERO_WEIGHT_SWE__{_r_zw_file.get('rule', 'VESTIGE_GETAFIX')}",
+                                        "pass": True,
+                                        "patch": _pf_zwf,
+                                        "patched_files": _pf_zwf,
+                                        "explanation": f"zero_weight_swe_v1 verified fix via {_r_zw_file.get('rule', 'getafix')}",
+                                    }
+                                    break
+                        except Exception:
+                            pass
                     _probe_edits4 = extract_engine_edits(result if isinstance(result, Mapping) else {})
                     _probe_diff4 = diff_trees(before, snapshot_tree(tree))
                     if not _probe_edits4 and _probe_diff4 == {"modified": [], "added": [], "removed": []}:

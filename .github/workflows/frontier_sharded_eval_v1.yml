@@ -1,0 +1,84 @@
+name: Frontier Sharded Eval (TB 4.1, ARC, HLE, Fast Matrix)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which suite to dispatch (all, fast_matrix, tb41, arc, hle)"
+        required: true
+        default: "fast_matrix"
+        type: string
+      dataset_ref:
+        description: "Optional dataset path/URI override for external ARC/HLE runners"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fast-local-matrix:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'fast_matrix' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Run parallel zero-weight local benchmark matrix
+        run: python3 canonical/eval/run_all_benchmarks_fast_v1.py
+
+  tb41-sharded:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'tb41' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install Harbor and check Docker
+        run: |
+          set -euo pipefail
+          docker info >/dev/null
+          python -m pip install 'git+https://github.com/harbor-framework/harbor.git@39c2219a41b3caa7a689cef1882263b5a93ae93f'
+      - name: Run Terminal-Bench 4.1 shard ${{ matrix.shard }}/6
+        run: |
+          mkdir -p results
+          harbor run \
+            --dataset terminal-bench@4.1 \
+            --agent-import-path canonical.eval.harbor.swebench_pro_v2_agent:CausalEngineAgent \
+            --n-concurrent 2 \
+            --output "results/tb41_shard_${{ matrix.shard }}.json" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tb41-shard-${{ matrix.shard }}
+          path: results/
+
+  arc-hle-python:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'arc' || github.event.inputs.suite == 'hle' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Run external preflight & available zero-weight suites
+        env:
+          ARC3_ENV_ENDPOINT: ${{ github.event.inputs.dataset_ref }}
+          HLE_DATASET_PATH: ${{ github.event.inputs.dataset_ref }}
+        run: |
+          mkdir -p results
+          PYTHONPATH=. python3 canonical/eval/external_frontier_harness_runner_v1.py --out results/preflight.json
+          cat results/preflight.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arc-hle-preflight
+          path: results/
