@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "d539e9f24442e7d1dee047337c78c144b03829bf4d450a4e174ac762f528291d"
+  "value": "1b31615caed326565460a019beee5fdb4f514dae0c3d1c2fbe6fad579d1834dc"
  },
  "engines": [
   {
@@ -45663,7 +45663,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/compose_a_host_never_seen_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 0,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/compose_a_host_never_seen_v1.py",
    "sha256": "21d7a26ac64c2cfae7f783513113c6967e1c0dd5026627a1747efb6869b15f18",
@@ -47343,7 +47343,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "ext_source:canonical/tools/expressions_from_a_site_v1.py",
-   "imported_by_count": 8,
+   "imported_by_count": 7,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/expressions_from_a_site_v1.py",
    "sha256": "13c548065a9d509e94d1f5e0a9118b5785c07dd3aa84d3bab744b1c133bbdeae",
@@ -47856,7 +47856,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/force_the_value_and_see_v1.py",
-   "imported_by_count": 4,
+   "imported_by_count": 3,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/force_the_value_and_see_v1.py",
    "sha256": "f22fb1db8892713fa005feb0d90b7b57e635a7f861aa9b4997d60a0416702892",
@@ -51658,7 +51658,7 @@
    "imported_by_count": 1,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/quixbugs_end_to_end_repair_measure_v1.py",
-   "sha256": "d0dd411b746188594275550f2e05a0033ee8262d81ef7ca66242a241168fece1",
+   "sha256": "38a971b6eeb7e2fed9d40dd0491e1b75c37f54d593b8c2d891726ea53fa8d678",
    "summary": "Can this project repair a real public bug corpus it did not write, end to end, with no model?",
    "symbol_count": 8,
    "symbols": [
@@ -53137,10 +53137,10 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/stage_harbor_runtime_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 2,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/stage_harbor_runtime_v1.py",
-   "sha256": "c50ba9344d0208b02258a5f59150d19565a2baff8798a91fc2bec113f6183dce",
+   "sha256": "31f0acffff5988d98d9a3b76980f7a2cedbb61dd0f3cca6fe53c3da250b9d4f4",
    "summary": "Build the cold Harbor producer mount, not an archive of the research repo.",
    "symbol_count": 1,
    "symbols": [
@@ -86052,7 +86052,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/eval/frontier_scorecard_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "9d8cc638cd23924b50b4ee43c128c931a196f32f68c86c8a6616bac35a11e8f5",
+   "sha256": "42b80be5b288832eecfed5d44b134cd22d28241ed2b5343674a16b9981a37ac3",
    "summary": "Unified External Frontier, Track-C Futamura, & Anti-Entropy Scorecard (`weights=0`).",
    "triggers": [
     "frontier",
@@ -90809,7 +90809,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c9cb0ffadcfce56f4b353dbe53196909bf968fef9da50bfd1dfa8384a4a80e33",
+   "sha256": "2242e7161fb39c1648ba3615e0ef77fc6f3f22341cfd7fbb546860fc0ae652a7",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
    "triggers": [
     "harbor",
@@ -95750,7 +95750,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/tools/quixbugs_end_to_end_repair_measure_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "d0dd411b746188594275550f2e05a0033ee8262d81ef7ca66242a241168fece1",
+   "sha256": "38a971b6eeb7e2fed9d40dd0491e1b75c37f54d593b8c2d891726ea53fa8d678",
    "summary": "Can this project repair a real public bug corpus it did not write, end to end, with no model?",
    "triggers": [
     "quixbugs",
@@ -96371,7 +96371,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/tools/stage_harbor_runtime_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c50ba9344d0208b02258a5f59150d19565a2baff8798a91fc2bec113f6183dce",
+   "sha256": "31f0acffff5988d98d9a3b76980f7a2cedbb61dd0f3cca6fe53c3da250b9d4f4",
    "summary": "Build the cold Harbor producer mount, not an archive of the research repo.",
    "triggers": [
     "stage",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "9a92a4b06b715d0dafda9405fa843a0c8942a1d18dc581c7ba4df8048b536fcb"
+  "source_tree_digest": "1407e941c65499425ac919230334ca4a968ff10f4e38867954d28fc387f43c44"
  },
  "research_index": [
   {
@@ -346231,7 +346231,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "1d53fe07170395f92a539e6fe2c9b5ec9c7c4fe3a2738c05e01fa27da4372b24",
+   "sha256": "92f918ba32785c3e5b60ef0d4e66b86b9c2196635ff3b9428494de0eebae1b94",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 53,
    "symbols": [
@@ -349117,7 +349117,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/bound_capabilities/crosshair_contract_oracle.py",
-   "imported_by_count": 3,
+   "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/bound_capabilities/crosshair_contract_oracle.py",
    "sha256": "6fe5308a830739efad30b3618cd4f0e2eaf7077f8f04156f023c2149e708bb42",
@@ -428994,7 +428994,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "599b016d2b6a5d625d0aa0de6d952ea890227dcde5475495e385a72b89c415df",
+   "sha256": "56924fafe88127d8a550f54eaec2a8a212a0b6cb7d7d6e6b67ed7ace17503486",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
    "symbol_count": 91,
    "symbols": [
@@ -433895,7 +433895,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
-   "sha256": "c9cb0ffadcfce56f4b353dbe53196909bf968fef9da50bfd1dfa8384a4a80e33",
+   "sha256": "2242e7161fb39c1648ba3615e0ef77fc6f3f22341cfd7fbb546860fc0ae652a7",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
    "symbol_count": 14,
    "symbols": [
