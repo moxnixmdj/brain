@@ -1,0 +1,160 @@
+name: Frontier Sharded Eval (Pro V2, TB 4.1, ARC, HLE, Fast Matrix)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which suite to dispatch (all, fast_matrix, pro_v2, tb41, arc, hle)"
+        required: true
+        default: "fast_matrix"
+        type: string
+      dataset_ref:
+        description: "Optional dataset path/URI override for external ARC/HLE runners"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fast-local-matrix:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'fast_matrix' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Run parallel zero-weight local benchmark matrix
+        run: python3 canonical/eval/run_all_benchmarks_fast_v1.py
+
+  pro-v2-sharded:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'pro_v2' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: brain
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install Harbor and prepare SWE-bench Pro V2 HARD-51 shard ${{ matrix.shard }}/6
+        run: |
+          set -euo pipefail
+          docker info >/dev/null
+          python -m pip install 'git+https://github.com/harbor-framework/harbor.git@39c2219a41b3caa7a689cef1882263b5a93ae93f'
+          git clone --no-checkout https://github.com/scaleapi/SWE-bench_Pro-os.git "$GITHUB_WORKSPACE/swe-pro"
+          git -C "$GITHUB_WORKSPACE/swe-pro" checkout --detach 66f92766bba642462d4bbe5479e83f91f9211862
+          (cd "$GITHUB_WORKSPACE/swe-pro/v2" && sha256sum -c SHA256SUMS >/dev/null)
+          python3 - <<'PY'
+          import os, pathlib
+          ws = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          ids = [ln.strip() for ln in (ws / "swe-pro/v2/hard51_ids.txt").read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+          shard = int("${{ matrix.shard }}")
+          sel = [tid for idx, tid in enumerate(ids) if idx % 6 == shard]
+          (ws / "selected_ids.txt").write_text("\n".join(sel) + "\n")
+          print(f"Shard {shard}: {len(sel)} tasks")
+          PY
+          python3 "$GITHUB_WORKSPACE/swe-pro/v2/tooling/make_subset.py" \
+            "$GITHUB_WORKSPACE/swe-pro/v2/tasks" \
+            "$GITHUB_WORKSPACE/selected_ids.txt" \
+            "$GITHUB_WORKSPACE/pro-shard"
+      - name: Run SWE-bench Pro V2 shard ${{ matrix.shard }}/6 via CausalEngineAgent
+        working-directory: brain
+        env:
+          PYTHONPATH: .
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/runs/jobs"
+          harbor run -p "$GITHUB_WORKSPACE/pro-shard" -e docker -n 1 \
+            -a canonical.eval.harbor.swebench_pro_v2_agent:CausalEngineAgent \
+            --jobs-dir "$GITHUB_WORKSPACE/runs/jobs" \
+            --job-name "pro-v2-shard-${{ matrix.shard }}" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pro-v2-shard-${{ matrix.shard }}
+          path: ${{ github.workspace }}/runs/jobs/
+          if-no-files-found: warn
+          retention-days: 3
+
+  tb41-sharded:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'tb41' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: brain
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install Harbor and shard Terminal-Bench 4.1
+        run: |
+          set -euo pipefail
+          docker info >/dev/null
+          python -m pip install 'git+https://github.com/harbor-framework/harbor.git@39c2219a41b3caa7a689cef1882263b5a93ae93f'
+          git clone --no-checkout https://github.com/harbor-framework/terminal-bench.git "$GITHUB_WORKSPACE/tb4-repo"
+          git -C "$GITHUB_WORKSPACE/tb4-repo" checkout --detach 4070d6cef56a7d20cb5dc98d5e10ada88a6b9440
+          mkdir -p "$GITHUB_WORKSPACE/tb4-shard"
+          python3 - <<'PY'
+          import os, pathlib, shutil
+          ws = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          tasks = sorted(p for p in (ws / "tb4-repo/tasks").iterdir() if p.is_dir())
+          shard = int("${{ matrix.shard }}")
+          picked = [p for idx, p in enumerate(tasks) if idx % 6 == shard]
+          for p in picked:
+              shutil.copytree(p, ws / "tb4-shard" / p.name, symlinks=True)
+          print(f"TB4.1 shard {shard}: {len(picked)} tasks")
+          PY
+      - name: Run Terminal-Bench 4.1 shard ${{ matrix.shard }}/6 via CausalEngineAgent
+        working-directory: brain
+        env:
+          PYTHONPATH: .
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/runs/jobs"
+          harbor run -p "$GITHUB_WORKSPACE/tb4-shard" -e docker -n 1 \
+            -a canonical.eval.harbor.swebench_pro_v2_agent:CausalEngineAgent \
+            --jobs-dir "$GITHUB_WORKSPACE/runs/jobs" \
+            --job-name "tb41-shard-${{ matrix.shard }}" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tb41-shard-${{ matrix.shard }}
+          path: ${{ github.workspace }}/runs/jobs/
+          if-no-files-found: warn
+          retention-days: 3
+
+  arc-hle-python:
+    if: ${{ github.event.inputs.suite == 'all' || github.event.inputs.suite == 'arc' || github.event.inputs.suite == 'hle' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Run external preflight & public ARC zero-weight benchmark
+        env:
+          ARC3_ENV_ENDPOINT: ${{ github.event.inputs.dataset_ref }}
+          HLE_DATASET_PATH: ${{ github.event.inputs.dataset_ref }}
+        run: |
+          mkdir -p results
+          PYTHONPATH=. python3 canonical/eval/external_frontier_harness_runner_v1.py --out results/preflight.json
+          cat results/preflight.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arc-hle-preflight
+          path: results/

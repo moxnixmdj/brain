@@ -718,6 +718,90 @@ def synthesize_metamorphic_green_witness(
         return {"compiled": False, "reason": "probe_exception"}
 
 
+def _run_polyglot_container_repair(
+    repo_root: pathlib.Path,
+    ecosystems: dict[str, Any],
+    instruction: str,
+    *,
+    timeout_s: float,
+) -> dict[str, Any] | None:
+    """Zero-LLM polyglot repair path inside Harbor containers (Node/JS/TS + Go)."""
+    if ecosystems.get("node"):
+        try:
+            from canonical.runtime.multilang_causal_swe_engine_v1 import repair_js_repository
+
+            js_tests: list[str] = []
+            for pat in ("*.test.js", "*.spec.js", "*.test.mjs", "*.test.ts", "*.spec.ts"):
+                for fp in sorted(repo_root.rglob(pat)):
+                    rel = fp.relative_to(repo_root).as_posix()
+                    if any(s in rel.split("/") for s in ("node_modules", ".git", "dist", "build")):
+                        continue
+                    js_tests.append(rel)
+                    if len(js_tests) >= 8:
+                        break
+            res = repair_js_repository(repo_root, test_targets=js_tests or None, timeout_s=min(40.0, timeout_s))
+            if isinstance(res, dict) and res.get("repaired") and res.get("file"):
+                return {
+                    "status": f"PASS__JS_CAUSAL_{res.get('tier', 'REPAIR')}",
+                    "pass": True,
+                    "repaired_file": res.get("file"),
+                    "repaired_line": res.get("lineno"),
+                    "winning_mechanism": res.get("description") or "multilang_causal_swe_engine_v1",
+                }
+        except Exception:
+            pass
+    if ecosystems.get("go") and shutil.which("go"):
+        try:
+            go_env = {**os.environ, "HOME": "/tmp", "GOCACHE": "/tmp/go-build", "GOPATH": "/tmp/go"}
+            chk = subprocess.run(
+                ["go", "test", "./..."],
+                cwd=str(repo_root),
+                env=go_env,
+                capture_output=True,
+                text=True,
+                timeout=min(25.0, timeout_s),
+            )
+            if chk.returncode != 0:
+                combined = (chk.stdout or "") + "\n" + (chk.stderr or "")
+                hits = re.findall(r"([A-Za-z0-9_./-]+\.go):(\d+):", combined)
+                seen_go: list[tuple[pathlib.Path, int]] = []
+                for rel_g, ln_s in hits:
+                    gp = (repo_root / rel_g).resolve()
+                    if gp.is_file() and str(gp).startswith(str(repo_root.resolve())):
+                        seen_go.append((gp, int(ln_s)))
+                op_swaps = ((" > ", " >= "), (" >= ", " > "), (" < ", " <= "), (" <= ", " < "), (" == ", " != "), (" != ", " == "))
+                for gp, ln in seen_go[:6]:
+                    orig_txt = gp.read_text(encoding="utf-8", errors="replace")
+                    lines = orig_txt.splitlines(keepends=True)
+                    for idx in range(max(0, ln - 3), min(len(lines), ln + 3)):
+                        for a, b in op_swaps:
+                            if a not in lines[idx]:
+                                continue
+                            cand_lines = list(lines)
+                            cand_lines[idx] = cand_lines[idx].replace(a, b, 1)
+                            gp.write_text("".join(cand_lines), encoding="utf-8")
+                            rechk = subprocess.run(
+                                ["go", "test", "./..."],
+                                cwd=str(repo_root),
+                                env=go_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=min(25.0, timeout_s),
+                            )
+                            if rechk.returncode == 0:
+                                return {
+                                    "status": "PASS__GO_CAUSAL_BOUNDARY_REPAIR",
+                                    "pass": True,
+                                    "repaired_file": gp.relative_to(repo_root).as_posix(),
+                                    "repaired_line": idx + 1,
+                                    "winning_mechanism": f"go_op_flip:{a.strip()}->{b.strip()}",
+                                }
+                            gp.write_text(orig_txt, encoding="utf-8")
+        except Exception:
+            pass
+    return None
+
+
 def phase_repair(timeout_s: float) -> dict[str, Any]:
     t0 = time.perf_counter()
     if not STATE_PATH.is_file():
@@ -729,7 +813,23 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
     pre_untracked = _list_untracked(repo_root)
 
     if not state.get("ecosystems", {}).get("python"):
-        _clean_untracked_in_repo(repo_root, pre_untracked=pre_untracked)
+        poly = _run_polyglot_container_repair(
+            repo_root,
+            dict(state.get("ecosystems") or {}),
+            str(state.get("instruction") or ""),
+            timeout_s=min(60.0, timeout_s),
+        )
+        if isinstance(poly, dict) and poly.get("pass"):
+            _clean_untracked_in_repo(repo_root, revert_tracked=False, pre_untracked=pre_untracked)
+            reaped = _reap_children()
+            return {
+                **poly,
+                "ecosystems": state.get("ecosystems"),
+                "reaped_children": reaped,
+                "wall_s": round(time.perf_counter() - t0, 3),
+                "model_calls": 0,
+            }
+        _clean_untracked_in_repo(repo_root, revert_tracked=True, pre_untracked=pre_untracked)
         _reap_children()
         return {
             "status": "OPEN__NO_PYTHON_FAILING_TARGET_IDENTIFIED",
@@ -827,6 +927,72 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
             budget_s=rem_budget,
             admit_skills=not witness_info.get("compiled"),  # a deleted /tmp test cannot revalidate a skill
         )
+        if not outcome.get("pass") and time.perf_counter() - t0 < timeout_s - 8.0:
+            try:
+                from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _zw_ranker
+                from canonical.runtime.zero_weight_swe_v1 import (
+                    GetafixASTMiner as _ZWMiner,
+                    RepoSymbolGraph as _ZWSymGraph,
+                    closed_loop_repair_file as _zw_closed_repair,
+                )
+
+                _py_srcs = sorted(
+                    p.relative_to(repo_root).as_posix()
+                    for p in repo_root.rglob("*.py")
+                    if ".git" not in p.parts
+                    and not p.name.startswith("test_")
+                    and "/tests/" not in p.as_posix()
+                )[:64]
+                _instr_q = str(state.get("instruction") or "")
+                _ranked_srcs = (
+                    _zw_ranker.rank_paths(_instr_q[:4000], _py_srcs)
+                    if (_py_srcs and hasattr(_zw_ranker, "rank_paths"))
+                    else _py_srcs[:4]
+                )
+                _rg = _ZWSymGraph.from_directory(str(repo_root))
+                _miner = _ZWMiner()
+                _ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
+                for _rel_cf in _ranked_srcs[:3]:
+                    if time.perf_counter() - t0 > timeout_s - 5.0:
+                        break
+                    _cf_p = repo_root / _rel_cf
+                    if not _cf_p.is_file():
+                        continue
+                    _orig_cf = _cf_p.read_text(encoding="utf-8", errors="replace")
+
+                    def _zw_test_fn(
+                        cand_src: str,
+                        _target: pathlib.Path = _cf_p,
+                        _orig: str = _orig_cf,
+                        _ft: str = _ft_str,
+                    ) -> tuple[bool, str]:
+                        try:
+                            _target.write_text(cand_src, encoding="utf-8")
+                            _v = run_pytest_verdicts(repo_root, _ft, python_exe=py_exe, timeout_s=10.0)
+                            return (bool(_v.get("returncode") == 0 and not _v.get("failing")), str(_v.get("returncode")))
+                        finally:
+                            _target.write_text(_orig, encoding="utf-8")
+
+                    _zw_res = _zw_closed_repair(
+                        _orig_cf,
+                        _zw_test_fn,
+                        miner=_miner,
+                        repo=_rg,
+                        max_candidates=20,
+                        use_cow=False,
+                    )
+                    if isinstance(_zw_res, dict) and _zw_res.get("repaired") and _zw_res.get("patched_source"):
+                        _cf_p.write_text(str(_zw_res["patched_source"]), encoding="utf-8")
+                        outcome = {
+                            **outcome,
+                            "status": f"PASS__ZERO_WEIGHT_SWE_{_zw_res.get('rule', 'GETAFIX')}",
+                            "pass": True,
+                            "winning_mechanism": f"zero_weight_swe_v1:{_zw_res.get('rule', 'getafix')}",
+                            "repaired_file": _rel_cf,
+                        }
+                        break
+            except Exception:
+                pass
         # If repaired against a synthesized `/tmp` witness, also verify existing ranked unit test file!
         if outcome.get("pass") and witness_info.get("compiled") and ranked_tests:
             reg_chk = run_pytest_verdicts(repo_root, ranked_tests[0], python_exe=py_exe, timeout_s=15.0)

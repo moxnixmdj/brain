@@ -2703,6 +2703,16 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 goal,
                 self.unified_inverted_flywheel().solve_universal(goal, inputs=inputs),
             )
+        if requested == "EPISTEMIC" and "harbor_task" in inputs:
+            # The Harbor transport asks for a proposal, not workspace effects.
+            # Never route a malformed cycle to the ordinary workspace solver.
+            from canonical.swe_kernel.harbor_epistemic_controller_v1 import (
+                is_harbor_epistemic_envelope, solve_harbor_cycle,
+            )
+            if is_harbor_epistemic_envelope(inputs):
+                return solve_harbor_cycle(goal, inputs=inputs, model_digest=self.digest)
+            return self._failure(goal, "INVALID_HARBOR_CYCLE_ENVELOPE")
+
         if requested == "EPISTEMIC":
             # Two kernels answer mode="EPISTEMIC": the Universal Epistemic Kernel this branch
             # added, and the workspace-COW solver that main added in #7074.  Which one runs is
@@ -2779,16 +2789,6 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 inputs["goal_tree"] = inputs.pop("eggmind_goal_tree")
             pil = _ASYM_SOLVE_MODES.get(requested, str(inputs.pop("pillar", "AUTO")))
             return self._epistemic_envelope(requested, goal, self.asymmetric_leapfrog(goal, pillar=pil, inputs=inputs))
-
-        if requested == "EPISTEMIC" and "harbor_task" in inputs:
-            # The Harbor transport asks for a proposal, not workspace effects.
-            # Never route a malformed cycle to the ordinary workspace solver.
-            from canonical.swe_kernel.harbor_epistemic_controller_v1 import (
-                is_harbor_epistemic_envelope, solve_harbor_cycle,
-            )
-            if is_harbor_epistemic_envelope(inputs):
-                return solve_harbor_cycle(goal, inputs=inputs, model_digest=self.digest)
-            return self._failure(goal, "INVALID_HARBOR_CYCLE_ENVELOPE")
 
         if requested in ("EPISTEMIC", "PORTFOLIO"):
             if callable(inputs.get("mealy_oracle")):

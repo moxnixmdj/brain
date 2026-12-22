@@ -813,8 +813,13 @@ def run_terminal_repair_loop(
                         gstore.record_guard(cmd_str, kind, pre_action=repaired_this_round)
                         break
             elif kind == "missing_path" and allow_fs_repairs:
-                dir_tok = rep.replace("mkdir -p ", "").strip() if rep.startswith("mkdir -p ") else ""
-                dp = _safe_child(dir_tok) if dir_tok else None
+                if "mkdir -p " in rep:
+                    dir_tok = rep.split("mkdir -p ")[-1].strip()
+                elif d.get("file"):
+                    dir_tok = str(Path(str(d.get("file"))).parent)
+                else:
+                    dir_tok = ""
+                dp = _safe_child(dir_tok) if dir_tok and dir_tok != "." else None
                 if dp is not None and not dp.exists():
                     dp.mkdir(parents=True, exist_ok=True)
                     repaired_this_round = f"mkdir -p {dir_tok}"
