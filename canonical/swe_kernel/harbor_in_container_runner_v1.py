@@ -944,8 +944,37 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                 )[:2000]
                 _instr_q = str(state.get("instruction") or "")
                 _ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
+                # Extract traceback (file, lineno) localization from failing pytest run
+                _tb_lines: dict[str, set[int]] = {}
+                _tb_order: list[str] = []
+                try:
+                    _tb_p = subprocess.run(
+                        [py_exe, "-m", "pytest", "-q", "--tb=short", _ft_str],
+                        cwd=str(repo_root),
+                        env=_clean_env(repo_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=12.0,
+                    )
+                    _repo_res = repo_root.resolve()
+                    for _m_tb in re.finditer(r"^([^\s:]+\.py):(\d+):", f"{_tb_p.stdout}\n{_tb_p.stderr}", re.MULTILINE):
+                        _cand_f, _cand_ln = _m_tb.group(1), int(_m_tb.group(2))
+                        _fp_tb = pathlib.Path(_cand_f)
+                        if not _fp_tb.is_absolute():
+                            _fp_tb = repo_root / _fp_tb
+                        try:
+                            _rel_tb = _fp_tb.resolve().relative_to(_repo_res).as_posix()
+                        except ValueError:
+                            continue
+                        if _rel_tb in _py_srcs:
+                            if _rel_tb not in _tb_lines:
+                                _tb_lines[_rel_tb] = set()
+                                _tb_order.append(_rel_tb)
+                            _tb_lines[_rel_tb].add(_cand_ln)
+                except Exception:
+                    pass
                 _rank_query = f"{_instr_q[:3000]} {_ft_str}".strip()
-                _ranked_srcs: list[str] = []
+                _ranked_srcs: list[str] = list(_tb_order)
                 try:
                     if _py_srcs and hasattr(_zw_ranker, "rank"):
                         _bm_res = _zw_ranker.rank(
@@ -953,50 +982,55 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                             [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_srcs],
                             limit=6,
                         )
-                        _ranked_srcs = [
-                            _py_srcs[int(_rc["original_index"])]
-                            for _rc in (_bm_res.get("ranked_candidates") or [])
-                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
-                        ]
+                        for _rc in (_bm_res.get("ranked_candidates") or []):
+                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int):
+                                _p_bm = _py_srcs[int(_rc["original_index"])]
+                                if _p_bm not in _ranked_srcs:
+                                    _ranked_srcs.append(_p_bm)
                 except Exception:
-                    _ranked_srcs = []
+                    pass
                 if not _ranked_srcs:
                     _ranked_srcs = _py_srcs[:4]
-                _rg = _ZWSymGraph.from_directory(str(repo_root))
+                _rg = _ZWSymGraph.from_directory(str(repo_root), max_files=400)
                 _miner = _ZWMiner()
-                for _rel_cf in _ranked_srcs[:3]:
+                for _rel_cf in _ranked_srcs[:4]:
                     if time.perf_counter() - t0 > timeout_s - 5.0:
                         break
                     _cf_p = repo_root / _rel_cf
                     if not _cf_p.is_file():
                         continue
                     _orig_cf = _cf_p.read_text(encoding="utf-8", errors="replace")
-                    _cands = _miner.generate_candidates(_orig_cf, repo=_rg, max_candidates=20)
-                    for _cand_src, _rule_desc, _ in _cands:
-                        if time.perf_counter() - t0 > timeout_s - 4.0:
-                            break
-                        _passed_zw = False
-                        try:
-                            _cf_p.write_text(_cand_src, encoding="utf-8")
-                            _v = run_pytest_verdicts(repo_root, _ft_str, python_exe=py_exe, timeout_s=8.0)
-                            _passed_zw = bool(_v.get("returncode") == 0 and not _v.get("failing"))
-                        except Exception:
+                    _tlines = sorted(_tb_lines[_rel_cf]) if _rel_cf in _tb_lines else None
+                    _cands = _miner.generate_candidates(_orig_cf, target_lines=_tlines, repo=_rg, max_candidates=48)
+                    try:
+                        for _cand_src, _rule_desc, _ in _cands:
+                            if time.perf_counter() - t0 > timeout_s - 4.0:
+                                break
                             _passed_zw = False
-                        if _passed_zw:
-                            outcome = {
-                                **outcome,
-                                "status": f"PASS__ZERO_WEIGHT_SWE_{_rule_desc}",
-                                "pass": True,
-                                "winning_mechanism": f"zero_weight_swe_v1:{_rule_desc}",
-                                "repaired_file": _rel_cf,
-                            }
-                            break
-                        _cf_p.write_text(_orig_cf, encoding="utf-8")
+                            try:
+                                _cf_p.write_text(_cand_src, encoding="utf-8")
+                                _v = run_pytest_verdicts(repo_root, _ft_str, python_exe=py_exe, timeout_s=8.0)
+                                _passed_zw = bool(_v.get("returncode") == 0 and not _v.get("failing"))
+                            except Exception:
+                                _passed_zw = False
+                            if _passed_zw:
+                                outcome = {
+                                    **outcome,
+                                    "status": f"PASS__ZERO_WEIGHT_SWE_{_rule_desc}",
+                                    "pass": True,
+                                    "winning_mechanism": f"zero_weight_swe_v1:{_rule_desc}",
+                                    "repaired_file": _rel_cf,
+                                }
+                                break
+                            _cf_p.write_text(_orig_cf, encoding="utf-8")
+                    finally:
+                        if not outcome.get("pass"):
+                            _cf_p.write_text(_orig_cf, encoding="utf-8")
                     if outcome.get("pass"):
                         break
             except Exception:
                 pass
-        if not outcome.get("pass") and time.perf_counter() - t0 < timeout_s - 6.0 and not witness_info.get("compiled"):
+        if not outcome.get("pass") and time.perf_counter() - t0 < timeout_s - 6.0:
             try:
                 from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _cf_ranker
                 from canonical.runtime.bound_capabilities import python_counterfactual_spec_repair_v1 as _cf_spec
@@ -1010,9 +1044,12 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                 )[:2000]
                 _cf_instr_q = str(state.get("instruction") or "")
                 _cf_ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
-                _cf_ft_rel = pathlib.Path(_cf_ft_str).resolve().relative_to(repo_root.resolve()).as_posix()
+                try:
+                    _cf_ft_rel = pathlib.Path(_cf_ft_str).resolve().relative_to(repo_root.resolve()).as_posix()
+                except ValueError:
+                    _cf_ft_rel = _cf_ft_str
                 _cf_q = f"{_cf_instr_q[:3000]} {_cf_ft_str}".strip()
-                _cf_ranked: list[str] = []
+                _cf_ranked: list[str] = list(_tb_order) if "_tb_order" in locals() else []
                 try:
                     if _cf_py_srcs and hasattr(_cf_ranker, "rank"):
                         _cf_bm = _cf_ranker.rank(
@@ -1020,13 +1057,13 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                             [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _cf_py_srcs],
                             limit=5,
                         )
-                        _cf_ranked = [
-                            _cf_py_srcs[int(_rc["original_index"])]
-                            for _rc in (_cf_bm.get("ranked_candidates") or [])
-                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
-                        ]
+                        for _rc in (_cf_bm.get("ranked_candidates") or []):
+                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int):
+                                _p_bm = _cf_py_srcs[int(_rc["original_index"])]
+                                if _p_bm not in _cf_ranked:
+                                    _cf_ranked.append(_p_bm)
                 except Exception:
-                    _cf_ranked = []
+                    pass
                 if not _cf_ranked:
                     _q_toks = {t for t in re.findall(r"[a-zA-Z0-9]+", _cf_q.lower()) if len(t) > 1}
                     _cf_ranked = sorted(

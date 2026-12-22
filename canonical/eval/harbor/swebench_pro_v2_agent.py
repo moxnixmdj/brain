@@ -657,8 +657,10 @@ def run_engine_on_tree(
 
                             _py_tests = sorted(
                                 p.relative_to(tree).as_posix()
-                                for p in tree.rglob("test_*.py")
-                                if ".git" not in p.parts and "node_modules" not in p.parts
+                                for p in tree.rglob("*.py")
+                                if ".git" not in p.parts
+                                and "node_modules" not in p.parts
+                                and (p.name.startswith("test_") or p.name.endswith("_test.py") or "/tests/" in p.as_posix())
                             )[:500]
                             _ranked_t: list[str] = []
                             try:
@@ -678,9 +680,10 @@ def run_engine_on_tree(
                             if not _ranked_t:
                                 _ranked_t = _py_tests[:3]
                             _fail_t: str | None = None
+                            _fail_tb_txt = ""
                             for _tc in _ranked_t[:3]:
                                 _tp = subprocess.run(
-                                    [sys.executable, "-m", "pytest", "-q", _tc],
+                                    [sys.executable, "-m", "pytest", "-q", "--tb=short", _tc],
                                     cwd=str(tree),
                                     capture_output=True,
                                     text=True,
@@ -688,6 +691,7 @@ def run_engine_on_tree(
                                 )
                                 if _tp.returncode == 1:
                                     _fail_t = _tc
+                                    _fail_tb_txt = f"{_tp.stdout}\n{_tp.stderr}"
                                     break
                             if _fail_t is not None:
                                 _py_srcs = sorted(
@@ -695,7 +699,22 @@ def run_engine_on_tree(
                                     for p in tree.rglob("*.py")
                                     if ".git" not in p.parts and not p.name.startswith("test_") and "/tests/" not in p.as_posix()
                                 )[:2000]
+                                _tb_lines_a: dict[str, set[int]] = {}
                                 _ranked_s: list[str] = []
+                                _tree_res = tree.resolve()
+                                for _m_tb in re.finditer(r"^([^\s:]+\.py):(\d+):", _fail_tb_txt, re.MULTILINE):
+                                    _fp_tb = pathlib.Path(_m_tb.group(1))
+                                    if not _fp_tb.is_absolute():
+                                        _fp_tb = tree / _fp_tb
+                                    try:
+                                        _rel_tb = _fp_tb.resolve().relative_to(_tree_res).as_posix()
+                                    except ValueError:
+                                        continue
+                                    if _rel_tb in _py_srcs:
+                                        if _rel_tb not in _tb_lines_a:
+                                            _tb_lines_a[_rel_tb] = set()
+                                            _ranked_s.append(_rel_tb)
+                                        _tb_lines_a[_rel_tb].add(int(_m_tb.group(2)))
                                 try:
                                     if _py_srcs and hasattr(_zw_bm25, "rank"):
                                         _rs_bm = _zw_bm25.rank(
@@ -703,23 +722,24 @@ def run_engine_on_tree(
                                             [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_srcs],
                                             limit=5,
                                         )
-                                        _ranked_s = [
-                                            _py_srcs[int(_rc["original_index"])]
-                                            for _rc in (_rs_bm.get("ranked_candidates") or [])
-                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
-                                        ]
+                                        for _rc in (_rs_bm.get("ranked_candidates") or []):
+                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int):
+                                                _p_bm = _py_srcs[int(_rc["original_index"])]
+                                                if _p_bm not in _ranked_s:
+                                                    _ranked_s.append(_p_bm)
                                 except Exception:
-                                    _ranked_s = []
+                                    pass
                                 if not _ranked_s:
                                     _ranked_s = _py_srcs[:3]
-                                _rg = _ZWSymGraph.from_directory(str(tree))
+                                _rg = _ZWSymGraph.from_directory(str(tree), max_files=400)
                                 _miner = _ZWMiner()
-                                for _cf in _ranked_s[:3]:
+                                for _cf in _ranked_s[:4]:
                                     _cf_path = tree / str(_cf)
                                     if not _cf_path.is_file():
                                         continue
                                     _orig_cf = _cf_path.read_text(encoding="utf-8", errors="replace")
-                                    for _cand_src, _rule_desc, _ in _miner.generate_candidates(_orig_cf, repo=_rg, max_candidates=24):
+                                    _tl_a = sorted(_tb_lines_a[_cf]) if _cf in _tb_lines_a else None
+                                    for _cand_src, _rule_desc, _ in _miner.generate_candidates(_orig_cf, target_lines=_tl_a, repo=_rg, max_candidates=48):
                                         _passed_zw = False
                                         try:
                                             _cf_path.write_text(_cand_src, encoding="utf-8")

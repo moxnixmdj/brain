@@ -1,0 +1,5 @@
+swe-pro-v2-smoke3
+arms=all
+shards=3
+agent_timeout_s=900
+commit_results=true

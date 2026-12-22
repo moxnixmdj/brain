@@ -61,6 +61,7 @@ on:
       - arena/b81b2217-brain
       - arena/a8db71d0-brain
       - arena/6c9cd867-brain
+      - arena/b9156ab9-brain
     paths:
       - "canonical/eval/docker/Dockerfile"
       - ".github/workflows/engine-docker-eval.yml"

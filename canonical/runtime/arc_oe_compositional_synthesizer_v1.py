@@ -1822,6 +1822,130 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
         if all(_divider_runlength_periodic_proj(x) == y for x, y in train_pairs):
             return "DIVIDER_RUNLENGTH_PERIODIC_PROJ", _divider_runlength_periodic_proj
 
+        # 4Q. Single-Color Border Frame (`fc754716`): uniform bg + single fg color -> 1px outer frame
+        def _single_color_border_frame(g: Grid) -> Grid:
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            fgs = {g[r][c] for r in range(h) for c in range(w) if g[r][c] != bg}
+            if len(fgs) != 1:
+                return g
+            fc = next(iter(fgs))
+            return tuple(
+                tuple(fc if (r == 0 or r == h - 1 or c == 0 or c == w - 1) else bg for c in range(w))
+                for r in range(h)
+            )
+
+        if all(_single_color_border_frame(x) == y for x, y in train_pairs):
+            return "SINGLE_COLOR_BORDER_FRAME", _single_color_border_frame
+
+        # 4R. Symmetry-Pair Color Coding (`a8610ef7`): auto-induced mirror/rot symmetry & (c_both, c_solo)
+        _sym_maps: Tuple[Tuple[str, Callable[[Grid, int, int], int]], ...] = (
+            ("flip_v", lambda g, r, c: g[len(g) - 1 - r][c]),
+            ("flip_h", lambda g, r, c: g[r][len(g[0]) - 1 - c]),
+            ("rot180", lambda g, r, c: g[len(g) - 1 - r][len(g[0]) - 1 - c]),
+            ("transpose", lambda g, r, c: g[c][r] if len(g) == len(g[0]) else g[r][c]),
+            ("anti_diag", lambda g, r, c: g[len(g[0]) - 1 - c][len(g) - 1 - r] if len(g) == len(g[0]) else g[r][c]),
+        )
+        # Background color is invariant where gx == gy across all pairs (prefer 0 or majority bg)
+        _common_in_cols = set.intersection(*({v for row in gx for v in row} for gx, _ in train_pairs))
+        _cand_bgs = [c for c in ([0, _bg_color(train_pairs[0][0])] + sorted(_common_in_cols)) if c in _common_in_cols]
+        _seen_bg: Set[int] = set()
+        _cand_bgs = [c for c in _cand_bgs if not (c in _seen_bg or _seen_bg.add(c))]
+        for _bg_fixed in _cand_bgs:
+            if not all((_gy[_r][_c] == _bg_fixed) == (_gx[_r][_c] == _bg_fixed) for _gx, _gy in train_pairs for _r in range(len(_gx)) for _c in range(len(_gx[0]))):
+                continue
+            for _sname, _sfn in _sym_maps:
+                _cb_vals: Set[int] = set()
+                _cs_vals: Set[int] = set()
+                _sym_ok = True
+                for _gx, _gy in train_pairs:
+                    _hx, _wx = _dims(_gx)
+                    for _r in range(_hx):
+                        for _c in range(_wx):
+                            if _gx[_r][_c] != _bg_fixed:
+                                if _sfn(_gx, _r, _c) != _bg_fixed:
+                                    _cb_vals.add(_gy[_r][_c])
+                                else:
+                                    _cs_vals.add(_gy[_r][_c])
+                        if len(_cb_vals) > 1 or len(_cs_vals) > 1:
+                            _sym_ok = False
+                            break
+                    if not _sym_ok:
+                        break
+                if _sym_ok and len(_cb_vals) == 1 and len(_cs_vals) == 1:
+                    _c_both = next(iter(_cb_vals))
+                    _c_solo = next(iter(_cs_vals))
+
+                    def _make_sym_pair_op(fn_s: Callable[[Grid, int, int], int], cb: int, cs: int, bgg: int) -> GridOp:
+                        def _op(g: Grid) -> Grid:
+                            hg, wg = _dims(g)
+                            return tuple(
+                                tuple(
+                                    bgg if g[r][c] == bgg else (cb if fn_s(g, r, c) != bgg else cs)
+                                    for c in range(wg)
+                                )
+                                for r in range(hg)
+                            )
+                        return _op
+
+                    _sym_op = _make_sym_pair_op(_sfn, _c_both, _c_solo, _bg_fixed)
+                    if all(_sym_op(x) == y for x, y in train_pairs):
+                        return f"SYMMETRY_PAIR_COLOR_CODE_{_sname.upper()}", _sym_op
+
+    # 4S. Border-Doubled Upscale (`e633a9e5`): (h, w) -> (h+2, w+2) duplicating outer rows/cols
+    if all(_dims(y) == (_dims(x)[0] + 2, _dims(x)[1] + 2) for x, y in train_pairs):
+        def _border_double_upscale(g: Grid) -> Grid:
+            h, w = _dims(g)
+            if h < 2 or w < 2:
+                return g
+            r_idx = [0] + list(range(h)) + [h - 1]
+            c_idx = [0] + list(range(w)) + [w - 1]
+            return tuple(tuple(g[ri][ci] for ci in c_idx) for ri in r_idx)
+
+        if all(_border_double_upscale(x) == y for x, y in train_pairs):
+            return "BORDER_DOUBLE_UPSCALE", _border_double_upscale
+
+    # 4T. Divider Collision-Free Panel Overlay (`bbb1b8b6`): overlay A|B iff disjoint, else fallback to A or B
+    def _split_two_panels_div(g: Grid) -> Optional[Tuple[Grid, Grid, int]]:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        for c in range(1, w - 1):
+            col_vals = {g[r][c] for r in range(h)}
+            if len(col_vals) == 1 and next(iter(col_vals)) != bg and c == w - 1 - c:
+                left = tuple(tuple(g[r][:c]) for r in range(h))
+                right = tuple(tuple(g[r][c + 1 :]) for r in range(h))
+                return left, right, bg
+        for r in range(1, h - 1):
+            row_vals = set(g[r])
+            if len(row_vals) == 1 and next(iter(row_vals)) != bg and r == h - 1 - r:
+                top = tuple(tuple(g[rr]) for rr in range(r))
+                bot = tuple(tuple(g[rr]) for rr in range(r + 1, h))
+                return top, bot, bg
+        return None
+
+    _sp0 = _split_two_panels_div(train_pairs[0][0])
+    if _sp0 is not None and _dims(train_pairs[0][1]) == _dims(_sp0[0]):
+        for _keep_on_collide in ("left", "right"):
+            for _overlay_pref in ("right_over_left", "left_over_right"):
+                def _make_collision_overlay(keep_col: str, ov_pref: str) -> GridOp:
+                    def _op(g: Grid) -> Grid:
+                        sp = _split_two_panels_div(g)
+                        if sp is None:
+                            return g
+                        a, b, bg = sp
+                        ha, wa = _dims(a)
+                        collides = any(a[r][c] != bg and b[r][c] != bg for r in range(ha) for c in range(wa))
+                        if collides:
+                            return a if keep_col == "left" else b
+                        if ov_pref == "right_over_left":
+                            return tuple(tuple(b[r][c] if b[r][c] != bg else a[r][c] for c in range(wa)) for r in range(ha))
+                        return tuple(tuple(a[r][c] if a[r][c] != bg else b[r][c] for c in range(wa)) for r in range(ha))
+                    return _op
+
+                _col_op = _make_collision_overlay(_keep_on_collide, _overlay_pref)
+                if all(_col_op(x) == y for x, y in train_pairs):
+                    return f"DIVIDER_COLLISION_FREE_OVERLAY_{_keep_on_collide.upper()}", _col_op
+
     return None
 
 

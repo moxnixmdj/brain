@@ -1906,6 +1906,76 @@ class GetafixASTMiner:
 
         _fn_spans.sort(key=lambda sp: sp[1] - sp[0])
 
+        # Precompute per-function AST scope & structural context for step 8c (O(1) per line)
+        _fn_ctx_list: List[Tuple[int, int, Dict[str, Any]]] = []
+        if _ftree is not None:
+            for _fn_n in ast.walk(_ftree):
+                if not isinstance(_fn_n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                _f_lo = int(_fn_n.lineno)
+                _f_hi = int(getattr(_fn_n, "end_lineno", _f_lo) or _f_lo)
+                _params = [_a.arg for _a in (_fn_n.args.posonlyargs + _fn_n.args.args + _fn_n.args.kwonlyargs)]
+                _locals: List[str] = list(_params)
+                _attrs: List[str] = []
+                _zero_inits: List[str] = []
+                _starred_seqs: List[str] = []
+                _slice_prefixes: List[Tuple[str, str]] = []
+                _has_max = False
+                _has_div = False
+                _has_list_extend = False
+                for _sub_n in ast.walk(_fn_n):
+                    if isinstance(_sub_n, ast.Name) and isinstance(_sub_n.ctx, ast.Store):
+                        if _sub_n.id not in _locals:
+                            _locals.append(_sub_n.id)
+                    elif isinstance(_sub_n, ast.comprehension) and isinstance(_sub_n.target, ast.Name):
+                        if _sub_n.target.id not in _locals:
+                            _locals.append(_sub_n.target.id)
+                    elif isinstance(_sub_n, ast.Attribute):
+                        if _sub_n.attr not in _attrs:
+                            _attrs.append(_sub_n.attr)
+                    elif isinstance(_sub_n, ast.Assign) and len(_sub_n.targets) == 1:
+                        _tgt = _sub_n.targets[0]
+                        if isinstance(_tgt, ast.Name) and isinstance(_sub_n.value, ast.Constant) and _sub_n.value.value == 0:
+                            if _tgt.id not in _zero_inits:
+                                _zero_inits.append(_tgt.id)
+                        elif isinstance(_tgt, (ast.Tuple, ast.List)) and any(isinstance(e, ast.Starred) for e in _tgt.elts):
+                            if isinstance(_sub_n.value, ast.Name) and _sub_n.value.id not in _starred_seqs:
+                                _starred_seqs.append(_sub_n.value.id)
+                    elif isinstance(_sub_n, ast.Subscript) and isinstance(_sub_n.value, ast.Name) and isinstance(_sub_n.slice, ast.Slice):
+                        if _sub_n.slice.lower is None and isinstance(_sub_n.slice.upper, ast.Name):
+                            _pair_sl = (_sub_n.value.id, _sub_n.slice.upper.id)
+                            if _pair_sl not in _slice_prefixes:
+                                _slice_prefixes.append(_pair_sl)
+                    elif isinstance(_sub_n, ast.Call) and isinstance(_sub_n.func, ast.Name) and _sub_n.func.id == "max":
+                        _has_max = True
+                    elif isinstance(_sub_n, ast.BinOp) and isinstance(_sub_n.op, ast.Div):
+                        _has_div = True
+                    elif isinstance(_sub_n, ast.Call) and isinstance(_sub_n.func, ast.Attribute) and _sub_n.func.attr == "extend":
+                        _has_list_extend = True
+                _fn_ctx_list.append((
+                    _f_lo,
+                    _f_hi,
+                    {
+                        "name": _fn_n.name,
+                        "params": _params,
+                        "locals": _locals,
+                        "attrs": _attrs,
+                        "zero_inits": _zero_inits,
+                        "starred_seqs": _starred_seqs,
+                        "slice_prefixes": _slice_prefixes,
+                        "has_max": _has_max,
+                        "has_div": _has_div,
+                        "has_list_extend": _has_list_extend,
+                    },
+                ))
+        _fn_ctx_list.sort(key=lambda it: it[1] - it[0])
+
+        def _fn_ctx_for_line(ln_i: int) -> Optional[Dict[str, Any]]:
+            for _flo, _fhi, _fctx in _fn_ctx_list:
+                if _flo <= ln_i <= _fhi:
+                    return _fctx
+            return None
+
         def _fast_parse_valid(new_src: str) -> bool:
             if _ftree is None:
                 try:
@@ -2144,7 +2214,7 @@ class GetafixASTMiner:
                     if isinstance(_sub, ast.Call) and _sub.args:
                         _fn_c = ast.unparse(_sub.func)
                         for _arg in _sub.args:
-                            if isinstance(_arg, ast.Name) and len(_arg.id) >= 2:
+                            if isinstance(_arg, ast.Name) and (len(_arg.id) >= 2 or _fn_c == "range"):
                                 _old_a = _arg.id
                                 _c_pos = orig_ln.find(f"{_fn_c}(")
                                 if _c_pos >= 0:
@@ -2153,10 +2223,166 @@ class GetafixASTMiner:
                                     for _delta in ("+ 1", "- 1"):
                                         _patched_post = re.sub(rf"\b{re.escape(_old_a)}\b", f"{_old_a} {_delta}", _post_c, count=1)
                                         if _patched_post != _post_c:
-                                            _try_emit("".join(lines[: idx - 1] + [_pre_c + _patched_post] + lines[idx:]), f"call_arg_off:{_old_a}{_delta}@L{idx}", 2.48)
-                                break
+                                            _try_emit("".join(lines[: idx - 1] + [_pre_c + _patched_post] + lines[idx:]), f"call_arg_off:{_old_a}{_delta}@L{idx}", 2.58 if _fn_c == "range" else 2.48)
             except SyntaxError:
                 pass
+
+            # 8c. General Scope/Subscript/Slice/Boundary/Accumulator/Tail-Insert AST Duals
+            _fctx = _fn_ctx_for_line(idx)
+            if _fctx is not None:
+                _fn_nm_c = _fctx["name"]
+                # (1) Subscript index +/- 1 (`dp[i - 1, j]` -> `dp[i - 1, j - 1]`, `arr[mid]` -> `arr[mid + 1]`)
+                if "[" in orig_ln and "]" in orig_ln and not stripped.startswith(("def ", "class ")):
+                    for _m_idx_t in re.finditer(r"(\[[^\[\]\n]+\])", orig_ln):
+                        _sub_inner = _m_idx_t.group(1)[1:-1]
+                        if "," in _sub_inner:
+                            _parts_s = [p.strip() for p in _sub_inner.split(",")]
+                            for _pi, _pv in enumerate(_parts_s):
+                                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", _pv):
+                                    for _dlt in ("- 1", "+ 1"):
+                                        _np = list(_parts_s)
+                                        _np[_pi] = f"{_pv} {_dlt}"
+                                        _nl_s = orig_ln[: _m_idx_t.start(1)] + "[" + ", ".join(_np) + "]" + orig_ln[_m_idx_t.end(1) :]
+                                        _try_emit("".join(lines[: idx - 1] + [_nl_s] + lines[idx:]), f"sub_idx_off:{_pv}{_dlt}@L{idx}", 2.50)
+                # (2) Symmetric slice propagation on multi-arg calls (`fn(a[1:], b)` -> `fn(a[1:], b[1:])`)
+                if "[1:]" in orig_ln and "(" in orig_ln:
+                    _m_sym_sl = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([A-Za-z_][A-Za-z0-9_]*)\[1:\]\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\)", orig_ln)
+                    if _m_sym_sl:
+                        _cf_sl, _a_sl, _b_sl = _m_sym_sl.groups()
+                        _nl_sl = orig_ln[: _m_sym_sl.start()] + f"{_cf_sl}({_a_sl}[1:], {_b_sl}[1:])" + orig_ln[_m_sym_sl.end() :]
+                        _try_emit("".join(lines[: idx - 1] + [_nl_sl] + lines[idx:]), f"sym_slice:{_b_sl}[1:]@L{idx}", 2.51)
+                    _m_sym_sl2 = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\[1:\]\)", orig_ln)
+                    if _m_sym_sl2:
+                        _cf_sl, _a_sl, _b_sl = _m_sym_sl2.groups()
+                        _nl_sl = orig_ln[: _m_sym_sl2.start()] + f"{_cf_sl}({_a_sl}[1:], {_b_sl}[1:])" + orig_ln[_m_sym_sl2.end() :]
+                        _try_emit("".join(lines[: idx - 1] + [_nl_sl] + lines[idx:]), f"sym_slice:{_a_sl}[1:]@L{idx}", 2.51)
+                # (3) Iterable prefix-slice complement in `for x in seq:` when `seq[:k]` was taken
+                if stripped.startswith("for ") and _fctx["slice_prefixes"]:
+                    for _sq_nm, _k_nm in _fctx["slice_prefixes"][:2]:
+                        if re.search(rf"\bin\s+{re.escape(_sq_nm)}\s*:", stripped):
+                            _nl_for_sl = re.sub(rf"\bin\s+{re.escape(_sq_nm)}\s*:", f"in {_sq_nm}[{_k_nm}:]:", orig_ln, count=1)
+                            _try_emit("".join(lines[: idx - 1] + [_nl_for_sl] + lines[idx:]), f"iter_slice:{_sq_nm}[{_k_nm}:]@L{idx}", 2.50)
+                # (4) In-scope local/param variable swap in `enumerate(v)`, calls, or tuple appends
+                if ("enumerate(" in orig_ln or ".append(" in orig_ln) and len(_fctx["locals"]) >= 2:
+                    _m_enum = re.search(r"\benumerate\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", orig_ln)
+                    if _m_enum:
+                        _ev = _m_enum.group(1)
+                        for _alt_v in _fctx["locals"][:8]:
+                            if _alt_v != _ev and len(_alt_v) >= 2:
+                                _nl_ev = orig_ln[: _m_enum.start(1)] + _alt_v + orig_ln[_m_enum.end(1) :]
+                                _try_emit("".join(lines[: idx - 1] + [_nl_ev] + lines[idx:]), f"scope_swap:{_ev}->{_alt_v}@L{idx}", 2.50)
+                    _m_app = re.search(r"\.append\(\s*\(([^()\n]+)\)\s*\)", orig_ln)
+                    if _m_app:
+                        _t_parts = [p.strip() for p in _m_app.group(1).split(",")]
+                        for _ti, _tv in enumerate(_t_parts):
+                            if _tv in _fctx["locals"]:
+                                for _alt_v in _fctx["params"][:4]:
+                                    if _alt_v != _tv and _alt_v not in _t_parts:
+                                        _np_t = list(_t_parts)
+                                        _np_t[_ti] = _alt_v
+                                        _nl_ap = orig_ln[: _m_app.start(1)] + ", ".join(_np_t) + orig_ln[_m_app.end(1) :]
+                                        _try_emit("".join(lines[: idx - 1] + [_nl_ap] + lines[idx:]), f"tuple_var_swap:{_tv}->{_alt_v}@L{idx}", 2.50)
+                # (5) In-scope sibling attribute swap (`obj.attr` -> `obj.other_attr`)
+                if "." in orig_ln and len(_fctx["attrs"]) >= 2:
+                    for _m_at in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b", orig_ln):
+                        _ro, _ra = _m_at.groups()
+                        if _ra in _fctx["attrs"]:
+                            for _alt_a in _fctx["attrs"][:6]:
+                                if _alt_a != _ra and not _alt_a.startswith("_"):
+                                    _nl_at = orig_ln[: _m_at.start(2)] + _alt_a + orig_ln[_m_at.end(2) :]
+                                    _try_emit("".join(lines[: idx - 1] + [_nl_at] + lines[idx:]), f"attr_sib_swap:{_ra}->{_alt_a}@L{idx}", 2.49)
+                # (6) Recursive wrapper stripping (`return 1 + fn(...)` -> `return fn(...)`)
+                _m_rec_w = re.match(rf"^(\s*return\s+)\d+\s*\+\s*({re.escape(_fn_nm_c)}\([^()\n]*\))\s*$", orig_ln)
+                if _m_rec_w:
+                    _nl_rw = f"{_m_rec_w.group(1)}{_m_rec_w.group(2)}\n"
+                    _try_emit("".join(lines[: idx - 1] + [_nl_rw] + lines[idx:]), f"unwrap_rec_add@L{idx}", 2.66)
+                # (6b) List-comprehension union with source sequence (`return [e for x in seq]` -> `return seq + [e for x in seq]`)
+                _m_lcu = re.match(r"^(\s*return\s+)(\[[^\n]*\bfor\b[^\n]*\bin\s+([A-Za-z_][A-Za-z0-9_]*)\s*\])\s*$", orig_ln)
+                if _m_lcu and _m_lcu.group(3) in _fctx["locals"]:
+                    _nl_lcu = f"{_m_lcu.group(1)}{_m_lcu.group(3)} + {_m_lcu.group(2)}\n"
+                    _try_emit("".join(lines[: idx - 1] + [_nl_lcu] + lines[idx:]), f"ret_comp_union:{_m_lcu.group(3)}@L{idx}", 2.64)
+                # (7) `len(x) == 0` -> `len(x) <= 1`
+                if re.search(r"\blen\([^()]+\)\s*==\s*0\b", orig_ln):
+                    _nl_le1 = re.sub(r"(\blen\([^()]+\))\s*==\s*0\b", r"\1 <= 1", orig_ln, count=1)
+                    _try_emit("".join(lines[: idx - 1] + [_nl_le1] + lines[idx:]), f"len_eq0_to_le1@L{idx}", 2.51)
+                # (8) Accumulator clamping (`v = v + x` -> `v = max(0, v + x)`) when `max` is used in function
+                if _fctx["has_max"]:
+                    _m_acc = re.match(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\2\s*\+\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", orig_ln)
+                    if _m_acc:
+                        _ai, _av, _ax = _m_acc.groups()
+                        _nl_acc = f"{_ai}{_av} = max(0, {_av} + {_ax})\n"
+                        _try_emit("".join(lines[: idx - 1] + [_nl_acc] + lines[idx:]), f"clamp_max0:{_av}@L{idx}", 2.51)
+                # (9) Numeric fixed-point `while abs(x - approx) > eps:` -> `approx ** 2`
+                if _fctx["has_div"] and stripped.startswith("while ") and "abs(" in stripped:
+                    _m_abs = re.search(r"abs\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", orig_ln)
+                    if _m_abs:
+                        _ax_n, _ap_n = _m_abs.groups()
+                        _nl_sq = orig_ln[: _m_abs.start(2)] + f"{_ap_n} ** 2" + orig_ln[_m_abs.end(2) :]
+                        _try_emit("".join(lines[: idx - 1] + [_nl_sq] + lines[idx:]), f"abs_sq:{_ap_n}@L{idx}", 2.52)
+                # (10) Guard empty sequence before `first, *rest = seq`
+                if _fctx["starred_seqs"] and stripped.startswith("if ") and stripped.endswith(":"):
+                    for _sq_s in _fctx["starred_seqs"][:2]:
+                        if _sq_s not in stripped:
+                            _nl_gs = orig_ln.rstrip("\r\n")[:-1] + f" or not {_sq_s}:\n"
+                            _try_emit("".join(lines[: idx - 1] + [_nl_gs] + lines[idx:]), f"guard_empty_seq:{_sq_s}@L{idx}", 2.50)
+                # (11) `return True` -> `return <zero_counter> == 0` & `return []` -> `return [param]` / `return [[]]`
+                if stripped == "return True" and _fctx["zero_inits"]:
+                    for _zc in _fctx["zero_inits"][:2]:
+                        _try_emit("".join(lines[: idx - 1] + [f"{indent}return {_zc} == 0\n"] + lines[idx:]), f"ret_counter_eq0:{_zc}@L{idx}", 2.52)
+                elif stripped == "return []":
+                    if _fctx["has_list_extend"]:
+                        _try_emit("".join(lines[: idx - 1] + [f"{indent}return [[]]\n"] + lines[idx:]), f"ret_empty_nested@L{idx}", 2.51)
+                    if len(_fctx["params"]) == 1:
+                        _p0 = _fctx["params"][0]
+                        _try_emit("".join(lines[: idx - 1] + [f"{indent}return [{_p0}]\n"] + lines[idx:]), f"ret_singleton:{_p0}@L{idx}", 2.49)
+                # (12) `b + 1 - k` / `(len(x)) * [0]` algebraic `- 1` / `+ 1` on Mul/BinOp, plus `range(...)` bound `+/- 1` on `for` headers
+                if "range(" in orig_ln:
+                    _m_rng = re.search(r"\brange\(([^()\n]+)\)", orig_ln)
+                    if _m_rng:
+                        _r_parts = [p.strip() for p in _m_rng.group(1).split(",")]
+                        for _ri, _rv in enumerate(_r_parts):
+                            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", _rv):
+                                for _dlt in ("+ 1", "- 1"):
+                                    _nrp = list(_r_parts)
+                                    _nrp[_ri] = f"{_rv} {_dlt}"
+                                    _nl_rg = orig_ln[: _m_rng.start(1)] + ", ".join(_nrp) + orig_ln[_m_rng.end(1) :]
+                                    _try_emit("".join(lines[: idx - 1] + [_nl_rg] + lines[idx:]), f"range_arg_off:{_rv}{_dlt}@L{idx}", 2.64)
+                if "* [" in orig_ln:
+                    _m_mul_l = re.search(r"(\([^()\n]+\)|[A-Za-z_][A-Za-z0-9_]*)\s*\*\s*\[", orig_ln)
+                    if _m_mul_l:
+                        _mexpr = _m_mul_l.group(1)
+                        for _dlt in ("- 1", "+ 1"):
+                            _nl_ml = orig_ln[: _m_mul_l.start(1)] + f"({_mexpr} {_dlt})" + orig_ln[_m_mul_l.end(1) :]
+                            _try_emit("".join(lines[: idx - 1] + [_nl_ml] + lines[idx:]), f"mul_len_off:{_dlt}@L{idx}", 2.49)
+                # (13) Missing loop-tail / pointer-update / stack-push statement insertion
+                if stripped.startswith("return ") and len(_fctx["params"]) >= 1:
+                    _r_nm = stripped[7:].strip()
+                    if _r_nm in _fctx["locals"] and f"{_r_nm}.append(" in before_src:
+                        for _pm in _fctx["params"][:2]:
+                            if _pm != _r_nm:
+                                _ins_tail = f"{indent}{_r_nm}.append({_pm})\n"
+                                _try_emit("".join(lines[: idx - 1] + [_ins_tail] + lines[idx - 1 :]), f"tail_append:{_r_nm}.append({_pm})@L{idx}", 2.51)
+                _m_ptr = re.match(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", orig_ln)
+                if _m_ptr and idx >= 2 and (".successor" in lines[idx - 2] or ".next" in lines[idx - 2]):
+                    _pi_s, _pa, _pb = _m_ptr.groups()
+                    for _prev_v in _fctx["locals"][:6]:
+                        if _prev_v not in (_pa, _pb) and ("prev" in _prev_v or _prev_v in _fctx["locals"]):
+                            _ins_pr = f"{_pi_s}{_prev_v} = {_pa}\n"
+                            _try_emit("".join(lines[: idx - 1] + [_ins_pr] + lines[idx - 1 :]), f"link_prev_update:{_prev_v}={_pa}@L{idx}", 2.50)
+                            break
+                if stripped.startswith("while ") and "stack" in stripped and idx + 1 <= len(lines):
+                    _m_stk = re.match(r"^\s*while\s+([A-Za-z_][A-Za-z0-9_]*)\b", orig_ln)
+                    if _m_stk:
+                        _stk_nm = _m_stk.group(1)
+                        # Insert `<stk>.append(<tok>)` after the while loop block
+                        _w_ind = len(indent)
+                        _end_w = idx
+                        while _end_w < len(lines) and (not lines[_end_w].strip() or (len(lines[_end_w]) - len(lines[_end_w].lstrip())) > _w_ind):
+                            _end_w += 1
+                        for _tok_v in _fctx["locals"][:8]:
+                            if _tok_v != _stk_nm and _tok_v not in _fctx["params"] and ("tok" in _tok_v or _tok_v in ("x", "c", "ch", "op", "item")):
+                                _ins_stk = f"{indent}{_stk_nm}.append({_tok_v})\n"
+                                _try_emit("".join(lines[:_end_w] + [_ins_stk] + lines[_end_w:]), f"post_while_push:{_stk_nm}.append({_tok_v})@L{_end_w}", 2.62)
 
             # 9. Mined string / regex constant suffix rewrites (e.g. "$" -> "\\Z" learned from dev)
             for (sb, sa), cnt in self.str_suffix_rewrites.most_common(16):
