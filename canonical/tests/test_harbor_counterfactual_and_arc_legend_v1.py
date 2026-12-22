@@ -214,3 +214,60 @@ def test_arc_oe_new_general_primitives() -> None:
     )
     assert r3.get("solved") and r3.get("prediction") == [[4, 3], [0, 0]]
 
+
+def test_getafix_step8c_general_duals_and_augassign() -> None:
+    miner = GetafixASTMiner()
+    # AugAssign dual (+= -> -=)
+    aa_src = "def net(items):\n    total = 10\n    for x in items:\n        total += x\n    return total\n"
+    assert any("total -= x" in s for s, _, _ in miner.generate_candidates(aa_src, max_candidates=96))
+    # Null guard disjunction (if a and b -> if a or b)
+    ng_src = "def walk(node1, node2):\n    if node1 is None and node2 is None:\n        return False\n    return True\n"
+    assert any("if node1 is None or node2 is None:" in s for s, _, _ in miner.generate_candidates(ng_src, max_candidates=96))
+    # Graph visited-set insertion
+    vis_src = "def dfs(u, vis):\n    if u in vis:\n        return True\n    else:\n        for v in u:\n            dfs(v, vis)\n"
+    assert any("vis.add(u)" in s for s, _, _ in miner.generate_candidates(vis_src, max_candidates=96))
+    # Multi-key LHS container swap
+    lhs_src = "def ins(d1, d2, k1, k2):\n    d1[k1] = 1\n    d1[k2] = 2\n"
+    assert any("d2[k2] = 2" in s for s, _, _ in miner.generate_candidates(lhs_src, max_candidates=96))
+
+
+def test_unified_mega_organ_isolates_failing_pytest_targets() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "pkg").mkdir()
+        (tp / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (tp / "pkg" / "ledger.py").write_text(
+            "def balance(credits, debits):\n"
+            "    total = sum(credits)\n"
+            "    for d in debits:\n"
+            "        total += d\n"
+            "    return total\n",
+            encoding="utf-8",
+        )
+        (tp / "tests").mkdir()
+        (tp / "tests" / "test_ledger.py").write_text(
+            "from pkg.ledger import balance\n\n"
+            "def test_balance():\n"
+            "    assert balance([10, 5], [3]) == 12\n",
+            encoding="utf-8",
+        )
+        (tp / "tests" / "test_slow_unrelated.py").write_text(
+            "import time\n\n"
+            "def test_slow():\n"
+            "    time.sleep(3.5)\n"
+            "    assert True\n",
+            encoding="utf-8",
+        )
+        res = core.repair_repository_unified(
+            tp,
+            instruction="Fix balance in pkg/ledger.py so debits are subtracted.",
+            apply_patch=False,
+            test_timeout_s=2.0,
+        )
+        assert res.get("repaired") is True
+        assert res.get("engine") == "getafix_ast_miner_8c"
+        patched = (res.get("patched_files") or {}).get("pkg/ledger.py", "")
+        assert "total -= d" in patched
+
+

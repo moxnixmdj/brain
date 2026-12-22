@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "9ae489927aed7b8df9235d999d872a1b39d910ba9d21331fb5971580438eb4e6"
+  "value": "b8ceb2cb0aabb551f5b0238e1b4b0f1693d0690a21f17471dcf3ba8b088affd0"
  },
  "engines": [
   {
@@ -90065,7 +90065,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "7df316d8186d0f3c5368898bda4c2b905b1918b1b88298c4d9e572c45d76c917",
+   "sha256": "d482139266c04f70191ae70bcc00a779b21d92932db72e5430da895b9456f1ed",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "zero",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "73688b861f50abe51264c358de9baeb3515d429d273ad76b6111a181f99f6259"
+  "source_tree_digest": "cc5cccbeca179c08013f4e2ed0b6d63116ba7d4e5d847d93fe89a678e7d7b5d6"
  },
  "research_index": [
   {
@@ -428706,7 +428706,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
-   "sha256": "7df316d8186d0f3c5368898bda4c2b905b1918b1b88298c4d9e572c45d76c917",
+   "sha256": "d482139266c04f70191ae70bcc00a779b21d92932db72e5430da895b9456f1ed",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 106,
    "symbols": [
@@ -428994,9 +428994,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "c2c1b6dd5f577b379cb320512cc284f514cca48f06761a63fb029fe4539dcca7",
+   "sha256": "e544f1758f408a0417fa33c5de11faeed76d459ae6ec9b95ccc4242fc9a72d25",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
-   "symbol_count": 91,
+   "symbol_count": 95,
    "symbols": [
     "CoWTestZygote",
     "GetafixASTMiner",
