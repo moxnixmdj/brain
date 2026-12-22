@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 
@@ -376,6 +377,7 @@ def _split_coeff(e: SExpr) -> Tuple[Fraction, SExpr]:
     return Fraction(1), e
 
 
+@lru_cache(maxsize=4096)
 def sym_simplify(e: SExpr) -> SExpr:
     if isinstance(e, (SNum, SVar)):
         return e
@@ -515,6 +517,7 @@ def sym_simplify(e: SExpr) -> SExpr:
 # 4. Exact Structural Symbolic Differentiation (Product, Quotient, Chain, Power)
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=4096)
 def sym_diff(e: SExpr, var: str = "x") -> SExpr:
     """Exact structural differentiation with full chain rule."""
     if _is_const(e, var):

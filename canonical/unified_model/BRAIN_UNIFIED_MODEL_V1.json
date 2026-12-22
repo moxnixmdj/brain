@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "16b0e6355862742eedc2391006da2421967bcf324b57070f6951dbdafbaeb9f8"
+  "value": "3275ac9b1641fc90858895f2432a5cca0f1bbd4595b20c39c443ac5614ed83df"
  },
  "engines": [
   {
@@ -39941,7 +39941,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "MinimalArc3Agent",
     "source_path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-    "source_sha256": "c0fbf3fada1716e008f8c00605b062e63688e4466e5f9c9219f5fd3d5d591958"
+    "source_sha256": "204f7252c021e0efdfe1a93ce5447d8a5132073ab3be710a80f4ef2188f568d4"
    },
    "summary": "Minimal object-centric ARC-AGI-3 transition world model + region extractor + action planner.",
    "triggers": [
@@ -89816,7 +89816,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c41a626fae6a112a803e04c7f12ca22ee4d7c0a068064bf8e2916236224ef1df",
+   "sha256": "dd30d1cf5d498c4cc29423bd8edab7cd4dd8d82fa0c2ac5d29314990c916cc00",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "d596f6d105ca712ecd24c30b14b1aaa944bed27f1d718ee682b9f1dcb8436af1"
+  "source_tree_digest": "a5fa831156c19a246debfbf67b464d94bf094e2093407dbcca176db017ea9d6b"
  },
  "research_index": [
   {
@@ -343371,7 +343371,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "74af2a0ca57807ef89435acd9374020d87824230bd294ef33379c2f64d1513b5",
+   "sha256": "e2ac9c34ee875b66569a1fd034aa27ff6ff96af4ed8e043035bd1fa24161704c",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -343583,7 +343583,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "e72ccc2b9650daa3d78f86f3c5d7723a58603ecdd35b8cf02c5fafcd3f2404cf",
+   "sha256": "e5ef85339ec27da85979bda94fb91f78589e581f729f0552d0b573ace9242e3c",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 82,
    "symbols": [
@@ -346231,7 +346231,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "04f1ee9b38216399554ca0db982fb023b4a754d0456e6b3eaeda29e3097aa1a9",
+   "sha256": "07ff531293e630b57afb9e9af2295b4e5d036607c490a0c9bd8501036c402a9b",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 56,
    "symbols": [
@@ -423732,7 +423732,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "c41a626fae6a112a803e04c7f12ca22ee4d7c0a068064bf8e2916236224ef1df",
+   "sha256": "dd30d1cf5d498c4cc29423bd8edab7cd4dd8d82fa0c2ac5d29314990c916cc00",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 63,
    "symbols": [
@@ -431801,7 +431801,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/container_swe_patch_solver_v1.py",
-   "sha256": "8a87aa2158de53a4813b160679d90b93412551a5a026dd324e67784310e085cd",
+   "sha256": "35626a4f4d5620484f3b0e2b0b65fb8fea41261acbd00b3f39f1240871ec066a",
    "summary": "Container-native zero-LLM Python SWE patch solver backed by ContainerExecBridge.",
    "symbol_count": 11,
    "symbols": [
@@ -435445,10 +435445,11 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-   "sha256": "c0fbf3fada1716e008f8c00605b062e63688e4466e5f9c9219f5fd3d5d591958",
+   "sha256": "204f7252c021e0efdfe1a93ce5447d8a5132073ab3be710a80f4ef2188f568d4",
    "summary": "Minimal Epistemic Core ARC-AGI-3 Agent v3 — Object-Centric Active Moore-Machine World Model.",
-   "symbol_count": 13,
+   "symbol_count": 14,
    "symbols": [
+    "ARC3PersistentHypothesisLedger",
     "GamePrior",
     "MinimalArc3Agent",
     "ObjectWorldModel",
@@ -435469,6 +435470,7 @@
     "analyze_tiled_cue_puzzle": 1,
     "arc-agi-3": 1,
     "arc3": 1,
+    "arc3persistenthypothesisledger": 1,
     "core": 1,
     "d4_transform_3x3": 1,
     "detect_broken_symmetry_mask": 1,

@@ -6761,6 +6761,19 @@ class BipartiteGetafixEditBank:
                             _c_pguard = f"if {_kw.arg} is None:"
                             if validator is None or validator(_c_pguard):
                                 scored.append((-6.9, _c_pguard, ("ast_param_none_guard", _kw.arg), 1, 2))
+                # Callee keyword-arg enrichment from observed bank rules (`fn(x)` -> `fn(x, kw=val)` when `fn` seen with `kw=`)
+                if isinstance(_call_node, _ast_g.Call) and _call_node.args and not _call_node.keywords:
+                    _callee_nm = _call_node.func.attr if isinstance(_call_node.func, _ast_g.Attribute) else (_call_node.func.id if isinstance(_call_node.func, _ast_g.Name) else "")
+                    if _callee_nm:
+                        for (_ob, _oa), _ocnt in self.global_counts.items():
+                            if _callee_nm in _ob and _callee_nm in _oa and "=" in _oa and "=" not in _ob and _ocnt >= 1:
+                                _m_kw = _re.search(r",\s*([A-Za-z_]\w*\s*=\s*(?:True|False|None|[0-9]+|['\"][^'\"]+['\"]))\s*\)", _oa)
+                                if _m_kw and ")" in d:
+                                    _kw_txt = _m_kw.group(1)
+                                    _c_kw = d.rsplit(")", 1)[0] + f", {_kw_txt})" + d.rsplit(")", 1)[1]
+                                    if _c_kw != d and (validator is None or validator(_c_kw)):
+                                        scored.append((-4.8 - min(3.0, _ocnt * 0.6), _c_kw, ("callee_kw_enrich", _kw_txt), 1, _ocnt))
+                                        break
         # Filter syntactically broken candidates when source line was valid AST (prevents `if in found:` / unbalanced quotes)
         def _parses_py_line(ln_s: str) -> bool:
             try:

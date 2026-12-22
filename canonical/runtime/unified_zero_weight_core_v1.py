@@ -32367,6 +32367,23 @@ def _attach_final_unification_bridges() -> None:
                         continue
                     txt = f"{pid} {pcand.get('path', '')} {pcand.get('symbol', '')} {pcand.get('reason', '')}"
                     rows.append((f"viking://promotion/{pid}", "promotion", pid, str(pcand.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                promo_meta = raw.get("promotion")
+                if isinstance(promo_meta, dict) and promo_meta.get("source"):
+                    lp = Path(str(promo_meta["source"]))
+                    if not lp.is_file() and mp.parent.parent.parent.is_dir():
+                        lp = mp.parent.parent.parent / str(promo_meta["source"])
+                    if lp.is_file():
+                        try:
+                            ledger = _json_ov.loads(lp.read_text(encoding="utf-8", errors="replace"))
+                            for pcand in ledger.get("rows", ()):
+                                pid = str(pcand.get("id") or pcand.get("symbol") or pcand.get("module") or pcand.get("path") or "")
+                                if not pid:
+                                    continue
+                                mod_p = str(pcand.get("module") or pcand.get("path") or "")
+                                txt = f"{pid} {mod_p} {pcand.get('symbol', '')} {pcand.get('status', '')} {pcand.get('reason', '')}"
+                                rows.append((f"viking://promotion/{pid}", "promotion", pid, mod_p, set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                        except Exception:
+                            pass
                 self._viking_model_cache = rows
             scored: List[Tuple[int, str, str, str, str]] = []
             for uri, kind, title, detail, toks in self._viking_model_cache:

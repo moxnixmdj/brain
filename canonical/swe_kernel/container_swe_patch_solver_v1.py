@@ -511,13 +511,22 @@ def _generate_python_candidates_at_site(
         pass
 
     # 2. GetafixASTMiner (step 8c AST duals + AugAssign + null-guard + local swaps) focused on ARISE def-use slice + enclosing function
+    t_lines_obs: list[int] = [lineno]
     try:
         from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
         fn_g = _enclosing_function(tree, lineno)
         arise_lines = _arise_def_use_lines(fn_g, lineno)
-        t_lines = list(dict.fromkeys(arise_lines + (list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno])))
-        for ps_g, desc_g, _ in GetafixASTMiner().generate_candidates(src, target_lines=t_lines, max_candidates=24):
+        t_lines_obs = list(dict.fromkeys(arise_lines + (list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno])))
+        for ps_g, desc_g, _ in GetafixASTMiner().generate_candidates(src, target_lines=t_lines_obs, max_candidates=24):
             _add(f"getafix8c({desc_g})", ps_g)
+    except Exception:
+        pass
+
+    # 2b. Observation-first compositional AST synthesizer (R1/R2/R3 scope rebinding, BoolOp proj, call_kw_flip, assert->raise)
+    try:
+        from canonical.runtime._zw_obs_swe_synthesizer_v1 import generate_compositional_ast_candidates as _gen_obs_swe
+        for ps_o, desc_o, _ in _gen_obs_swe(src, target_lines=t_lines_obs[:16], max_candidates=16, tree=tree):
+            _add(f"obs_swe({desc_o})", ps_o)
     except Exception:
         pass
 

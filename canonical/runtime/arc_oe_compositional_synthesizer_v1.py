@@ -5219,6 +5219,116 @@ def synthesize_arc_oe_program(
                                     _register_wake_sleep_chain(f"{nm_chain} >> panel_pp:{_mode_pp}", list(fn_chain))
                                     return f"OE_PARSER_PROJ({nm_chain} >> {_mode_pp})", _proj_panels, None
 
+                        # Extended 2-panel asymmetric algebra (`a_only`, `b_only`, `a_mask_b`, `b_mask_a`, `diff_const`)
+                        if len(_p0[0]) == 2:
+                            for _amode in ("a_only", "b_only", "a_mask_b", "b_mask_a", "diff_const"):
+                                _afg_cands = _fg_out_cands if _amode in ("a_only", "b_only", "diff_const") else [None]
+                                for _afc in _afg_cands:
+                                    def _proj_asym(g: Grid, _fns=list(fn_chain), _am=_amode, _fc=_afc) -> Grid:
+                                        cur = g
+                                        for f in _fns:
+                                            cur = f(cur)
+                                        parsed = _parse_panels_dyn(cur)
+                                        if parsed is None or len(parsed[0]) != 2:
+                                            return cur
+                                        (pA, pB), bg_c = parsed
+                                        ph, pw = _dims(pA)
+                                        out_r: List[Tuple[int, ...]] = []
+                                        for r in range(ph):
+                                            rv: List[int] = []
+                                            for c in range(pw):
+                                                va, vb = pA[r][c], pB[r][c]
+                                                if _am == "a_only":
+                                                    rv.append((_fc if _fc is not None else va) if (va != bg_c and vb == bg_c) else bg_c)
+                                                elif _am == "b_only":
+                                                    rv.append((_fc if _fc is not None else vb) if (vb != bg_c and va == bg_c) else bg_c)
+                                                elif _am == "a_mask_b":
+                                                    rv.append(va if (va != bg_c and vb != bg_c) else bg_c)
+                                                elif _am == "b_mask_a":
+                                                    rv.append(vb if (va != bg_c and vb != bg_c) else bg_c)
+                                                else:
+                                                    rv.append((_fc if _fc is not None else (va if va != bg_c else vb)) if va != vb else bg_c)
+                                            out_r.append(tuple(rv))
+                                        return tuple(out_r)
+
+                                    if all(_proj_asym(x) == y for x, y in pairs):
+                                        _register_wake_sleep_chain(f"{nm_chain} >> panel_asym:{_amode}", list(fn_chain))
+                                        return f"OE_PANEL_ASYM({nm_chain} >> {_amode})", _proj_asym, None
+
+                # 5a2. Fast O(1)-guarded 2D (RxC) Simultaneous H+V Divider Subgrid Algebra
+                def _parse_panels_2d_dyn(g: Grid) -> Optional[Tuple[List[Grid], int]]:
+                    h_g, w_g = _dims(g)
+                    if h_g < 5 or w_g < 5:
+                        return None
+                    # Quick pre-check: at least one uniform row and one uniform column
+                    if not any(len(set(row)) == 1 for row in g):
+                        return None
+                    if not any(len({g[r][c] for r in range(h_g)}) == 1 for c in range(w_g)):
+                        return None
+                    bg_c = _bg_color(g)
+                    for cand_c in sorted({v for row in g for v in row if v != bg_c}):
+                        d_rows = [r for r in range(h_g) if all(g[r][c] == cand_c for c in range(w_g))]
+                        d_cols = [c for c in range(w_g) if all(g[r][c] == cand_c for r in range(h_g))]
+                        if not d_rows or not d_cols:
+                            continue
+                        r_sp: List[Tuple[int, int]] = []
+                        pr = 0
+                        for dr in d_rows + [h_g]:
+                            if dr > pr:
+                                r_sp.append((pr, dr))
+                            pr = dr + 1
+                        c_sp: List[Tuple[int, int]] = []
+                        pc = 0
+                        for dc in d_cols + [w_g]:
+                            if dc > pc:
+                                c_sp.append((pc, dc))
+                            pc = dc + 1
+                        if len(r_sp) >= 2 and len(c_sp) >= 2 and len({r1 - r0 for r0, r1 in r_sp}) == 1 and len({c1 - c0 for c0, c1 in c_sp}) == 1:
+                            p2d = [tuple(tuple(g[r][c0:c1]) for r in range(r0, r1)) for r0, r1 in r_sp for c0, c1 in c_sp]
+                            return p2d, bg_c
+                    return None
+
+                if _parse_panels_2d_dyn(cur_gs[0]) is not None and all(_parse_panels_2d_dyn(cg) is not None for cg in cur_gs[1:]):
+                    _p20 = _parse_panels_2d_dyn(cur_gs[0])
+                    if _p20 is not None and all(_dims(_parse_panels_2d_dyn(cg)[0][0]) == _dims(tg) for cg, tg in zip(cur_gs, targets)):
+                        _oc2 = sorted({v for tg in targets for row in tg for v in row} - {_bg_color(targets[0])})
+                        _fg2 = _oc2 if len(_oc2) == 1 else [None]
+                        for _m2 in ("unique", "majority", "xor_nz", "and_nz", "or_nz"):
+                            for _fc2 in _fg2:
+                                if _m2 in ("unique", "majority") and _fc2 is not None:
+                                    continue
+
+                                def _proj_2d(g: Grid, _fns=list(fn_chain), _m=_m2, _fc=_fc2) -> Grid:
+                                    cur = g
+                                    for f in _fns:
+                                        cur = f(cur)
+                                    parsed = _parse_panels_2d_dyn(cur)
+                                    if parsed is None:
+                                        return cur
+                                    panels, bg_c = parsed
+                                    ph, pw = _dims(panels[0])
+                                    if _m == "unique":
+                                        cnts = Counter(panels)
+                                        for p in panels:
+                                            if cnts[p] == 1:
+                                                return p
+                                        return panels[0]
+                                    if _m == "majority":
+                                        return tuple(tuple(Counter(p[r][c] for p in panels).most_common(1)[0][0] for c in range(pw)) for r in range(ph))
+                                    out_rows2: List[Tuple[int, ...]] = []
+                                    for r in range(ph):
+                                        rv2: List[int] = []
+                                        for c in range(pw):
+                                            nz = [p[r][c] for p in panels if p[r][c] != bg_c]
+                                            hit = (len(nz) % 2 == 1) if _m == "xor_nz" else ((len(nz) == len(panels)) if _m == "and_nz" else bool(nz))
+                                            rv2.append((_fc if _fc is not None else (nz[0] if nz else bg_c)) if hit else bg_c)
+                                        out_rows2.append(tuple(rv2))
+                                    return tuple(out_rows2)
+
+                                if all(_proj_2d(x) == y for x, y in pairs):
+                                    _register_wake_sleep_chain(f"{nm_chain} >> panel2d:{_m2}", list(fn_chain))
+                                    return f"OE_PANEL2D({nm_chain} >> {_m2})", _proj_2d, None
+
                 # 5b. Dynamic Object Parser + Canonical Output Projector (color-rank strip / unique-area / extremum-area crop)
                 for _same_col, _diag in ((True, False), (False, True)):
                     for _rank_mode in ("area_desc", "area_asc", "unique_area", "max_crop", "min_crop"):
@@ -5614,6 +5724,116 @@ def synthesize_arc_oe_program(
 
             if all(_fc_fn(x) == y for x, y in pairs):
                 return f"SPATIAL_FUNC_COLOR:{_m_op_name}", _fc_fn, _fcmap
+
+    # 6b2. Exact 2D Local Neighborhood Cellular Automaton Inducer + ARC-Forge Counterexample Refiner
+    def _induce_2d_ca_exact(ca_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[GridOp]:
+        if not ca_pairs or any(_dims(x) != _dims(y) for x, y in ca_pairs):
+            return None
+
+        def _ca_sig_and_cands(g: Grid, r: int, c: int, bg: int) -> Tuple[Tuple[int, int, int, int, int, int], int, int]:
+            h_g, w_g = len(g), len(g[0])
+            v = g[r][c]
+            n4 = [
+                g[r + dr][c + dc] if (0 <= r + dr < h_g and 0 <= c + dc < w_g) else -1
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+            ]
+            n8 = [
+                g[r + dr][c + dc] if (0 <= r + dr < h_g and 0 <= c + dc < w_g) else -1
+                for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)
+            ]
+            same4 = sum(1 for nv in n4 if nv == v)
+            nz4 = [nv for nv in n4 if nv >= 0 and nv != bg]
+            nz8 = [nv for nv in n8 if nv >= 0 and nv != bg]
+            other_nz4 = [nv for nv in nz4 if nv != v]
+            opp_v = int((n4[0] >= 0 and n4[0] == n4[1] and n4[0] != bg) or (n4[2] >= 0 and n4[2] == n4[3] and n4[2] != bg))
+            opp_c = n4[0] if (n4[0] >= 0 and n4[0] == n4[1] and n4[0] != bg) else (n4[2] if (n4[2] >= 0 and n4[2] == n4[3] and n4[2] != bg) else bg)
+            maj_other = Counter(other_nz4).most_common(1)[0][0] if other_nz4 else bg
+            # Relative structural neighborhood key (color-invariant)
+            sig = (int(v == bg), same4, len(nz4), len(set(other_nz4)), opp_v, min(4, len(nz8)))
+            return sig, opp_c, maj_other
+
+        def _fit_ca_table(sub: Sequence[Tuple[Grid, Grid]]) -> Optional[Dict[Tuple[int, int, int, int, int, int], str]]:
+            table: Dict[Tuple[int, int, int, int, int, int], str] = {}
+            for gx, gy in sub:
+                bg = _bg_color(gx)
+                hg, wg = _dims(gx)
+                for r in range(hg):
+                    for c in range(wg):
+                        tv = gy[r][c]
+                        vx = gx[r][c]
+                        sig, opp_c, maj_o = _ca_sig_and_cands(gx, r, c, bg)
+                        if tv == vx:
+                            act = "KEEP"
+                        elif tv == bg:
+                            act = "BG"
+                        elif opp_c != bg and tv == opp_c:
+                            act = "OPP"
+                        elif maj_o != bg and tv == maj_o:
+                            act = "MAJ_OTHER"
+                        else:
+                            return None
+                        prev = table.get(sig)
+                        if prev is not None and prev != act:
+                            return None
+                        table[sig] = act
+            return table
+
+        def _apply_ca_table(g: Grid, table: Dict[Tuple[int, int, int, int, int, int], str]) -> Grid:
+            bg = _bg_color(g)
+            hg, wg = _dims(g)
+            out = [list(row) for row in g]
+            for r in range(hg):
+                for c in range(wg):
+                    sig, opp_c, maj_o = _ca_sig_and_cands(g, r, c, bg)
+                    act = table.get(sig, "KEEP")
+                    if act == "BG":
+                        out[r][c] = bg
+                    elif act == "OPP":
+                        out[r][c] = opp_c
+                    elif act == "MAJ_OTHER":
+                        out[r][c] = maj_o
+            return tuple(tuple(row) for row in out)
+
+        if len(ca_pairs) >= 2:
+            t_cv = _fit_ca_table(ca_pairs[:-1])
+            if t_cv is None or _apply_ca_table(ca_pairs[-1][0], t_cv) != ca_pairs[-1][1]:
+                return None
+        full_tbl = _fit_ca_table(ca_pairs)
+        if full_tbl is None or not any(v != "KEEP" for v in full_tbl.values()):
+            return None
+        return lambda g, _t=full_tbl: _apply_ca_table(g, _t)
+
+    _ca_direct = _induce_2d_ca_exact(pairs)
+    if _ca_direct is not None and all(_ca_direct(x) == y for x, y in pairs):
+        return "CA_2D_STRUCT_EXACT", _ca_direct, None
+
+    if beam:
+        for _, nm_chain, fn_chain, cur_gs in beam[:4]:
+            if not all(_dims(cg) == _dims(tg) for cg, tg in zip(cur_gs, targets)):
+                continue
+            _ref_pairs = list(zip(cur_gs, targets))
+            _ref_fc = infer_functional_color_morphism(_ref_pairs, lambda g: g)
+            if _ref_fc is not None:
+                def _ref_fc_fn(g: Grid, _fns=list(fn_chain), _cm=_ref_fc) -> Grid:
+                    cur = g
+                    for f in _fns:
+                        cur = f(cur)
+                    return _apply_cmap(cur, _cm)
+
+                if all(_ref_fc_fn(x) == y for x, y in pairs):
+                    _register_wake_sleep_chain(f"{nm_chain} >> ref_fcolor", list(fn_chain))
+                    return f"ARC_FORGE_REFINER({nm_chain} >> fcolor)", _ref_fc_fn, _ref_fc
+            _ref_ca = _induce_2d_ca_exact(_ref_pairs)
+            if _ref_ca is not None:
+                def _ref_ca_fn(g: Grid, _fns=list(fn_chain), _ca=_ref_ca) -> Grid:
+                    cur = g
+                    for f in _fns:
+                        cur = f(cur)
+                    return _ca(cur)
+
+                if all(_ref_ca_fn(x) == y for x, y in pairs):
+                    _register_wake_sleep_chain(f"{nm_chain} >> ref_ca", list(fn_chain))
+                    return f"ARC_FORGE_REFINER({nm_chain} >> ca_2d)", _ref_ca_fn, None
 
     # 6c. Fast deterministic cell-rule induction (same-shape ARC grids)
     _cell_hit = infer_cell_tree_rule(pairs)
@@ -6143,7 +6363,8 @@ def _induce_mdl_single_task_solver(pairs: Sequence[Tuple[Grid, Grid]]) -> Option
                         for r in range(hx)
                         for c in range(wx)
                     ) and all(
-                        _dims(yy)[0] >= pr and _dims(yy)[1] >= pc
+                        _dims(xx)[0] >= pr and _dims(xx)[1] >= pc
+                        and _dims(yy)[0] >= pr and _dims(yy)[1] >= pc
                         and all(yy[rr][cc] == xx[rr % pr][cc % pc] for rr in range(_dims(yy)[0]) for cc in range(_dims(yy)[1]))
                         for xx, yy in pairs
                     ):

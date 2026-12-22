@@ -1113,25 +1113,37 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
         return None
 
     async def run(self, instruction: str, environment: Any, context: Any) -> None:
-        report = await self._run_trial(instruction, environment)
+        report: dict[str, Any] = {"status": "HARNESS_ERROR", "error": "INTERRUPTED_BEFORE_REPORT", "weights": 0}
         try:
-            (self.logs_dir / "causal_engine_report.json").write_text(
-                json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
-            )
-        except OSError:
-            pass
-        if context is not None:
-            context.cost_usd = 0.0
-            context.n_input_tokens = 0
-            context.n_output_tokens = 0
-            context.n_cache_tokens = 0
-            context.metadata = {
-                "causal_engine": {
-                    k: v
-                    for k, v in report.items()
-                    if k not in {"changed"}
-                }
+            report = await self._run_trial(instruction, environment)
+        except BaseException as exc:
+            report = {
+                "status": "HARNESS_ERROR",
+                "error": f"{type(exc).__name__}: {exc}"[:400],
+                "weights": 0,
             }
+            if not isinstance(exc, Exception):
+                raise
+        finally:
+            try:
+                self.logs_dir.mkdir(parents=True, exist_ok=True)
+                (self.logs_dir / "causal_engine_report.json").write_text(
+                    json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
+                )
+            except OSError:
+                pass
+            if context is not None:
+                context.cost_usd = 0.0
+                context.n_input_tokens = 0
+                context.n_output_tokens = 0
+                context.n_cache_tokens = 0
+                context.metadata = {
+                    "causal_engine": {
+                        k: v
+                        for k, v in report.items()
+                        if k not in {"changed"}
+                    }
+                }
 
     async def _run_trial(self, instruction: str, environment: Any) -> dict[str, Any]:  # pragma: no cover
         t0 = time.monotonic()
