@@ -6446,7 +6446,7 @@ class BipartiteGetafixEditBank:
                     continue
                 if validator is not None and not validator(cand):
                     continue
-                scored.append((-sc, cand, (os_, ns_), rc, gcnt))
+                scored.append((-sc + 0.85 * _line_idx, cand, (os_, ns_), rc, gcnt))
             # Schema 3: Plotkin 1-hole anti-unified statement rules (`$0` slot matching)
             for (pb, pa, _hc), hg in self.hole_rules.items():
                 h_rc = self.repo_hole_rules.get(repo, {}).get((pb, pa, _hc), 0) if repo else 0
@@ -6680,7 +6680,8 @@ class BipartiteGetafixEditBank:
                             _new_l = "[" + ", ".join(_kept_e) + "]"
                             _c_ab = d.replace(_orig_l, _new_l, 1).strip()
                             if _c_ab != d and (validator is None or validator(_c_ab)):
-                                scored.append((-5.5, _c_ab, ("list_prune", _new_l), 1, 2))
+                                _lp_pen = 0.0 if _drop_i == 0 else 0.4
+                                scored.append((-6.3 + _lp_pen + _idx_pen, _c_ab, ("list_prune", _new_l), 1, 2))
                 for _te_sym in ("Protocol", "ParamSpec", "TypeAlias", "TypedDict", "Self", "Concatenate", "TypeGuard", "TypeVar"):
                     if f"t.{_te_sym}" in d:
                         _c_te = d.replace(f"t.{_te_sym}", f"te.{_te_sym}")
@@ -6740,6 +6741,18 @@ class BipartiteGetafixEditBank:
                     _c_ifnot = f"if {_cond_s}:"
                     if _c_ifnot != d and (validator is None or validator(_c_ifnot)):
                         scored.append((-6.4, _c_ifnot, ("ast_if_unwrap_not", _c_ifnot), 1, 2))
+                # General AST list sequential minor-version insertion (`["3.9", "3.10"]` -> `..., "3.11"`)
+                if ("\"3." in d or "'3." in d) and "[" in d and "]" in d:
+                    import re as _re_pyv
+                    _py_vs = _re_pyv.findall(r'(["\'])(3)\.(\d+)\1', d)
+                    if len(_py_vs) >= 2:
+                        _max_q, _max_maj, _max_min = max(_py_vs, key=lambda t: int(t[2]))
+                        _nxt_s = f"{_max_q}{_max_maj}.{int(_max_min) + 1}{_max_q}"
+                        _cur_s = f"{_max_q}{_max_maj}.{_max_min}{_max_q}"
+                        if _nxt_s not in d and _cur_s in d:
+                            _c_pyv = d.replace(_cur_s, f"{_cur_s}, {_nxt_s}", 1)
+                            if _c_pyv != d and (validator is None or validator(_c_pyv)):
+                                scored.append((-6.1 + _idx_pen, _c_pyv, ("ast_py_ver_next", _nxt_s), 1, 2))
                 # General AST parameter None-guard proposal: `lhs = expr(p=p)` or `return expr(p=p)` -> `if p is None:`
                 _call_node = _nd_d.value if isinstance(_nd_d, (_ast_g.Assign, _ast_g.Return)) else None
                 if isinstance(_call_node, _ast_g.Call):
@@ -6774,6 +6787,8 @@ class BipartiteGetafixEditBank:
                 return False
             if cand_s.count("(") != cand_s.count(")") or cand_s.count("[") != cand_s.count("]") or cand_s.count("{") != cand_s.count("}"):
                 return False
+            if _re.search(r"\b([A-Za-z_]\w*)\s*=\s*\1\s*=", cand_s):
+                return False
             # Prevent itertools `.from_iterable` hallucination on unrelated attribute calls
             if isinstance(rule_t, tuple) and len(rule_t) == 2 and ".from_iterable(" in str(rule_t[1]) and "chain(" not in cand_s:
                 return False
@@ -6800,10 +6815,18 @@ class BipartiteGetafixEditBank:
                 csc = (crc * 4.5 + cg * 1.8) if not cross_repo_only else ((cg - crc) * 2.2)
                 scored.append((-csc, a_cand, ("ctx_add", c_pat[:32]), crc, cg))
             scored.sort(key=lambda x: (x[0], x[1]))
+        # Deduplicate `scored` by candidate string (keeping lowest neg_sc) so equivalent rules
+        # (e.g. `__FMT__` and `format_to_fstring`) never consume multiple `top_k` slots!
+        _dedup_map: Dict[str, Tuple[float, str, Tuple[str, str], int, int]] = {}
+        for _item in scored:
+            _prev = _dedup_map.get(_item[1])
+            if _prev is None or _item[0] < _prev[0]:
+                _dedup_map[_item[1]] = _item
+        scored = sorted(_dedup_map.values(), key=lambda x: (x[0], x[1]))
         _diverse_families = {
             "ast_skill", "distutils_to_sysconfig", "distutils_to_sysconfig_imp",
-            "six_urllib_py3", "tomli_to_tomllib", "format_to_fstring",
-            "ast_unwrap_not", "ast_if_unwrap_not", "ast_param_none_guard",
+            "six_urllib_py3", "tomli_to_tomllib", "format_to_fstring", "__FMT__",
+            "ast_py_ver_next", "ast_unwrap_not", "ast_if_unwrap_not", "ast_param_none_guard",
             "except_bind_as", "raise_from", "ctx_add",
         }
         out: List[Dict[str, Any]] = []

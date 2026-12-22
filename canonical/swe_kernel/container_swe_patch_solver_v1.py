@@ -695,6 +695,43 @@ def solve_python_with_container_bridge(
         except Exception:
             pass
 
+    # ServiceExplorer 2-level package re-export graph resolution (`pkg/__init__.py` -> `.submod`)
+    if len(sites) < 5:
+        sym_pool_se = list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets)
+        sym_set_se = {s.split(".")[-1] for s in sym_pool_se if s}
+        for init_p in sorted(ws.rglob("__init__.py"))[:12]:
+            if any(pt in (".git", ".venv", "venv", "tests", "test") for pt in init_p.parts):
+                continue
+            try:
+                itree = ast.parse(init_p.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError):
+                continue
+            for imp in ast.walk(itree):
+                if isinstance(imp, ast.ImportFrom) and imp.module and any(al.name in sym_set_se for al in imp.names):
+                    sub_rel = imp.module.replace(".", "/") + ".py"
+                    cand_sub = init_p.parent / sub_rel
+                    if cand_sub.is_file():
+                        rel_sub = cand_sub.relative_to(ws).as_posix()
+                        for sp_p, sp_ln in _find_symbol_sites(ws, [al.name for al in imp.names if al.name in sym_set_se]):
+                            if sp_p == rel_sub and (sp_p, f"L{sp_ln}") not in seen_funcs:
+                                seen_funcs.add((sp_p, f"L{sp_ln}"))
+                                sites.append((sp_p, sp_ln))
+                                break
+
+    # ARISE intra-procedural backward def-use slicing from the primary localized site
+    if sites:
+        p0, ln0 = sites[0]
+        try:
+            src0 = (ws / p0).read_text(encoding="utf-8", errors="replace")
+            t0_ast = ast.parse(src0)
+            fn0 = _enclosing_function(t0_ast, ln0)
+            for dln in _arise_def_use_lines(fn0, ln0):
+                if dln != ln0 and (p0, f"L{dln}") not in seen_funcs:
+                    seen_funcs.add((p0, f"L{dln}"))
+                    sites.append((p0, dln))
+        except Exception:
+            pass
+
     if len(sites) < 3:
         sym_pool = list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets)
         for sp_p, sp_ln in _find_symbol_sites(ws, sym_pool):

@@ -32349,6 +32349,24 @@ def _attach_final_unification_bridges() -> None:
                     did = str(doc.get("id") or doc.get("path") or "")
                     txt = f"{did} {doc.get('title', '')} {doc.get('summary', '')}"
                     rows.append((f"viking://knowledge/{did}", "knowledge", did, str(doc.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for eng in raw.get("engines", ()):
+                    eid = str(eng.get("id") or eng.get("name") or "")
+                    if not eid:
+                        continue
+                    txt = f"{eid} {eng.get('kind', '')} {eng.get('module', '')} {eng.get('summary', '')}"
+                    rows.append((f"viking://engines/{eid}", "engine", eid, str(eng.get("module", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for hcap in raw.get("harvested_capabilities", ()):
+                    hid = str(hcap.get("id") or hcap.get("path") or "")
+                    if not hid:
+                        continue
+                    txt = f"{hid} {hcap.get('path', '')} {' '.join(hcap.get('triggers', ()))} {hcap.get('summary', '')}"
+                    rows.append((f"viking://harvested/{hid}", "harvested", hid, str(hcap.get("route") or hcap.get("path") or ""), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for pcand in raw.get("promotion_candidates", ()):
+                    pid = str(pcand.get("id") or pcand.get("symbol") or pcand.get("path") or "")
+                    if not pid:
+                        continue
+                    txt = f"{pid} {pcand.get('path', '')} {pcand.get('symbol', '')} {pcand.get('reason', '')}"
+                    rows.append((f"viking://promotion/{pid}", "promotion", pid, str(pcand.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
                 self._viking_model_cache = rows
             scored: List[Tuple[int, str, str, str, str]] = []
             for uri, kind, title, detail, toks in self._viking_model_cache:

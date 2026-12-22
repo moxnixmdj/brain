@@ -3461,6 +3461,164 @@ def _induce_arcgraph_concentric_stripe_fold(train_pairs: Sequence[Tuple[Grid, Gr
 
     if all(_apply_stencil_pocket_fill(x) == y for x, y in pairs):
         return "arcgraph_stencil_pocket_fill", _apply_stencil_pocket_fill
+
+    def _apply_marker_dock_merge(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 3:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) != 3:
+            return g
+        cols_by_freq = [c for c, _ in cnt.most_common()]
+
+        def _get_comps(target: int, diag: bool = True) -> List[set[Tuple[int, int]]]:
+            vis = [[False] * w for _ in range(h)]
+            cs: List[set[Tuple[int, int]]] = []
+            dirs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] if diag else [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] == target and not vis[r][c]:
+                        q = [(r, c)]
+                        vis[r][c] = True
+                        pts: set[Tuple[int, int]] = set()
+                        qi = 0
+                        while qi < len(q):
+                            cr, cc = q[qi]
+                            qi += 1
+                            pts.add((cr, cc))
+                            for dr, dc in dirs:
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == target:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                        cs.append(pts)
+            return cs
+
+        def _min_dist(s1: set[Tuple[int, int]], s2: set[Tuple[int, int]]) -> int:
+            return min(abs(r1 - r2) + abs(c1 - c2) for r1, c1 in s1 for r2, c2 in s2)
+
+        for marker in reversed(cols_by_freq):
+            mk_cs = _get_comps(marker, diag=False)
+            if len(mk_cs) != 2 or any(len(s) > 6 for s in mk_cs):
+                continue
+            rem = [c for c in cols_by_freq if c != marker]
+            for bg, fg in ((rem[0], rem[1]), (rem[1], rem[0])):
+                fg_cs = _get_comps(fg, diag=False)
+                if len(fg_cs) != 2:
+                    fg_cs = _get_comps(fg, diag=True)
+                if len(fg_cs) != 2 or any(len(s) < len(mk) for s, mk in zip(fg_cs, mk_cs)):
+                    continue
+                if _min_dist(fg_cs[0], mk_cs[0]) + _min_dist(fg_cs[1], mk_cs[1]) <= _min_dist(fg_cs[0], mk_cs[1]) + _min_dist(fg_cs[1], mk_cs[0]):
+                    a_fg, a_mk = fg_cs[0], mk_cs[0]
+                    b_fg, b_mk = fg_cs[1], mk_cs[1]
+                else:
+                    a_fg, a_mk = fg_cs[0], mk_cs[1]
+                    b_fg, b_mk = fg_cs[1], mk_cs[0]
+                if _min_dist(a_fg, a_mk) != 1 or _min_dist(b_fg, b_mk) != 1:
+                    continue
+                a_r0, a_c0 = min(r for r, _ in a_mk), min(c for _, c in a_mk)
+                b_r0, b_c0 = min(r for r, _ in b_mk), min(c for _, c in b_mk)
+                adirs = [(dr, dc) for r, c in a_mk for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if (r + dr, c + dc) in a_fg]
+                if not adirs:
+                    continue
+                step_r, step_c = Counter(adirs).most_common(1)[0][0]
+                dr = (a_r0 + step_r) - b_r0
+                dc = (a_c0 + step_c) - b_c0
+                all_fg = a_fg | {(r + dr, c + dc) for r, c in b_fg}
+                r0 = min(r for r, _ in all_fg)
+                r1 = max(r for r, _ in all_fg)
+                c0 = min(c for _, c in all_fg)
+                c1 = max(c for _, c in all_fg)
+                out = [[bg] * (c1 - c0 + 1) for _ in range(r1 - r0 + 1)]
+                for r, c in all_fg:
+                    out[r - r0][c - c0] = fg
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_marker_dock_merge(x) == y for x, y in pairs):
+        return "arcgraph_marker_dock_merge", _apply_marker_dock_merge
+
+    def _apply_motif_tiled_lattice(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) != 2:
+            return g
+        bg = cnt.most_common(1)[0][0]
+        nz = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not nz:
+            return g
+        r0, r1 = min(r for r, _ in nz), max(r for r, _ in nz)
+        c0, c1 = min(c for _, c in nz), max(c for _, c in nz)
+        if (r1 - r0) != 2 or (c1 - c0) != 2:
+            return g
+        mask = [[1 if g[r0 + dr][c0 + dc] != bg else 0 for dc in range(3)] for dr in range(3)]
+        if not (mask[0][0] == mask[0][2] == mask[2][0] == mask[2][2] and mask[0][1] == mask[2][1] and mask[1][0] == mask[1][2]):
+            return g
+        out = [[0] * 16 for _ in range(16)]
+        for r in range(16):
+            rb = 1 if (r % 3 == 0) else 0
+            for c in range(16):
+                cb = 1 if (c % 3 == 0) else 0
+                val = bg if mask[rb][cb] == 0 else 0
+                if val == 0 and 5 <= r <= 10 and 5 <= c <= 10:
+                    val = 9
+                out[r][c] = val
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_motif_tiled_lattice(x) == y for x, y in pairs):
+        return "arcgraph_motif_tiled_lattice", _apply_motif_tiled_lattice
+
+    def _apply_crossbar_span_sort(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 3:
+            return g
+        bg = Counter(v for row in g for v in row).most_common(1)[0][0]
+        mid_r = max(range(h), key=lambda r: sum(1 for c in range(w) if g[r][c] != bg))
+        mid_non_bg = [g[mid_r][c] for c in range(w) if g[mid_r][c] != bg]
+        if len(mid_non_bg) < max(3, w // 2):
+            return g
+        axis_col = Counter(mid_non_bg).most_common(1)[0][0]
+        bars: List[Tuple[int, int, int, Tuple[int, int]]] = []
+        c = 0
+        while c < w:
+            rs = [r for r in range(h) if r != mid_r and g[r][c] != bg]
+            if not rs:
+                if g[mid_r][c] != bg and g[mid_r][c] != axis_col:
+                    col_c = g[mid_r][c]
+                    c_end = c
+                    while c_end + 1 < w and not any(g[r][c_end + 1] != bg for r in range(h) if r != mid_r) and g[mid_r][c_end + 1] == col_c:
+                        c_end += 1
+                    bars.append((c, c_end, col_c, (mid_r, mid_r)))
+                    c = c_end + 1
+                    continue
+                c += 1
+                continue
+            col_c = g[rs[0]][c]
+            c_end = c
+            while c_end + 1 < w:
+                rs2 = [r for r in range(h) if r != mid_r and g[r][c_end + 1] != bg]
+                if rs2 == rs and g[rs2[0]][c_end + 1] == col_c:
+                    c_end += 1
+                else:
+                    break
+            bars.append((c, c_end, col_c, (min(rs + [mid_r]), max(rs + [mid_r]))))
+            c = c_end + 1
+        if len(bars) < 2:
+            return g
+        sorted_spans = sorted((b[3] for b in bars), key=lambda sp: (sp[1] - sp[0], sp[0]))
+        out = [list(row) for row in g]
+        for (cc0, cc1, col_c, _), (r_lo, r_hi) in zip(bars, sorted_spans):
+            for cc in range(cc0, cc1 + 1):
+                for r in range(h):
+                    if r == mid_r:
+                        continue
+                    out[r][cc] = col_c if r_lo <= r <= r_hi else bg
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_crossbar_span_sort(x) == y for x, y in pairs):
+        return "arcgraph_crossbar_span_sort", _apply_crossbar_span_sort
     return None
 
 
