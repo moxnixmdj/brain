@@ -1,7 +1,7 @@
 Tip: There are many benchmarks available in Harbor's registry.
 Run `harbor datasets list` to see all available datasets.
 
-  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:16:09 0:00:00
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:15:57 0:00:00
 
 adhoc • causal_engine
 ┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
@@ -23,7 +23,7 @@ adhoc • causal_engine
 └───────────────────┴───────┘
 
 Job Info
-Total runtime: 16m 9s
+Total runtime: 15m 57s
 Results written to 
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/result.jso
 n

@@ -3,8 +3,8 @@
   "causal": {
    "cost_usd_total": 0.0,
    "engine_statuses": {
-    "NO_AGENT_REPORT": 1,
-    "NO_EDITS": 2
+    "NO_AGENT_REPORT": 2,
+    "NO_EDITS": 1
    },
    "model_calls_total": 0,
    "n_expected": 3,
@@ -12,8 +12,8 @@
    "n_reported": 3,
    "resolve_rate_pct": 0.0,
    "resolved": 0,
-   "wall_seconds_mean": 606.93,
-   "wall_seconds_total": 1820.78
+   "wall_seconds_mean": 1053.8,
+   "wall_seconds_total": 3161.39
   },
   "nop": {
    "cost_usd_total": 0.0,
@@ -26,8 +26,8 @@
    "n_reported": 3,
    "resolve_rate_pct": 0.0,
    "resolved": 0,
-   "wall_seconds_mean": 50.39,
-   "wall_seconds_total": 151.18
+   "wall_seconds_mean": 47.19,
+   "wall_seconds_total": 141.56
   },
   "oracle": {
    "cost_usd_total": 0.0,
@@ -40,14 +40,14 @@
    "n_reported": 3,
    "resolve_rate_pct": 100.0,
    "resolved": 3,
-   "wall_seconds_mean": 50.53,
-   "wall_seconds_total": 151.59
+   "wall_seconds_mean": 53.73,
+   "wall_seconds_total": 161.2
   }
  },
  "attribution": {
   "causal": {
-   "engine_attributable": 2,
-   "harness_side": 1,
+   "engine_attributable": 1,
+   "harness_side": 2,
    "harness_side_statuses": [
     "NO_AGENT_REPORT"
    ],
@@ -98,8 +98,8 @@
    "rows_read": 3
   }
  },
- "date": "2026-12-09",
- "eval_commit": "bf39de46e2d0eff366092c04dfc1dd92f558a073",
+ "date": "2026-12-22",
+ "eval_commit": "baaeb2b1db8329905cdfeca1f90c55c472eb4d8c",
  "gates_recomputed_here": {
   "nop_data_complete": true,
   "nop_gate_pass": true,
