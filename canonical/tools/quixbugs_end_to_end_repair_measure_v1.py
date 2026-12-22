@@ -118,7 +118,9 @@ def build_task(root: pathlib.Path, name: str, into: pathlib.Path) -> dict[str, A
 def run_pytest(where: pathlib.Path, test_path: str, timeout: int = 180) -> dict[str, Any]:
     """The corpus's own test, run by this harness. This is the only verdict that counts."""
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(where) + os.pathsep + env.get("PYTHONPATH", "")
+    roots = [str(where), str(where / "python_programs"), str(where / "python_testcases")]
+    prior = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(roots + ([prior] if prior else []))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     started = time.time()
     try:

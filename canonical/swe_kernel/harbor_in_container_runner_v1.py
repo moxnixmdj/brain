@@ -933,7 +933,6 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                 from canonical.runtime.zero_weight_swe_v1 import (
                     GetafixASTMiner as _ZWMiner,
                     RepoSymbolGraph as _ZWSymGraph,
-                    closed_loop_repair_file as _zw_closed_repair,
                 )
 
                 _py_srcs = sorted(
@@ -942,16 +941,29 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                     if ".git" not in p.parts
                     and not p.name.startswith("test_")
                     and "/tests/" not in p.as_posix()
-                )[:64]
+                )[:2000]
                 _instr_q = str(state.get("instruction") or "")
-                _ranked_srcs = (
-                    _zw_ranker.rank_paths(_instr_q[:4000], _py_srcs)
-                    if (_py_srcs and hasattr(_zw_ranker, "rank_paths"))
-                    else _py_srcs[:4]
-                )
+                _ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
+                _rank_query = f"{_instr_q[:3000]} {_ft_str}".strip()
+                _ranked_srcs: list[str] = []
+                try:
+                    if _py_srcs and hasattr(_zw_ranker, "rank"):
+                        _bm_res = _zw_ranker.rank(
+                            _rank_query,
+                            [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_srcs],
+                            limit=6,
+                        )
+                        _ranked_srcs = [
+                            _py_srcs[int(_rc["original_index"])]
+                            for _rc in (_bm_res.get("ranked_candidates") or [])
+                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                        ]
+                except Exception:
+                    _ranked_srcs = []
+                if not _ranked_srcs:
+                    _ranked_srcs = _py_srcs[:4]
                 _rg = _ZWSymGraph.from_directory(str(repo_root))
                 _miner = _ZWMiner()
-                _ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
                 for _rel_cf in _ranked_srcs[:3]:
                     if time.perf_counter() - t0 > timeout_s - 5.0:
                         break
@@ -959,38 +971,107 @@ def phase_repair(timeout_s: float) -> dict[str, Any]:
                     if not _cf_p.is_file():
                         continue
                     _orig_cf = _cf_p.read_text(encoding="utf-8", errors="replace")
-
-                    def _zw_test_fn(
-                        cand_src: str,
-                        _target: pathlib.Path = _cf_p,
-                        _orig: str = _orig_cf,
-                        _ft: str = _ft_str,
-                    ) -> tuple[bool, str]:
+                    _cands = _miner.generate_candidates(_orig_cf, repo=_rg, max_candidates=20)
+                    for _cand_src, _rule_desc, _ in _cands:
+                        if time.perf_counter() - t0 > timeout_s - 4.0:
+                            break
+                        _passed_zw = False
                         try:
-                            _target.write_text(cand_src, encoding="utf-8")
-                            _v = run_pytest_verdicts(repo_root, _ft, python_exe=py_exe, timeout_s=10.0)
-                            return (bool(_v.get("returncode") == 0 and not _v.get("failing")), str(_v.get("returncode")))
-                        finally:
-                            _target.write_text(_orig, encoding="utf-8")
-
-                    _zw_res = _zw_closed_repair(
-                        _orig_cf,
-                        _zw_test_fn,
-                        miner=_miner,
-                        repo=_rg,
-                        max_candidates=20,
-                        use_cow=False,
-                    )
-                    if isinstance(_zw_res, dict) and _zw_res.get("repaired") and _zw_res.get("patched_source"):
-                        _cf_p.write_text(str(_zw_res["patched_source"]), encoding="utf-8")
-                        outcome = {
-                            **outcome,
-                            "status": f"PASS__ZERO_WEIGHT_SWE_{_zw_res.get('rule', 'GETAFIX')}",
-                            "pass": True,
-                            "winning_mechanism": f"zero_weight_swe_v1:{_zw_res.get('rule', 'getafix')}",
-                            "repaired_file": _rel_cf,
-                        }
+                            _cf_p.write_text(_cand_src, encoding="utf-8")
+                            _v = run_pytest_verdicts(repo_root, _ft_str, python_exe=py_exe, timeout_s=8.0)
+                            _passed_zw = bool(_v.get("returncode") == 0 and not _v.get("failing"))
+                        except Exception:
+                            _passed_zw = False
+                        if _passed_zw:
+                            outcome = {
+                                **outcome,
+                                "status": f"PASS__ZERO_WEIGHT_SWE_{_rule_desc}",
+                                "pass": True,
+                                "winning_mechanism": f"zero_weight_swe_v1:{_rule_desc}",
+                                "repaired_file": _rel_cf,
+                            }
+                            break
+                        _cf_p.write_text(_orig_cf, encoding="utf-8")
+                    if outcome.get("pass"):
                         break
+            except Exception:
+                pass
+        if not outcome.get("pass") and time.perf_counter() - t0 < timeout_s - 6.0 and not witness_info.get("compiled"):
+            try:
+                from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _cf_ranker
+                from canonical.runtime.bound_capabilities import python_counterfactual_spec_repair_v1 as _cf_spec
+
+                _cf_py_srcs = sorted(
+                    p.relative_to(repo_root).as_posix()
+                    for p in repo_root.rglob("*.py")
+                    if ".git" not in p.parts
+                    and not p.name.startswith("test_")
+                    and "/tests/" not in p.as_posix()
+                )[:2000]
+                _cf_instr_q = str(state.get("instruction") or "")
+                _cf_ft_str = str(failing_target[0] if isinstance(failing_target, list) else failing_target)
+                _cf_ft_rel = pathlib.Path(_cf_ft_str).resolve().relative_to(repo_root.resolve()).as_posix()
+                _cf_q = f"{_cf_instr_q[:3000]} {_cf_ft_str}".strip()
+                _cf_ranked: list[str] = []
+                try:
+                    if _cf_py_srcs and hasattr(_cf_ranker, "rank"):
+                        _cf_bm = _cf_ranker.rank(
+                            _cf_q,
+                            [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _cf_py_srcs],
+                            limit=5,
+                        )
+                        _cf_ranked = [
+                            _cf_py_srcs[int(_rc["original_index"])]
+                            for _rc in (_cf_bm.get("ranked_candidates") or [])
+                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                        ]
+                except Exception:
+                    _cf_ranked = []
+                if not _cf_ranked:
+                    _q_toks = {t for t in re.findall(r"[a-zA-Z0-9]+", _cf_q.lower()) if len(t) > 1}
+                    _cf_ranked = sorted(
+                        _cf_py_srcs,
+                        key=lambda _p: (-len(_q_toks & set(re.findall(r"[a-zA-Z0-9]+", _p.lower()))), len(_p), _p),
+                    )[:5]
+
+                for _rel_cf in _cf_ranked[:2]:
+                    if time.perf_counter() - t0 > timeout_s - 4.0:
+                        break
+                    _cf_res = _cf_spec.run(
+                        {
+                            "source_path": _rel_cf,
+                            "test_paths": [_cf_ft_rel],
+                            "test_argv": [py_exe, "-m", "pytest", _cf_ft_rel, "-q", "-p", "no:cacheprovider"],
+                            "output_path": "_cf_harbor_result.json",
+                            "timeout_s": 8,
+                            "wall_budget_s": min(18.0, max(4.0, timeout_s - (time.perf_counter() - t0) - 3.0)),
+                            "max_sites": 16,
+                            "max_terms": 32,
+                        },
+                        root=repo_root,
+                    )
+                    (repo_root / "_cf_harbor_result.json").unlink(missing_ok=True)
+                    _cf_patches = _cf_res.get("patches") or []
+                    if _cf_res.get("pass") and _cf_patches:
+                        _diff_txt = str(_cf_patches[0].get("unified_diff") or "")
+                        if _diff_txt:
+                            _ap = subprocess.run(
+                                ["git", "apply", "-p1", "--whitespace=nowarn", "-"],
+                                input=_diff_txt,
+                                text=True,
+                                cwd=str(repo_root),
+                                capture_output=True,
+                                timeout=10,
+                            )
+                            if _ap.returncode == 0:
+                                outcome = {
+                                    **outcome,
+                                    "status": f"PASS__COUNTERFACTUAL_SPEC_{_cf_res.get('winning_mode', 'CF')}",
+                                    "pass": True,
+                                    "winning_mechanism": f"python_counterfactual_spec_repair_v1:{_cf_res.get('winning_mode', 'cf')}",
+                                    "repaired_file": _rel_cf,
+                                }
+                                break
             except Exception:
                 pass
         # If repaired against a synthesized `/tmp` witness, also verify existing ranked unit test file!

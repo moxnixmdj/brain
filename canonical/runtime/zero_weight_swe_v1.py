@@ -2096,6 +2096,68 @@ class GetafixASTMiner:
                     cand_ln = re.sub(pat_d, repl_d, orig_ln, count=1)
                     _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"dual:{m_old}->{m_new}@L{idx}", 1.75)
 
+            # 8b. Universal bitwise duals, yield-from, 2-arg call swap, and BinOp operand swap
+            for bw_old, bw_new in (("^=", "&="), ("&=", "^="), ("|=", "&=")):
+                if bw_old in orig_ln:
+                    cand_ln = orig_ln.replace(bw_old, bw_new, 1)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"bitwise:{bw_old}->{bw_new}@L{idx}", 2.55)
+            if re.match(r"^\s*yield\s+(?!from\b)", orig_ln):
+                cand_ln = re.sub(r"^(\s*yield\s+)", r"\1from ", orig_ln, count=1)
+                _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"yield_from@L{idx}", 2.55)
+            try:
+                _ln_tree = ast.parse(orig_ln.lstrip())
+                _ln_indent = orig_ln[: len(orig_ln) - len(orig_ln.lstrip())]
+                _ln_eol = "\n" if orig_ln.endswith("\n") else ""
+                for _sub in ast.walk(_ln_tree):
+                    if isinstance(_sub, ast.Call) and len(_sub.args) in (2, 3) and not _sub.keywords:
+                        if len(_sub.args) == 2:
+                            _a0 = ast.unparse(_sub.args[0])
+                            _a1 = ast.unparse(_sub.args[1])
+                            _fn_s = ast.unparse(_sub.func)
+                            _old_call = f"{_fn_s}({_a0}, {_a1})"
+                            _new_call = f"{_fn_s}({_a1}, {_a0})"
+                        else:
+                            _a0 = ast.unparse(_sub.args[0])
+                            _a1 = ast.unparse(_sub.args[1])
+                            _a2 = ast.unparse(_sub.args[2])
+                            _fn_s = ast.unparse(_sub.func)
+                            _old_call = f"{_fn_s}({_a0}, {_a1}, {_a2})"
+                            _new_call = f"{_fn_s}({_a0}, {_a2}, {_a1})"
+                        if _old_call != _new_call and _old_call in orig_ln:
+                            _cand_ln = orig_ln.replace(_old_call, _new_call, 1)
+                            _try_emit("".join(lines[: idx - 1] + [_cand_ln] + lines[idx:]), f"arg_swap@L{idx}", 2.52)
+                    if isinstance(_sub, ast.Yield) and isinstance(_sub.value, ast.Call) and len(_sub.value.args) == 1 and not _sub.value.keywords:
+                        _y_call = ast.unparse(_sub.value)
+                        _y_arg = ast.unparse(_sub.value.args[0])
+                        if _y_call in orig_ln:
+                            _cand_ln = orig_ln.replace(_y_call, _y_arg, 1)
+                            _try_emit("".join(lines[: idx - 1] + [_cand_ln] + lines[idx:]), f"yield_unwrap@L{idx}", 2.52)
+                    elif isinstance(_sub, ast.BinOp) and isinstance(_sub.op, (ast.Add, ast.Sub)):
+                        _l0 = ast.unparse(_sub.left)
+                        _r0 = ast.unparse(_sub.right)
+                        _op_s = "+" if isinstance(_sub.op, ast.Add) else "-"
+                        _old_bin = f"{_l0} {_op_s} {_r0}"
+                        _new_bin = f"{_r0} {_op_s} {_l0}"
+                        if _l0 != _r0 and _old_bin in orig_ln:
+                            _cand_ln = orig_ln.replace(_old_bin, _new_bin, 1)
+                            _try_emit("".join(lines[: idx - 1] + [_cand_ln] + lines[idx:]), f"binop_swap:{_op_s}@L{idx}", 2.50)
+                    if isinstance(_sub, ast.Call) and _sub.args:
+                        _fn_c = ast.unparse(_sub.func)
+                        for _arg in _sub.args:
+                            if isinstance(_arg, ast.Name) and len(_arg.id) >= 2:
+                                _old_a = _arg.id
+                                _c_pos = orig_ln.find(f"{_fn_c}(")
+                                if _c_pos >= 0:
+                                    _pre_c = orig_ln[: _c_pos + len(_fn_c) + 1]
+                                    _post_c = orig_ln[_c_pos + len(_fn_c) + 1 :]
+                                    for _delta in ("+ 1", "- 1"):
+                                        _patched_post = re.sub(rf"\b{re.escape(_old_a)}\b", f"{_old_a} {_delta}", _post_c, count=1)
+                                        if _patched_post != _post_c:
+                                            _try_emit("".join(lines[: idx - 1] + [_pre_c + _patched_post] + lines[idx:]), f"call_arg_off:{_old_a}{_delta}@L{idx}", 2.48)
+                                break
+            except SyntaxError:
+                pass
+
             # 9. Mined string / regex constant suffix rewrites (e.g. "$" -> "\\Z" learned from dev)
             for (sb, sa), cnt in self.str_suffix_rewrites.most_common(16):
                 for quote in ('"', "'"):

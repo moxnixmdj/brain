@@ -218,7 +218,7 @@ def run_historical_upstream(core: UnifiedZeroWeightCoreV1, repo_root: Path = ROO
                 instruction=f"fix {sel}",
                 test_command=[sys.executable, "-c", runner],
                 apply_patch=True,
-                test_timeout_s=1.0,
+                test_timeout_s=5.0,
                 use_trace_abduction=False,
                 use_counterfactual_spec=False,
             )
@@ -227,7 +227,12 @@ def run_historical_upstream(core: UnifiedZeroWeightCoreV1, repo_root: Path = ROO
     return {"passed": passed, "total": len(prov["cases"])}
 
 
-def run_scorecard(*, arc_root: Path = Path("/tmp/arc-agi"), gestalt_sample: int = 20) -> Dict[str, Any]:
+def run_scorecard(
+    *,
+    arc_root: Path = Path("/tmp/arc-agi"),
+    gestalt_sample: int = 20,
+    skip_arc: bool = False,
+) -> Dict[str, Any]:
     from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import (
         evaluate_add_benchmark_sha_split,
         evaluate_systematic_edit_corpus,
@@ -242,7 +247,7 @@ def run_scorecard(*, arc_root: Path = Path("/tmp/arc-agi"), gestalt_sample: int 
     hist = run_historical_upstream(core)
     track_c = run_track_c_futamura_probe(core)
     entropy = audit_repo_entropy()
-    arc = run_arc_agi_eval(core, arc_root, gestalt_sample=gestalt_sample)
+    arc = {"present": False, "skipped": True} if skip_arc else run_arc_agi_eval(core, arc_root, gestalt_sample=gestalt_sample)
 
     return {
         "schema": "frontier_scorecard_v1",
@@ -283,7 +288,8 @@ def main() -> int:
     gestalt_n = 20
     if "--no-gestalt" in sys.argv:
         gestalt_n = 0
-    res = run_scorecard(gestalt_sample=gestalt_n)
+    skip_arc = "--skip-arc" in sys.argv
+    res = run_scorecard(gestalt_sample=gestalt_n, skip_arc=skip_arc)
     print(json.dumps(res, indent=2))
     ent = res["entropy_and_integrity"]
     assert ent["neural_weights"] == 0

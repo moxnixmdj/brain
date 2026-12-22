@@ -653,15 +653,30 @@ def run_engine_on_tree(
                             from canonical.runtime.zero_weight_swe_v1 import (
                                 GetafixASTMiner as _ZWMiner,
                                 RepoSymbolGraph as _ZWSymGraph,
-                                closed_loop_repair_file as _zw_closed_repair,
                             )
 
                             _py_tests = sorted(
                                 p.relative_to(tree).as_posix()
                                 for p in tree.rglob("test_*.py")
                                 if ".git" not in p.parts and "node_modules" not in p.parts
-                            )[:24]
-                            _ranked_t = _zw_bm25.rank_paths(instruction[:4000], _py_tests) if (_py_tests and hasattr(_zw_bm25, "rank_paths")) else _py_tests[:3]
+                            )[:500]
+                            _ranked_t: list[str] = []
+                            try:
+                                if _py_tests and hasattr(_zw_bm25, "rank"):
+                                    _rt_bm = _zw_bm25.rank(
+                                        instruction[:3000],
+                                        [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_tests],
+                                        limit=5,
+                                    )
+                                    _ranked_t = [
+                                        _py_tests[int(_rc["original_index"])]
+                                        for _rc in (_rt_bm.get("ranked_candidates") or [])
+                                        if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                                    ]
+                            except Exception:
+                                _ranked_t = []
+                            if not _ranked_t:
+                                _ranked_t = _py_tests[:3]
                             _fail_t: str | None = None
                             for _tc in _ranked_t[:3]:
                                 _tp = subprocess.run(
@@ -679,8 +694,24 @@ def run_engine_on_tree(
                                     p.relative_to(tree).as_posix()
                                     for p in tree.rglob("*.py")
                                     if ".git" not in p.parts and not p.name.startswith("test_") and "/tests/" not in p.as_posix()
-                                )[:64]
-                                _ranked_s = _zw_bm25.rank_paths(instruction[:4000], _py_srcs) if (_py_srcs and hasattr(_zw_bm25, "rank_paths")) else _py_srcs[:3]
+                                )[:2000]
+                                _ranked_s: list[str] = []
+                                try:
+                                    if _py_srcs and hasattr(_zw_bm25, "rank"):
+                                        _rs_bm = _zw_bm25.rank(
+                                            f"{instruction[:3000]} {_fail_t}".strip(),
+                                            [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_srcs],
+                                            limit=5,
+                                        )
+                                        _ranked_s = [
+                                            _py_srcs[int(_rc["original_index"])]
+                                            for _rc in (_rs_bm.get("ranked_candidates") or [])
+                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                                        ]
+                                except Exception:
+                                    _ranked_s = []
+                                if not _ranked_s:
+                                    _ranked_s = _py_srcs[:3]
                                 _rg = _ZWSymGraph.from_directory(str(tree))
                                 _miner = _ZWMiner()
                                 for _cf in _ranked_s[:3]:
@@ -688,39 +719,142 @@ def run_engine_on_tree(
                                     if not _cf_path.is_file():
                                         continue
                                     _orig_cf = _cf_path.read_text(encoding="utf-8", errors="replace")
-
-                                    def _test_fn(cand_src: str, _target: pathlib.Path = _cf_path, _orig: str = _orig_cf, _trel: str = _fail_t) -> tuple[bool, str]:
+                                    for _cand_src, _rule_desc, _ in _miner.generate_candidates(_orig_cf, repo=_rg, max_candidates=24):
+                                        _passed_zw = False
                                         try:
-                                            _target.write_text(cand_src, encoding="utf-8")
+                                            _cf_path.write_text(_cand_src, encoding="utf-8")
                                             _rp = subprocess.run(
-                                                [sys.executable, "-m", "pytest", "-q", _trel],
+                                                [sys.executable, "-m", "pytest", "-q", _fail_t],
                                                 cwd=str(tree),
                                                 capture_output=True,
                                                 text=True,
                                                 timeout=8,
                                             )
-                                            return (_rp.returncode == 0, (_rp.stdout or "")[-400:])
+                                            _passed_zw = (_rp.returncode == 0)
+                                        except Exception:
+                                            _passed_zw = False
                                         finally:
-                                            _target.write_text(_orig, encoding="utf-8")
-
-                                    _r_zw_file = _zw_closed_repair(
-                                        _orig_cf,
-                                        _test_fn,
-                                        miner=_miner,
-                                        repo=_rg,
-                                        max_candidates=24,
-                                        use_cow=False,
-                                    )
-                                    if isinstance(_r_zw_file, Mapping) and _r_zw_file.get("repaired") and _r_zw_file.get("patched_source"):
-                                        _pf_zwf = {str(_cf): str(_r_zw_file["patched_source"])}
-                                        result = {
-                                            "status": f"ZERO_WEIGHT_SWE__{_r_zw_file.get('rule', 'VESTIGE_GETAFIX')}",
-                                            "pass": True,
-                                            "patch": _pf_zwf,
-                                            "patched_files": _pf_zwf,
-                                            "explanation": f"zero_weight_swe_v1 verified fix via {_r_zw_file.get('rule', 'getafix')}",
-                                        }
+                                            _cf_path.write_text(_orig_cf, encoding="utf-8")
+                                        if _passed_zw:
+                                            _pf_zwf = {str(_cf): _cand_src}
+                                            result = {
+                                                "status": f"ZERO_WEIGHT_SWE__{_rule_desc}",
+                                                "pass": True,
+                                                "patch": _pf_zwf,
+                                                "patched_files": _pf_zwf,
+                                                "explanation": f"zero_weight_swe_v1 verified fix via {_rule_desc}",
+                                            }
+                                            break
+                                    if isinstance(result, Mapping) and result.get("pass"):
                                         break
+                        except Exception:
+                            pass
+                    _probe_edits3d = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                    _probe_diff3d = diff_trees(before, snapshot_tree(tree))
+                    if not _probe_edits3d and _probe_diff3d == {"modified": [], "added": [], "removed": []}:
+                        try:
+                            from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _cf_bm25
+                            from canonical.runtime.bound_capabilities import python_counterfactual_spec_repair_v1 as _cf_spec
+
+                            _cf_tests = sorted(
+                                p.relative_to(tree).as_posix()
+                                for p in tree.rglob("test_*.py")
+                                if ".git" not in p.parts and "node_modules" not in p.parts
+                            )[:500]
+                            if _cf_tests and hasattr(_cf_bm25, "rank"):
+                                _cft_bm = _cf_bm25.rank(
+                                    instruction[:3000],
+                                    [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _cf_tests],
+                                    limit=5,
+                                )
+                                _cf_ranked_t = [
+                                    _cf_tests[int(_rc["original_index"])]
+                                    for _rc in (_cft_bm.get("ranked_candidates") or [])
+                                    if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                                ] or _cf_tests[:3]
+                            else:
+                                _cf_ranked_t = _cf_tests[:3]
+                            _cf_fail_t: str | None = None
+                            for _tc in _cf_ranked_t[:3]:
+                                _tp = subprocess.run(
+                                    [sys.executable, "-m", "pytest", "-q", _tc],
+                                    cwd=str(tree),
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=12,
+                                )
+                                if _tp.returncode == 1:
+                                    _cf_fail_t = _tc
+                                    break
+                            if _cf_fail_t is not None:
+                                _cf_srcs = sorted(
+                                    p.relative_to(tree).as_posix()
+                                    for p in tree.rglob("*.py")
+                                    if ".git" not in p.parts and not p.name.startswith("test_") and "/tests/" not in p.as_posix()
+                                )[:2000]
+                                _cf_ranked_s: list[str] = []
+                                try:
+                                    if _cf_srcs and hasattr(_cf_bm25, "rank"):
+                                        _cfs_bm = _cf_bm25.rank(
+                                            f"{instruction[:3000]} {_cf_fail_t}".strip(),
+                                            [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _cf_srcs],
+                                            limit=5,
+                                        )
+                                        _cf_ranked_s = [
+                                            _cf_srcs[int(_rc["original_index"])]
+                                            for _rc in (_cfs_bm.get("ranked_candidates") or [])
+                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
+                                        ]
+                                except Exception:
+                                    _cf_ranked_s = []
+                                if not _cf_ranked_s:
+                                    _q_toks = {t for t in re.findall(r"[a-zA-Z0-9]+", f"{instruction[:3000]} {_cf_fail_t}".lower()) if len(t) > 1}
+                                    _cf_ranked_s = sorted(
+                                        _cf_srcs,
+                                        key=lambda _p: (-len(_q_toks & set(re.findall(r"[a-zA-Z0-9]+", _p.lower()))), len(_p), _p),
+                                    )[:5]
+                                for _cf in _cf_ranked_s[:2]:
+                                    _cf_path = tree / str(_cf)
+                                    if not _cf_path.is_file():
+                                        continue
+                                    _orig_cf = _cf_path.read_text(encoding="utf-8", errors="replace")
+                                    _cf_res = _cf_spec.run(
+                                        {
+                                            "source_path": str(_cf),
+                                            "test_paths": [_cf_fail_t],
+                                            "test_argv": [sys.executable, "-m", "pytest", _cf_fail_t, "-q", "-p", "no:cacheprovider"],
+                                            "output_path": "_cf_prov2_result.json",
+                                            "timeout_s": 8,
+                                            "wall_budget_s": 14.0,
+                                            "max_sites": 16,
+                                            "max_terms": 32,
+                                        },
+                                        root=tree,
+                                    )
+                                    (tree / "_cf_prov2_result.json").unlink(missing_ok=True)
+                                    _cf_patches = _cf_res.get("patches") or []
+                                    if _cf_res.get("pass") and _cf_patches:
+                                        _diff_txt = str(_cf_patches[0].get("unified_diff") or "")
+                                        if _diff_txt:
+                                            _ap = subprocess.run(
+                                                ["git", "apply", "-p1", "--whitespace=nowarn", "-"],
+                                                input=_diff_txt,
+                                                text=True,
+                                                cwd=str(tree),
+                                                capture_output=True,
+                                                timeout=10,
+                                            )
+                                            if _ap.returncode == 0:
+                                                _patched_src = _cf_path.read_text(encoding="utf-8", errors="replace")
+                                                _cf_path.write_text(_orig_cf, encoding="utf-8")
+                                                result = {
+                                                    "status": f"COUNTERFACTUAL_SPEC__{_cf_res.get('winning_mode', 'CF')}",
+                                                    "pass": True,
+                                                    "patch": {str(_cf): _patched_src},
+                                                    "patched_files": {str(_cf): _patched_src},
+                                                    "explanation": f"python_counterfactual_spec_repair_v1 verified fix ({_cf_res.get('winning_mode', 'cf')})",
+                                                }
+                                                break
                         except Exception:
                             pass
                     _probe_edits4 = extract_engine_edits(result if isinstance(result, Mapping) else {})
