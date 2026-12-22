@@ -215,6 +215,36 @@ def _enclosing_function(tree: ast.Module, lineno: int) -> ast.FunctionDef | ast.
     return best
 
 
+def _arise_def_use_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef | None, target_ln: int) -> list[int]:
+    """ARISE-style intra-procedural backward def-use slice from `target_ln` inside `fn`."""
+    if fn is None:
+        return [target_ln]
+    defs: dict[str, list[int]] = {}
+    uses_at_target: set[str] = set()
+    for stmt in ast.walk(fn):
+        sln = getattr(stmt, "lineno", 0) or 0
+        if not sln:
+            continue
+        if abs(sln - target_ln) <= 1:
+            for nd in ast.walk(stmt):
+                if isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Load):
+                    uses_at_target.add(nd.id)
+        if sln <= target_ln:
+            if isinstance(stmt, ast.Assign):
+                for tgt in stmt.targets:
+                    for nd in ast.walk(tgt):
+                        if isinstance(nd, ast.Name):
+                            defs.setdefault(nd.id, []).append(sln)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                defs.setdefault(stmt.target.id, []).append(sln)
+    slice_lines = [target_ln]
+    for v in sorted(uses_at_target):
+        for dln in defs.get(v, ())[-3:]:
+            if dln not in slice_lines:
+                slice_lines.append(dln)
+    return slice_lines[:8]
+
+
 def _transfer_candidates_at_line(src: str, lineno: int) -> list[tuple[str, str]]:
     """Apply learned 1-scope-hole minimal-subtree rules to expressions on/around `lineno`."""
     try:
@@ -480,11 +510,12 @@ def _generate_python_candidates_at_site(
     except Exception:
         pass
 
-    # 2. GetafixASTMiner (step 8c AST duals + AugAssign + null-guard + local swaps) focused on enclosing function
+    # 2. GetafixASTMiner (step 8c AST duals + AugAssign + null-guard + local swaps) focused on ARISE def-use slice + enclosing function
     try:
         from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
         fn_g = _enclosing_function(tree, lineno)
-        t_lines = list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno]
+        arise_lines = _arise_def_use_lines(fn_g, lineno)
+        t_lines = list(dict.fromkeys(arise_lines + (list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno])))
         for ps_g, desc_g, _ in GetafixASTMiner().generate_candidates(src, target_lines=t_lines, max_candidates=24):
             _add(f"getafix8c({desc_g})", ps_g)
     except Exception:
@@ -536,15 +567,17 @@ def _generate_python_candidates_at_site(
         _rule_counts[d] = _rule_counts.get(d, 0) + 1
         _add(d, s)
 
-    # 5. Direct safe line-level comparison & boolean operator flips
-    if 1 <= lineno <= len(lines):
-        raw = lines[lineno - 1]
-        for old_op, new_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None"), (" and ", " or "), (" or ", " and ")):
-            if old_op in raw:
-                _add(
-                    f"op_flip({old_op.strip()}->{new_op.strip()})",
-                    "".join(lines[: lineno - 1] + [raw.replace(old_op, new_op, 1)] + lines[lineno:]),
-                )
+    # 5. Direct safe line-level comparison & boolean operator flips across ARISE def-use slice lines
+    fn_op = _enclosing_function(tree, lineno)
+    for op_ln in _arise_def_use_lines(fn_op, lineno)[:5]:
+        if 1 <= op_ln <= len(lines):
+            raw_op = lines[op_ln - 1]
+            for old_op, new_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None"), (" and ", " or "), (" or ", " and ")):
+                if old_op in raw_op:
+                    _add(
+                        f"op_flip({old_op.strip()}->{new_op.strip()}@L{op_ln})",
+                        "".join(lines[: op_ln - 1] + [raw_op.replace(old_op, new_op, 1)] + lines[op_ln:]),
+                    )
 
     return cands[:48]
 
@@ -682,11 +715,13 @@ def solve_python_with_container_bridge(
     # Step 2: Generate & verify candidates directly inside the real container!
     # Supports monotonic multi-hunk / multi-file composition: whenever a candidate strictly reduces
     # pytest failure count (`0 < n_fail < best_fail`), accept it into `committed_overlays` and continue!
+    import hashlib as _hl_antt
     tried = 0
     best_fail = _count_pytest_failures(tb_text)
     committed_overlays: dict[str, str] = {}
     committed_descs: list[str] = []
     slotted_eg = _SlottedVersionedEGraph()
+    antt_ast_cache: set[tuple[str, str]] = set()
 
     for rel_file, ln in sites[:5]:
         if time.monotonic() - t0 > timeout_s or tried >= max_candidates:
@@ -694,7 +729,8 @@ def solve_python_with_container_bridge(
         orig_src = committed_overlays.get(rel_file) or (ws / rel_file).read_text(encoding="utf-8", errors="replace")
         cands = _generate_python_candidates_at_site(orig_src, ln, exc_type, tb_text)
         if slotted_eg.morphisms:
-            for s_src, s_desc, _ in slotted_eg.propose_multi_hunk_rewrites(orig_src, focus_lines={ln}, max_candidates=6):
+            _ctx_toks = set(re.findall(r"[A-Za-z_]\w*", orig_src + " " + tb_text))
+            for s_src, s_desc, _ in slotted_eg.propose_multi_hunk_rewrites(orig_src, focus_lines={ln}, ctx_tokens=_ctx_toks, max_candidates=6):
                 if s_src != orig_src:
                     cands.insert(0, (s_desc, s_src))
         # Prioritize exception-specific operators before generic corpus transfer rules; cap per site!
@@ -702,6 +738,13 @@ def solve_python_with_container_bridge(
         for desc, patched_src in cands[:per_site_budget]:
             if time.monotonic() - t0 > timeout_s or tried >= max_candidates:
                 break
+            try:
+                _ast_h = _hl_antt.sha256(ast.dump(ast.parse(patched_src)).encode("utf-8")).hexdigest()[:24]
+            except SyntaxError:
+                continue
+            if (rel_file, _ast_h) in antt_ast_cache:
+                continue
+            antt_ast_cache.add((rel_file, _ast_h))
             tried += 1
             ov = dict(base_overlays)
             ov.update(committed_overlays)

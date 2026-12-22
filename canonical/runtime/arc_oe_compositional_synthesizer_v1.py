@@ -3167,6 +3167,117 @@ def _induce_arcgraph_topology_physics(train_pairs: Sequence[Tuple[Grid, Grid]]) 
     return None
 
 
+def _induce_arcgraph_concentric_stripe_fold(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Concentric Chebyshev-ring extrusion from uniform 1D row or column stripes (0 task constants)."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _apply_h(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 2 or not all(len(set(row)) == 1 for row in g):
+            return g
+        cols = [row[0] for row in g]
+        n = 2 * h - 2
+        return tuple(tuple(cols[min(r, c, n - 1 - r, n - 1 - c)] for c in range(n)) for r in range(n))
+
+    def _apply_v(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if w < 3 or h < 2 or not all(len({g[r][c] for r in range(h)}) == 1 for c in range(w)):
+            return g
+        cols = [g[0][c] for c in range(w)]
+        n = 2 * w - 2
+        return tuple(tuple(cols[min(r, c, n - 1 - r, n - 1 - c)] for c in range(n)) for r in range(n))
+
+    if all(_apply_h(x) == y for x, y in pairs):
+        return "arcgraph_concentric_stripe_fold_h", _apply_h
+    if all(_apply_v(x) == y for x, y in pairs):
+        return "arcgraph_concentric_stripe_fold_v", _apply_v
+
+    def _apply_legend_box_object_count(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bg = _bg_color(g)
+        for box_col in sorted({v for row in g for v in row if v != bg}):
+            pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == box_col]
+            if len(pts) < 6:
+                continue
+            vis = [[False] * w for _ in range(h)]
+            for sr, sc in pts:
+                if vis[sr][sc]:
+                    continue
+                q = [(sr, sc)]
+                vis[sr][sc] = True
+                i = 0
+                while i < len(q):
+                    rr, cc = q[i]
+                    i += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = rr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == box_col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                r0 = min(r for r, _ in q)
+                r1 = max(r for r, _ in q)
+                c0 = min(c for _, c in q)
+                c1 = max(c for _, c in q)
+                bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                if bh < 3 or bw < 3 or len(q) < 0.75 * bh * bw:
+                    continue
+                seeds = [(r, c, g[r][c]) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1) if g[r][c] != box_col]
+                if len(seeds) < 2 or any(col == bg for _, _, col in seeds):
+                    continue
+                if len({r for r, _, _ in seeds}) != len(seeds):
+                    continue
+                vis8 = [[False] * w for _ in range(h)]
+                comp_cnt: Counter[int] = Counter()
+                for r in range(h):
+                    for c in range(w):
+                        if r0 <= r <= r1 and c0 <= c <= c1:
+                            continue
+                        col = g[r][c]
+                        if col in (bg, box_col) or vis8[r][c]:
+                            continue
+                        qq = [(r, c)]
+                        vis8[r][c] = True
+                        ii = 0
+                        while ii < len(qq):
+                            rr, cc = qq[ii]
+                            ii += 1
+                            for dr in (-1, 0, 1):
+                                for dc in (-1, 0, 1):
+                                    if dr == 0 and dc == 0:
+                                        continue
+                                    nr, nc = rr + dr, cc + dc
+                                    if (
+                                        0 <= nr < h
+                                        and 0 <= nc < w
+                                        and not (r0 <= nr <= r1 and c0 <= nc <= c1)
+                                        and not vis8[nr][nc]
+                                        and g[nr][nc] == col
+                                    ):
+                                        vis8[nr][nc] = True
+                                        qq.append((nr, nc))
+                        comp_cnt[col] += 1
+                out = [[box_col] * bw for _ in range(bh)]
+                for r, c, col in seeds:
+                    n = comp_cnt.get(col, 0)
+                    for k in range(n):
+                        nc = (c - c0) + 2 * k
+                        if 0 <= nc < bw:
+                            out[r - r0][nc] = col
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_legend_box_object_count(x) == y for x, y in pairs):
+        return "arcgraph_legend_box_object_count", _apply_legend_box_object_count
+    return None
+
+
 def _induce_arcgraph_inverse_diff_vsa(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
     """ARC-AGI-2 demand-driven inverse-diff + VSAJoin compositional families:
     1) Enclosed-hole fill (constant or enclosing-border color);
@@ -3708,6 +3819,7 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
         _induce_arcgraph_topology_physics,
+        _induce_arcgraph_concentric_stripe_fold,
         _induce_arcgraph_relational_ilp,
         _induce_arcgraph_inverse_diff_vsa,
         _induce_arcgraph_object_rank_ops,

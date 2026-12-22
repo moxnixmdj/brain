@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "7a69bd8e6fe2fa0ce56d0b4080433f31ad50084f795fec8b8c6e7b5ae09ef958"
+  "value": "2a2153ffeda55f4de679c007161836e3adbbfc6cc24dbc444f0353b1d0b64ab8"
  },
  "engines": [
   {
@@ -346231,9 +346231,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "53552812a053876b3603732928c1d323b7d46aac3f1d4c1187322dd2369f2cd1",
+   "sha256": "58fb828e06438d61e54bbe80811d4369ba96673c24b96e76be27649712e2ec66",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 55,
+   "symbol_count": 56,
    "symbols": [
     "VSASkeletonAssociativeMemory",
     "_apply_cmap",
@@ -346247,6 +346247,7 @@
     "_extract_components",
     "_gravity_down_nonbg",
     "_gridset_digest",
+    "_induce_arcgraph_concentric_stripe_fold",
     "_induce_arcgraph_inverse_diff_vsa",
     "_induce_arcgraph_object_rank_ops",
     "_induce_arcgraph_object_relational",
@@ -346257,8 +346258,7 @@
     "_induce_arcgraph_vsa_object_recolor_map",
     "_induce_cell_tree_rule",
     "_induce_co_evolved_parser_program_projector",
-    "_induce_color_bijection",
-    "_induce_lattice_operators"
+    "_induce_color_bijection"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -431801,10 +431801,11 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/container_swe_patch_solver_v1.py",
-   "sha256": "669a996d965ee139307e59566f8b7e189f97b0554b12a8f8ffab9e3581dcd14a",
+   "sha256": "695a61cf0cef456756a7e9dce0a9f025bfeabe298c8e1ea533b6b652cb27bc89",
    "summary": "Container-native zero-LLM Python SWE patch solver backed by ContainerExecBridge.",
-   "symbol_count": 10,
+   "symbol_count": 11,
    "symbols": [
+    "_arise_def_use_lines",
     "_count_pytest_failures",
     "_enclosing_function",
     "_extract_test_imported_symbols",
@@ -431817,6 +431818,7 @@
     "solve_python_with_container_bridge"
    ],
    "terms": {
+    "arise_def_use_lines": 1,
     "backed": 1,
     "container": 1,
     "container-native": 1,
