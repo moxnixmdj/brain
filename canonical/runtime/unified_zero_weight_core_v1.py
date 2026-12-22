@@ -32312,6 +32312,62 @@ def _attach_final_unification_bridges() -> None:
 
         UnifiedZeroWeightCoreV1.run_sleep_time_maintenance = _run_sleep_time_maintenance
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "discover_viking_context"):
+        def _discover_viking_context(
+            self,
+            query: str,
+            *,
+            level: int = 1,
+            top_k: int = 8,
+            model_path: str = "canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json",
+        ) -> Dict[str, Any]:
+            """Unified OpenViking L0/L1/L2 progressive discovery across compiled modules, docs & capabilities (0 weights)."""
+            import json as _json_ov
+            import re as _re_ov
+
+            q_toks = {t for t in _re_ov.findall(r"[a-z0-9_]{2,}", str(query or "").lower())}
+            lvl = max(0, min(2, int(level)))
+            k = max(1, min(32, int(top_k)))
+            mp = Path(model_path)
+            if not mp.is_file():
+                return {"query": query, "level": lvl, "hits": [], "weights": 0}
+            if not hasattr(self, "_viking_model_cache") or self._viking_model_cache is None:
+                raw = _json_ov.loads(mp.read_text(encoding="utf-8", errors="replace"))
+                rows: List[Tuple[str, str, str, str, set[str]]] = []
+                for cap in raw.get("capabilities", ()):
+                    nm = str(cap.get("id") or cap.get("name") or "")
+                    txt = f"{nm} {cap.get('summary', '')} {cap.get('module', '')}"
+                    rows.append((f"viking://capabilities/{nm}", "capability", nm, str(cap.get("module", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for mod in raw.get("source_index", ()):
+                    p_str = str(mod.get("path") or "")
+                    if not p_str:
+                        continue
+                    stem = Path(p_str).stem
+                    txt = f"{p_str} {mod.get('classification', '')} {' '.join(mod.get('symbols', ())[:8])}"
+                    rows.append((f"viking://modules/{stem}", "module", p_str, str(mod.get("classification", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for doc in raw.get("knowledge", ()):
+                    did = str(doc.get("id") or doc.get("path") or "")
+                    txt = f"{did} {doc.get('title', '')} {doc.get('summary', '')}"
+                    rows.append((f"viking://knowledge/{did}", "knowledge", did, str(doc.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                self._viking_model_cache = rows
+            scored: List[Tuple[int, str, str, str, str]] = []
+            for uri, kind, title, detail, toks in self._viking_model_cache:
+                ov = len(q_toks & toks)
+                if ov > 0:
+                    scored.append((ov, uri, kind, title, detail))
+            scored.sort(key=lambda t: (-t[0], t[1]))
+            hits: List[Dict[str, Any]] = []
+            for ov, uri, kind, title, detail in scored[:k]:
+                entry: Dict[str, Any] = {"uri": uri, "kind": kind, "score": ov, "l0": title}
+                if lvl >= 1:
+                    entry["l1"] = detail
+                if lvl >= 2 and kind == "module" and Path(title).is_file():
+                    entry["l2_head"] = "\n".join(Path(title).read_text(encoding="utf-8", errors="replace").splitlines()[:40])
+                hits.append(entry)
+            return {"query": query, "level": lvl, "total_indexed": len(self._viking_model_cache), "hits": hits, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.discover_viking_context = _discover_viking_context
+
 
 _attach_final_unification_bridges()
 

@@ -3275,6 +3275,192 @@ def _induce_arcgraph_concentric_stripe_fold(train_pairs: Sequence[Tuple[Grid, Gr
 
     if all(_apply_legend_box_object_count(x) == y for x, y in pairs):
         return "arcgraph_legend_box_object_count", _apply_legend_box_object_count
+
+    def _apply_legend_bbox_paint(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        cands = []
+        for c0 in range(w - 1):
+            rows = [
+                r for r in range(h)
+                if g[r][c0] != bg
+                and (c0 == 0 or g[r][c0 - 1] == bg)
+                and (c0 + 2 == w or g[r][c0 + 2] == bg)
+            ]
+            runs: List[List[int]] = []
+            for r in rows:
+                if runs and runs[-1][-1] == r - 1:
+                    runs[-1].append(r)
+                else:
+                    runs.append([r])
+            for run in runs:
+                if len(run) < 2:
+                    continue
+                if not (run[0] == 0 or (g[run[0] - 1][c0] == bg and g[run[0] - 1][c0 + 1] == bg)):
+                    continue
+                if not (run[-1] == h - 1 or (g[run[-1] + 1][c0] == bg and g[run[-1] + 1][c0 + 1] == bg)):
+                    continue
+                lp = [(g[r][c0], g[r][c0 + 1]) for r in run]
+                keys = [k for k, _ in lp]
+                if len(set(keys)) == len(keys):
+                    cands.append((len(run), run, c0, lp))
+        if not cands:
+            return g
+        cands.sort(key=lambda t: -t[0])
+        _, run, c0, lp = cands[0]
+        leg_cells = {(r, c) for r in run for c in (c0, c0 + 1)}
+        active_keys = {k for k, f in lp if not (f == 0 and bg != 0)}
+        out = [list(row) for row in g]
+        for src, fill in reversed(lp):
+            if src not in active_keys:
+                continue
+            pts = [(r, c) for r in range(h) for c in range(w) if (r, c) not in leg_cells and g[r][c] == src]
+            if not pts:
+                continue
+            r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+            c_min, c_max = min(c for _, c in pts), max(c for _, c in pts)
+            if len(pts) == 4 and (r1 - r0 + 1) == 2 and (c_max - c_min + 1) == 2:
+                for r, c in pts:
+                    out[r][c] = fill
+                continue
+            for r in range(r0, r1 + 1):
+                for c in range(c_min, c_max + 1):
+                    if (r, c) in leg_cells:
+                        continue
+                    if g[r][c] == bg or g[r][c] not in active_keys:
+                        out[r][c] = fill
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_legend_bbox_paint(x) == y for x, y in pairs):
+        return "arcgraph_legend_bbox_paint", _apply_legend_bbox_paint
+
+    def _apply_stencil_pocket_fill(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 6 or w < 6:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) < 3:
+            return g
+        bg = cnt.most_common(1)[0][0]
+        frame_c = cnt.most_common(2)[1][0]
+        vis = [[False] * w for _ in range(h)]
+        comps = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and not vis[r][c]:
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    pts = []
+                    qi = 0
+                    while qi < len(q):
+                        cr, cc = q[qi]
+                        qi += 1
+                        pts.append((cr, cc, g[cr][cc]))
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if dr == 0 and dc == 0:
+                                    continue
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] != bg:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                    c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                    sub = [[bg] * (c1 - c0 + 1) for _ in range(r1 - r0 + 1)]
+                    for pr, pc, pv in pts:
+                        sub[pr - r0][pc - c0] = pv
+                    n_other = sum(1 for _, _, pv in pts if pv != frame_c)
+                    comps.append((n_other, r1 - r0 + 1, c1 - c0 + 1, sub))
+        if len(comps) != 2:
+            return g
+        comps.sort(key=lambda x: x[0])
+        _, h1, w1, stencil_raw = comps[0]
+        _, h2, w2, donor = comps[1]
+        stencil = [[frame_c if stencil_raw[r][c] == frame_c else bg for c in range(w1)] for r in range(h1)]
+        vis_p = [[False] * w1 for _ in range(h1)]
+        pockets = []
+        for r in range(h1):
+            for c in range(w1):
+                if stencil[r][c] == bg and not vis_p[r][c]:
+                    q = [(r, c)]
+                    vis_p[r][c] = True
+                    cells = []
+                    touches_edge = False
+                    qi = 0
+                    while qi < len(q):
+                        cr, cc = q[qi]
+                        qi += 1
+                        cells.append((cr, cc))
+                        if cr == 0 or cr == h1 - 1 or cc == 0 or cc == w1 - 1:
+                            touches_edge = True
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h1 and 0 <= nc < w1 and not vis_p[nr][nc] and stencil[nr][nc] == bg:
+                                vis_p[nr][nc] = True
+                                q.append((nr, nc))
+                    if not touches_edge:
+                        pockets.append(cells)
+        if not pockets:
+            return g
+        pocket_id = {rc: pid for pid, cells in enumerate(pockets) for rc in cells}
+        donor_paint = [(r, c, donor[r][c]) for r in range(h2) for c in range(w2) if donor[r][c] not in (bg, frame_c)]
+        donor_frame = {(r, c) for r in range(h2) for c in range(w2) if donor[r][c] == frame_c}
+        if not donor_paint:
+            return g
+        best = None
+        for dr in range(-h2 + 1, h1):
+            for dc in range(-w2 + 1, w1):
+                in_pocket = 0
+                out_bg = 0
+                pocket_cols: Dict[int, Counter[int]] = {}
+                unassigned_paint = []
+                for r, c, v in donor_paint:
+                    nr, nc = r + dr, c + dc
+                    pid = pocket_id.get((nr, nc))
+                    if pid is not None:
+                        in_pocket += 1
+                        pocket_cols.setdefault(pid, Counter())[v] += 1
+                    elif 0 <= nr < h1 and 0 <= nc < w1 and stencil[nr][nc] == frame_c:
+                        unassigned_paint.append((nr, nc, v))
+                    else:
+                        out_bg += 1
+                if in_pocket == 0 or out_bg > 0:
+                    continue
+                if any(len(cnts) > 1 for cnts in pocket_cols.values()):
+                    continue
+                fh = sum(1 for r, c in donor_frame if 0 <= r + dr < h1 and 0 <= c + dc < w1 and stencil[r + dr][c + dc] == frame_c)
+                score = (len(pocket_cols), fh, in_pocket)
+                if best is None or score > best[0]:
+                    best = (score, pocket_cols, unassigned_paint)
+        if best is None:
+            return g
+        _, pocket_cols, unassigned_paint = best
+        if len(pocket_cols) < len(pockets) and unassigned_paint:
+            empty_pids = [pid for pid in range(len(pockets)) if pid not in pocket_cols]
+            by_col: Dict[int, List[Tuple[int, int]]] = {}
+            for nr, nc, v in unassigned_paint:
+                by_col.setdefault(v, []).append((nr, nc))
+            for v, pts in by_col.items():
+                best_p = None
+                for pid in empty_pids:
+                    for ddr in range(-2, 3):
+                        for ddc in range(-2, 3):
+                            hits = sum(1 for nr, nc in pts if pocket_id.get((nr + ddr, nc + ddc)) == pid)
+                            if hits > 0 and (best_p is None or hits > best_p[0]):
+                                best_p = (hits, pid)
+                if best_p is not None:
+                    pocket_cols[best_p[1]] = Counter({v: best_p[0]})
+        out = [list(row) for row in stencil]
+        for pid, cnts in pocket_cols.items():
+            col = cnts.most_common(1)[0][0]
+            for r, c in pockets[pid]:
+                out[r][c] = col
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_stencil_pocket_fill(x) == y for x, y in pairs):
+        return "arcgraph_stencil_pocket_fill", _apply_stencil_pocket_fill
     return None
 
 

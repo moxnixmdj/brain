@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2a2153ffeda55f4de679c007161836e3adbbfc6cc24dbc444f0353b1d0b64ab8"
+  "value": "edb03a12e1bab656d0a0751d5ee6e5c135d989da6a75fc3208501b838447dc0a"
  },
  "engines": [
   {
@@ -89816,7 +89816,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "b70d9b10eaa55225ac526109965b5cf80affad896212377f825d231ef0499158",
+   "sha256": "162fc796e97039a440df81d33f9927e6afe5d5e8e8cd7ca39f1d5c3f94f1d3ed",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "8ed680bf538452e38eff02addc6d5298bf789ae9f2cf95f357574fd37106c959"
+  "source_tree_digest": "a93f36997003b529aa45a0245eb6d327263e86624cf27cec8f1643026790ea51"
  },
  "research_index": [
   {
@@ -343371,7 +343371,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "ffde9b3c052425f8aa8fe0b7df13eb9f9ac043d32b3a9e977147e9bb7f365871",
+   "sha256": "5853bdab318c38b01dadece41f48b91fbf05a0837751d53ae46c214c6acb1cc7",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -346231,7 +346231,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "58fb828e06438d61e54bbe80811d4369ba96673c24b96e76be27649712e2ec66",
+   "sha256": "da30f684992fefa8ca5a67e039c2655c5e7ef3ced5e01cd2556f666b3f34bf0e",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 56,
    "symbols": [
@@ -423732,7 +423732,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "b70d9b10eaa55225ac526109965b5cf80affad896212377f825d231ef0499158",
+   "sha256": "162fc796e97039a440df81d33f9927e6afe5d5e8e8cd7ca39f1d5c3f94f1d3ed",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 63,
    "symbols": [
@@ -439558,7 +439558,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/slotted_versioned_egraph_v1.py",
-   "sha256": "f166d81a2dc014884b908503409644521aa50e4dbb8fedf96947c2af8738c1a2",
+   "sha256": "42ea2222031c7a979d4151e7fdebb130f56368c954d1226d6fb3beeee0ecee69",
    "summary": "Zero-Weight Slotted & Versioned E-Graph + SWE-RL Self-Play Morphism Engine.",
    "symbol_count": 17,
    "symbols": [

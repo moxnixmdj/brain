@@ -6941,7 +6941,7 @@ def evaluate_systematic_edit_corpus(
         for _d, r_s, _f, _ctx, adds, dels in train_recs:
             gfix.observe_hunk(dels, adds, repo=r_s, ctx=_ctx)
             for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
-                slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n")
+                slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n", repo=r_s)
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
@@ -7007,15 +7007,16 @@ def evaluate_systematic_edit_corpus(
                         gfix_rules_used.append((_gx["stmt"], _gx["rule"]))
             # Collect up to 2 context-aware SlottedVersionedEGraph AST morphisms without evicting `gfix_stmts`
             slotted_stmts: List[str] = []
-            if slotted_eg is not None and slotted_eg.morphisms:
+            if slotted_eg is not None and (slotted_eg.morphisms or slotted_eg.repo_concrete_exprs):
                 import ast as _ast_se
                 _ctoks_se = set(_ay_tokenize_plain(" ".join(ctx + dels)))
+                _se_repo = "" if cross_repo_only else r_s
                 for _sln in (dels[:8] + ctx[:8]):
                     try:
                         _ast_se.parse(_sln)
                     except SyntaxError:
                         continue
-                    for _scand, _sdesc, _ssc in slotted_eg.propose_multi_hunk_rewrites(_sln + "\n", ctx_tokens=_ctoks_se, max_candidates=3):
+                    for _scand, _sdesc, _ssc in slotted_eg.propose_multi_hunk_rewrites(_sln + "\n", ctx_tokens=_ctoks_se, repo=_se_repo, max_candidates=3):
                         _ss = _scand.strip()
                         if _ss and _ss != _sln.strip() and _is_parseable(_ss) and _ss not in gfix_stmts and _ss not in slotted_stmts:
                             slotted_stmts.append(_ss)
@@ -7127,7 +7128,7 @@ def evaluate_systematic_edit_corpus(
                 gfix.observe_hunk(dels, adds, repo=r_s, ctx=ctx)
                 if slotted_eg is not None:
                     for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
-                        slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n")
+                        slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n", repo=r_s)
             if bp is not None and len(bp._rules) < 1024:
                 for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
                     bp.learn_edit_script([(_ds, _as)])
