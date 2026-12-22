@@ -23,7 +23,9 @@ zero neural weights, ~2 ms per action:
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter, deque
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 try:
@@ -3103,5 +3105,81 @@ class TransitionDiffWorldEmulator:
                     break
                 cur = nxt
         return best_path
+
+
+class ARC3PersistentHypothesisLedger:
+    """ARC-Forge + OpenAI4S file-backed persistent causal hypothesis & verified rule ledger (0 weights)."""
+
+    def __init__(self, ledger_path: str | Path | None = None) -> None:
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else None
+        self.confirmed_rules: dict[str, dict[str, Any]] = {}
+        self.falsified_hypotheses: set[str] = set()
+        self.action_log: list[dict[str, Any]] = []
+        if self.ledger_path is not None and self.ledger_path.is_file():
+            self._load()
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(self.ledger_path.read_text(encoding="utf-8", errors="replace"))
+            self.confirmed_rules = dict(raw.get("confirmed_rules", {}))
+            self.falsified_hypotheses = set(raw.get("falsified_hypotheses", ()))
+            self.action_log = list(raw.get("action_log", ()))[-256:]
+        except Exception:
+            pass
+
+    def save(self) -> None:
+        if self.ledger_path is None:
+            return
+        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "ARC3_PERSISTENT_HYPOTHESIS_LEDGER_V1",
+            "confirmed_rules": self.confirmed_rules,
+            "falsified_hypotheses": sorted(self.falsified_hypotheses),
+            "action_log": self.action_log[-256:],
+            "weights": 0,
+        }
+        self.ledger_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+    def record_transition(
+        self,
+        *,
+        level_id: str,
+        action: str,
+        pre_sig: str,
+        post_sig: str,
+        delta_desc: str,
+        hypothesis_id: str = "",
+        confirmed: bool | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "level_id": str(level_id),
+            "action": str(action),
+            "pre_sig": str(pre_sig),
+            "post_sig": str(post_sig),
+            "delta_desc": str(delta_desc),
+            "hypothesis_id": str(hypothesis_id),
+            "confirmed": confirmed,
+        }
+        self.action_log.append(entry)
+        if hypothesis_id:
+            if confirmed is True:
+                self.confirmed_rules[hypothesis_id] = {
+                    "level_id": str(level_id),
+                    "action": str(action),
+                    "delta_desc": str(delta_desc),
+                    "support": int(self.confirmed_rules.get(hypothesis_id, {}).get("support", 0)) + 1,
+                }
+                self.falsified_hypotheses.discard(hypothesis_id)
+            elif confirmed is False:
+                self.falsified_hypotheses.add(hypothesis_id)
+                self.confirmed_rules.pop(hypothesis_id, None)
+        self.save()
+        return entry
+
+    def is_falsified(self, hypothesis_id: str) -> bool:
+        return str(hypothesis_id) in self.falsified_hypotheses
+
+    def active_rules(self) -> dict[str, dict[str, Any]]:
+        return dict(self.confirmed_rules)
 
 

@@ -286,6 +286,7 @@ class SlottedMorphism:
     rhs_ir: Any
     count: int = 1
     kind: str = "expr"
+    free_rhs_syms: Tuple[str, ...] = ()
 
 
 class SlottedVersionedEGraph:
@@ -297,6 +298,8 @@ class SlottedVersionedEGraph:
         self.version_parents: List[Optional[int]] = [None]  # version 0 = root
         self.version_unions: List[Dict[int, int]] = [{}]
         self.morphisms: Dict[str, SlottedMorphism] = {}
+        self.repo_concrete_exprs: Dict[str, Dict[Tuple[str, str], int]] = {}
+        self.morphism_repos: Dict[str, Set[str]] = {}
 
     def intern_ast(self, node: ast.AST) -> Tuple[int, Any, Dict[str, str]]:
         ir, smap = _slot_canonical_ir(node)
@@ -336,27 +339,50 @@ class SlottedVersionedEGraph:
         self.version_unions[version][hi] = lo
         return lo
 
-    def _record_morphism(self, version: int, lhs_node: ast.AST, rhs_node: ast.AST, kind: str) -> int:
+    def _record_morphism(self, version: int, lhs_node: ast.AST, rhs_node: ast.AST, kind: str, *, repo: str = "") -> int:
         lhs_ir, lmap = _slot_canonical_ir(lhs_node)
-        rhs_ir, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
-        if lhs_ir == rhs_ir:
-            return 0
-        rhs_slots = {x for x in _collect_slots(rhs_ir) if not x.startswith("B:")}
+        # Preserve RHS-introduced names as concrete `B:<name>` literals when absent from LHS
+        rhs_map = dict(lmap)
+        rhs_ir_raw, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
+        rhs_slots = {x for x in _collect_slots(rhs_ir_raw) if not x.startswith("B:")}
         lhs_slots = {x for x in _collect_slots(lhs_ir) if not x.startswith("B:")}
-        if not rhs_slots.issubset(lhs_slots):
+        extra_slots = rhs_slots - lhs_slots
+        free_syms: List[str] = []
+        if extra_slots:
+            if len(extra_slots) > 2:
+                return 0
+            # Map newly-introduced RHS names back to concrete `B:<name>` so they can be context-gated
+            inv_rhs = {v: k for k, v in _slot_canonical_ir(rhs_node, slot_map=dict(lmap))[1].items()}
+            def _freeze_free(ir_node: Any) -> Any:
+                if isinstance(ir_node, tuple):
+                    if len(ir_node) == 2 and ir_node[0] == "Slot" and ir_node[1] in extra_slots:
+                        orig_nm = inv_rhs.get(ir_node[1], "")
+                        if orig_nm:
+                            if orig_nm not in free_syms:
+                                free_syms.append(orig_nm)
+                            return ("Slot", f"B:{orig_nm}")
+                    return tuple(_freeze_free(x) for x in ir_node)
+                return ir_node
+            rhs_ir = _freeze_free(rhs_ir_raw)
+        else:
+            rhs_ir = rhs_ir_raw
+        if lhs_ir == rhs_ir:
             return 0
         id_l, _, _ = self.intern_ast(lhs_node)
         id_r, _, _ = self.intern_ast(rhs_node)
         self.union(version, id_l, id_r)
-        rid = hashlib.blake2b(repr((kind, lhs_ir, rhs_ir)).encode("utf-8"), digest_size=6).hexdigest()
+        fs_tup = tuple(sorted(free_syms))
+        rid = hashlib.blake2b(repr((kind, lhs_ir, rhs_ir, fs_tup)).encode("utf-8"), digest_size=6).hexdigest()
         if rid in self.morphisms:
             prev = self.morphisms[rid]
-            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind)
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind, prev.free_rhs_syms)
         else:
-            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, kind)
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, kind, fs_tup)
+        if repo:
+            self.morphism_repos.setdefault(rid, set()).add(repo)
         return 1
 
-    def learn_pair(self, before_src: str, after_src: str, version: int = 0) -> int:
+    def learn_pair(self, before_src: str, after_src: str, version: int = 0, *, repo: str = "") -> int:
         """Extract slot-canonical expression and statement morphisms from a `(before, after)` pair."""
         try:
             tb = ast.parse(before_src)
@@ -378,14 +404,38 @@ class SlottedVersionedEGraph:
                     continue
                 if (i2 - i1) == (j2 - j1):
                     for bs, as_ in zip(bfn.body[i1:i2], afn.body[j1:j2]):
-                        added += self._record_morphism(version, bs, as_, "stmt")
-                        b_exprs = [n for n in ast.walk(bs) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                        a_exprs = [n for n in ast.walk(as_) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                        if b_exprs and a_exprs:
-                            added += self._record_morphism(version, b_exprs[0], a_exprs[0], "expr")
+                        added += self._record_morphism(version, bs, as_, "stmt", repo=repo)
+                        # Also extract minimal differing sub-expressions at matching structural positions
+                        def _walk_diff_exprs(bx: Any, ax: Any, depth: int = 0) -> None:
+                            nonlocal added
+                            if depth > 6:
+                                return
+                            if isinstance(bx, ast.expr) and isinstance(ax, ast.expr) and ast.dump(bx, include_attributes=False) != ast.dump(ax, include_attributes=False):
+                                if repo and not isinstance(bx, ast.Constant):
+                                    try:
+                                        sbx = ast.unparse(bx).strip()
+                                        sax = ast.unparse(ax).strip()
+                                        if 3 <= len(sbx) <= 64 and len(sax) <= 80 and sbx != sax:
+                                            rmap = self.repo_concrete_exprs.setdefault(repo, {})
+                                            rmap[(sbx, sax)] = rmap.get((sbx, sax), 0) + 1
+                                    except Exception:
+                                        pass
+                                if not isinstance(bx, (ast.Name, ast.Constant)):
+                                    added += self._record_morphism(version, bx, ax, "expr", repo=repo)
+                            if type(bx) is type(ax):
+                                for fld in getattr(bx, "_fields", ()):
+                                    vx = getattr(bx, fld, None)
+                                    vy = getattr(ax, fld, None)
+                                    if isinstance(vx, ast.AST) and isinstance(vy, ast.AST):
+                                        _walk_diff_exprs(vx, vy, depth + 1)
+                                    elif isinstance(vx, list) and isinstance(vy, list) and len(vx) == len(vy):
+                                        for ivx, ivy in zip(vx[:6], vy[:6]):
+                                            if isinstance(ivx, ast.AST) and isinstance(ivy, ast.AST):
+                                                _walk_diff_exprs(ivx, ivy, depth + 1)
+                        _walk_diff_exprs(bs, as_, 0)
                 elif (i2 - i1) == 1 and 1 <= (j2 - j1) <= 3:
                     # 1-stmt -> small sequence via Module/If or matching head stmt
-                    added += self._record_morphism(version, bfn.body[i1], afn.body[j1], "stmt")
+                    added += self._record_morphism(version, bfn.body[i1], afn.body[j1], "stmt", repo=repo)
         return added
 
     def propose_multi_hunk_rewrites(
@@ -393,6 +443,8 @@ class SlottedVersionedEGraph:
         source: str,
         *,
         focus_lines: Optional[Set[int]] = None,
+        ctx_tokens: Optional[Set[str]] = None,
+        repo: str = "",
         max_candidates: int = 16,
     ) -> List[Tuple[str, str, float]]:
         """Apply learned slotted expr & stmt morphisms across all matching sites (multi-hunk) and per-site."""
@@ -401,11 +453,45 @@ class SlottedVersionedEGraph:
         except SyntaxError:
             return []
         src_lines = source.splitlines(keepends=True)
-        ranked = sorted(self.morphisms.values(), key=lambda m: -m.count)[:28]
         out: List[Tuple[str, str, float]] = []
         seen: Set[str] = {source}
 
+        # Repo-scoped concrete AST sub-expression rewrites (learned causally from earlier diffs in the same repo)
+        if repo and repo in self.repo_concrete_exprs:
+            rc_items = sorted(self.repo_concrete_exprs[repo].items(), key=lambda kv: (-kv[1], -len(kv[0][0])))
+            expr_nodes: List[Tuple[str, int, int, int]] = []
+            for nd in ast.walk(tree):
+                if isinstance(nd, ast.expr) and not isinstance(nd, ast.Constant):
+                    lo = int(getattr(nd, "lineno", 0))
+                    hi = int(getattr(nd, "end_lineno", lo) or lo)
+                    if lo == hi and 1 <= lo <= len(src_lines):
+                        if focus_lines and lo not in focus_lines:
+                            continue
+                        try:
+                            expr_nodes.append((ast.unparse(nd).strip(), lo, int(getattr(nd, "col_offset", 0)), int(getattr(nd, "end_col_offset", 0))))
+                        except Exception:
+                            pass
+            for (sbx, sax), rcnt in rc_items[:48]:
+                for unp, lo, c0, c1 in expr_nodes:
+                    if unp == sbx:
+                        ln_s = src_lines[lo - 1]
+                        cand_r = "".join(src_lines[: lo - 1] + [ln_s[:c0] + sax + ln_s[c1:]] + src_lines[lo:])
+                        if cand_r not in seen:
+                            try:
+                                ast.parse(cand_r)
+                                seen.add(cand_r)
+                                out.append((cand_r, f"slotted_repo_expr:{sbx}->{sax}@L{lo}", 2.55 + 0.05 * min(10, rcnt)))
+                                if len(out) >= max_candidates:
+                                    return out[:max_candidates]
+                            except SyntaxError:
+                                pass
+
+        ranked = sorted(self.morphisms.values(), key=lambda m: (-m.count, len(m.free_rhs_syms)))
         for m in ranked:
+            same_repo_m = bool(repo and repo in self.morphism_repos.get(m.rule_id, ()))
+            if m.free_rhs_syms and m.count < 2 and not same_repo_m:
+                if not ctx_tokens or not all(sym in ctx_tokens for sym in m.free_rhs_syms):
+                    continue
             hits: List[Tuple[int, int, int, int, int, str]] = []  # (lo, hi, c0, c1, count, repl)
             want_stmt = m.kind == "stmt"
             for node in ast.walk(tree):

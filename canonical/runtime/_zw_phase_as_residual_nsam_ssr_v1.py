@@ -6446,7 +6446,7 @@ class BipartiteGetafixEditBank:
                     continue
                 if validator is not None and not validator(cand):
                     continue
-                scored.append((-sc, cand, (os_, ns_), rc, gcnt))
+                scored.append((-sc + 0.85 * _line_idx, cand, (os_, ns_), rc, gcnt))
             # Schema 3: Plotkin 1-hole anti-unified statement rules (`$0` slot matching)
             for (pb, pa, _hc), hg in self.hole_rules.items():
                 h_rc = self.repo_hole_rules.get(repo, {}).get((pb, pa, _hc), 0) if repo else 0
@@ -6680,7 +6680,8 @@ class BipartiteGetafixEditBank:
                             _new_l = "[" + ", ".join(_kept_e) + "]"
                             _c_ab = d.replace(_orig_l, _new_l, 1).strip()
                             if _c_ab != d and (validator is None or validator(_c_ab)):
-                                scored.append((-5.5, _c_ab, ("list_prune", _new_l), 1, 2))
+                                _lp_pen = 0.0 if _drop_i == 0 else 0.4
+                                scored.append((-6.3 + _lp_pen + _idx_pen, _c_ab, ("list_prune", _new_l), 1, 2))
                 for _te_sym in ("Protocol", "ParamSpec", "TypeAlias", "TypedDict", "Self", "Concatenate", "TypeGuard", "TypeVar"):
                     if f"t.{_te_sym}" in d:
                         _c_te = d.replace(f"t.{_te_sym}", f"te.{_te_sym}")
@@ -6740,6 +6741,18 @@ class BipartiteGetafixEditBank:
                     _c_ifnot = f"if {_cond_s}:"
                     if _c_ifnot != d and (validator is None or validator(_c_ifnot)):
                         scored.append((-6.4, _c_ifnot, ("ast_if_unwrap_not", _c_ifnot), 1, 2))
+                # General AST list sequential minor-version insertion (`["3.9", "3.10"]` -> `..., "3.11"`)
+                if ("\"3." in d or "'3." in d) and "[" in d and "]" in d:
+                    import re as _re_pyv
+                    _py_vs = _re_pyv.findall(r'(["\'])(3)\.(\d+)\1', d)
+                    if len(_py_vs) >= 2:
+                        _max_q, _max_maj, _max_min = max(_py_vs, key=lambda t: int(t[2]))
+                        _nxt_s = f"{_max_q}{_max_maj}.{int(_max_min) + 1}{_max_q}"
+                        _cur_s = f"{_max_q}{_max_maj}.{_max_min}{_max_q}"
+                        if _nxt_s not in d and _cur_s in d:
+                            _c_pyv = d.replace(_cur_s, f"{_cur_s}, {_nxt_s}", 1)
+                            if _c_pyv != d and (validator is None or validator(_c_pyv)):
+                                scored.append((-6.1 + _idx_pen, _c_pyv, ("ast_py_ver_next", _nxt_s), 1, 2))
                 # General AST parameter None-guard proposal: `lhs = expr(p=p)` or `return expr(p=p)` -> `if p is None:`
                 _call_node = _nd_d.value if isinstance(_nd_d, (_ast_g.Assign, _ast_g.Return)) else None
                 if isinstance(_call_node, _ast_g.Call):
@@ -6748,6 +6761,19 @@ class BipartiteGetafixEditBank:
                             _c_pguard = f"if {_kw.arg} is None:"
                             if validator is None or validator(_c_pguard):
                                 scored.append((-6.9, _c_pguard, ("ast_param_none_guard", _kw.arg), 1, 2))
+                # Callee keyword-arg enrichment from observed bank rules (`fn(x)` -> `fn(x, kw=val)` when `fn` seen with `kw=`)
+                if isinstance(_call_node, _ast_g.Call) and _call_node.args and not _call_node.keywords:
+                    _callee_nm = _call_node.func.attr if isinstance(_call_node.func, _ast_g.Attribute) else (_call_node.func.id if isinstance(_call_node.func, _ast_g.Name) else "")
+                    if _callee_nm:
+                        for (_ob, _oa), _ocnt in self.global_counts.items():
+                            if _callee_nm in _ob and _callee_nm in _oa and "=" in _oa and "=" not in _ob and _ocnt >= 1:
+                                _m_kw = _re.search(r",\s*([A-Za-z_]\w*\s*=\s*(?:True|False|None|[0-9]+|['\"][^'\"]+['\"]))\s*\)", _oa)
+                                if _m_kw and ")" in d:
+                                    _kw_txt = _m_kw.group(1)
+                                    _c_kw = d.rsplit(")", 1)[0] + f", {_kw_txt})" + d.rsplit(")", 1)[1]
+                                    if _c_kw != d and (validator is None or validator(_c_kw)):
+                                        scored.append((-4.8 - min(3.0, _ocnt * 0.6), _c_kw, ("callee_kw_enrich", _kw_txt), 1, _ocnt))
+                                        break
         # Filter syntactically broken candidates when source line was valid AST (prevents `if in found:` / unbalanced quotes)
         def _parses_py_line(ln_s: str) -> bool:
             try:
@@ -6773,6 +6799,8 @@ class BipartiteGetafixEditBank:
             if cand_s.count('"') % 2 != 0 and "'" not in cand_s:
                 return False
             if cand_s.count("(") != cand_s.count(")") or cand_s.count("[") != cand_s.count("]") or cand_s.count("{") != cand_s.count("}"):
+                return False
+            if _re.search(r"\b([A-Za-z_]\w*)\s*=\s*\1\s*=", cand_s):
                 return False
             # Prevent itertools `.from_iterable` hallucination on unrelated attribute calls
             if isinstance(rule_t, tuple) and len(rule_t) == 2 and ".from_iterable(" in str(rule_t[1]) and "chain(" not in cand_s:
@@ -6800,10 +6828,18 @@ class BipartiteGetafixEditBank:
                 csc = (crc * 4.5 + cg * 1.8) if not cross_repo_only else ((cg - crc) * 2.2)
                 scored.append((-csc, a_cand, ("ctx_add", c_pat[:32]), crc, cg))
             scored.sort(key=lambda x: (x[0], x[1]))
+        # Deduplicate `scored` by candidate string (keeping lowest neg_sc) so equivalent rules
+        # (e.g. `__FMT__` and `format_to_fstring`) never consume multiple `top_k` slots!
+        _dedup_map: Dict[str, Tuple[float, str, Tuple[str, str], int, int]] = {}
+        for _item in scored:
+            _prev = _dedup_map.get(_item[1])
+            if _prev is None or _item[0] < _prev[0]:
+                _dedup_map[_item[1]] = _item
+        scored = sorted(_dedup_map.values(), key=lambda x: (x[0], x[1]))
         _diverse_families = {
             "ast_skill", "distutils_to_sysconfig", "distutils_to_sysconfig_imp",
-            "six_urllib_py3", "tomli_to_tomllib", "format_to_fstring",
-            "ast_unwrap_not", "ast_if_unwrap_not", "ast_param_none_guard",
+            "six_urllib_py3", "tomli_to_tomllib", "format_to_fstring", "__FMT__",
+            "ast_py_ver_next", "ast_unwrap_not", "ast_if_unwrap_not", "ast_param_none_guard",
             "except_bind_as", "raise_from", "ctx_add",
         }
         out: List[Dict[str, Any]] = []
@@ -6934,9 +6970,14 @@ def evaluate_systematic_edit_corpus(
     jit_tot_hits = 0
     jit_tot_shown = 0
     gfix = BipartiteGetafixEditBank() if use_bipartite_getafix else None
+    slotted_eg = None
     if gfix is not None:
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph as _SlottedEG
+        slotted_eg = _SlottedEG()
         for _d, r_s, _f, _ctx, adds, dels in train_recs:
             gfix.observe_hunk(dels, adds, repo=r_s, ctx=_ctx)
+            for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
+                slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n", repo=r_s)
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
@@ -7000,6 +7041,27 @@ def evaluate_systematic_edit_corpus(
                     if _gx["stmt"] not in gfix_stmts:
                         gfix_stmts.append(_gx["stmt"])
                         gfix_rules_used.append((_gx["stmt"], _gx["rule"]))
+            # Collect up to 2 context-aware SlottedVersionedEGraph AST morphisms without evicting `gfix_stmts`
+            slotted_stmts: List[str] = []
+            if slotted_eg is not None and (slotted_eg.morphisms or slotted_eg.repo_concrete_exprs):
+                import ast as _ast_se
+                _ctoks_se = set(_ay_tokenize_plain(" ".join(ctx + dels)))
+                _se_repo = "" if cross_repo_only else r_s
+                for _sln in (dels[:8] + ctx[:8]):
+                    try:
+                        _ast_se.parse(_sln)
+                    except SyntaxError:
+                        continue
+                    for _scand, _sdesc, _ssc in slotted_eg.propose_multi_hunk_rewrites(_sln + "\n", ctx_tokens=_ctoks_se, repo=_se_repo, max_candidates=3):
+                        _ss = _scand.strip()
+                        if _ss and _ss != _sln.strip() and _is_parseable(_ss) and _ss not in gfix_stmts and _ss not in slotted_stmts:
+                            slotted_stmts.append(_ss)
+                            if len(slotted_stmts) >= 2:
+                                break
+                    if len(slotted_stmts) >= 2:
+                        break
+        else:
+            slotted_stmts = []
         # Optional Blue-Pencil single-line transform proposals on pre-edit lines (ctx + dels, both precede the commit!)
         bp_stmts: List[str] = []
         if bp is not None and bp._rules:
@@ -7020,7 +7082,7 @@ def evaluate_systematic_edit_corpus(
                                 break
                 if len(bp_stmts) >= 8:
                     break
-        extra_stmts = gfix_stmts + bp_stmts
+        extra_stmts = gfix_stmts + slotted_stmts + bp_stmts
         # Pull a slightly wider pool when causal_online is active so newly-learned templates can promote into top_k
         pool_k = max(top_k * 2, 40) if causal_online else max(1, top_k - len(extra_stmts))
         prop = synth.propose_add_statements(
@@ -7055,9 +7117,9 @@ def evaluate_systematic_edit_corpus(
         kept = raw_cands[: max(1, top_k - len(extra_stmts))]
         c_stmts = {c["stmt"] for c in kept}
         c_alphas = {c["alpha_dump"] for c in kept}
-        if gfix_stmts and gold_stmts and (set(gfix_stmts) & gold_stmts):
+        if (gfix_stmts or slotted_stmts) and gold_stmts and (set(gfix_stmts + slotted_stmts) & gold_stmts):
             gfix_hits += 1
-        for gs_cand in gfix_stmts:
+        for gs_cand in gfix_stmts + slotted_stmts:
             c_stmts.add(gs_cand)
             gnm = synth._norm_cached(gs_cand)
             if gnm is not None:
@@ -7100,6 +7162,9 @@ def evaluate_systematic_edit_corpus(
                 for _gstmt, _grule in gfix_rules_used:
                     gfix.observe_outcome(_grule, _gstmt in gold_stmts)
                 gfix.observe_hunk(dels, adds, repo=r_s, ctx=ctx)
+                if slotted_eg is not None:
+                    for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
+                        slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n", repo=r_s)
             if bp is not None and len(bp._rules) < 1024:
                 for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
                     bp.learn_edit_script([(_ds, _as)])

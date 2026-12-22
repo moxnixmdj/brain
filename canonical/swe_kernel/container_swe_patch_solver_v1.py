@@ -20,6 +20,10 @@ from typing import Any, Mapping, Sequence
 
 from canonical.swe_kernel import container_exec_bridge_v1 as _ce_bridge
 from canonical.swe_kernel import minimal_subtree_transfer_v1 as _mst
+from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+    SlottedVersionedEGraph as _SlottedVersionedEGraph,
+    non_vacuity_mutation_check as _non_vacuity_mutation_check,
+)
 
 _CACHED_TRANSFER_STORE: _mst.MinimalSubtreeTransferStore | None = None
 
@@ -211,6 +215,36 @@ def _enclosing_function(tree: ast.Module, lineno: int) -> ast.FunctionDef | ast.
     return best
 
 
+def _arise_def_use_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef | None, target_ln: int) -> list[int]:
+    """ARISE-style intra-procedural backward def-use slice from `target_ln` inside `fn`."""
+    if fn is None:
+        return [target_ln]
+    defs: dict[str, list[int]] = {}
+    uses_at_target: set[str] = set()
+    for stmt in ast.walk(fn):
+        sln = getattr(stmt, "lineno", 0) or 0
+        if not sln:
+            continue
+        if abs(sln - target_ln) <= 1:
+            for nd in ast.walk(stmt):
+                if isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Load):
+                    uses_at_target.add(nd.id)
+        if sln <= target_ln:
+            if isinstance(stmt, ast.Assign):
+                for tgt in stmt.targets:
+                    for nd in ast.walk(tgt):
+                        if isinstance(nd, ast.Name):
+                            defs.setdefault(nd.id, []).append(sln)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                defs.setdefault(stmt.target.id, []).append(sln)
+    slice_lines = [target_ln]
+    for v in sorted(uses_at_target):
+        for dln in defs.get(v, ())[-3:]:
+            if dln not in slice_lines:
+                slice_lines.append(dln)
+    return slice_lines[:8]
+
+
 def _transfer_candidates_at_line(src: str, lineno: int) -> list[tuple[str, str]]:
     """Apply learned 1-scope-hole minimal-subtree rules to expressions on/around `lineno`."""
     try:
@@ -301,9 +335,19 @@ def _generate_python_candidates_at_site(
         if not patched or patched in seen:
             return
         try:
-            ast.parse(patched)
+            t_cand = ast.parse(patched)
+            t_orig = ast.parse(src)
+            from canonical.runtime.zero_weight_swe_v1 import classify_rattle_effect
+            if classify_rattle_effect(t_orig) != "#[unconfined]" and classify_rattle_effect(t_cand) == "#[unconfined]":
+                return
+            orig_fns = {n.name: len(n.args.args) for n in t_orig.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            cand_fns = {n.name: len(n.args.args) for n in t_cand.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if any(fn not in cand_fns or cand_fns[fn] < n_a for fn, n_a in orig_fns.items()):
+                return
         except SyntaxError:
             return
+        except Exception:
+            pass
         seen.add(patched)
         cands.append((desc, patched))
 
@@ -466,7 +510,64 @@ def _generate_python_candidates_at_site(
     except Exception:
         pass
 
-    # 2. Scope-grounded 1-hole Minimal-Subtree Cross-Repo Transfer (learned from real OSS fix pairs!)
+    # 2. GetafixASTMiner (step 8c AST duals + AugAssign + null-guard + local swaps) focused on ARISE def-use slice + enclosing function
+    t_lines_obs: list[int] = [lineno]
+    try:
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+        fn_g = _enclosing_function(tree, lineno)
+        arise_lines = _arise_def_use_lines(fn_g, lineno)
+        t_lines_obs = list(dict.fromkeys(arise_lines + (list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno])))
+        for ps_g, desc_g, _ in GetafixASTMiner().generate_candidates(src, target_lines=t_lines_obs, max_candidates=24):
+            _add(f"getafix8c({desc_g})", ps_g)
+    except Exception:
+        pass
+
+    # 2b. Observation-first compositional AST synthesizer (R1/R2/R3 scope rebinding, BoolOp proj, call_kw_flip, assert->raise)
+    try:
+        from canonical.runtime._zw_obs_swe_synthesizer_v1 import generate_compositional_ast_candidates as _gen_obs_swe
+        for ps_o, desc_o, _ in _gen_obs_swe(src, target_lines=t_lines_obs[:16], max_candidates=16, tree=tree):
+            _add(f"obs_swe({desc_o})", ps_o)
+    except Exception:
+        pass
+
+    # 3. Enclosing-function + enclosing-class local-vocab + RuntimeError/ValueError open-goal guards
+    fn_lv = _enclosing_function(tree, lineno)
+    if fn_lv is not None:
+        lv_params = [a.arg for a in fn_lv.args.args if a.arg not in ("self", "cls")]
+        lv_locals = sorted({
+            n.id for n in ast.walk(fn_lv)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not n.id.startswith("_")
+        })
+        cls_lv = next(
+            (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.lineno <= lineno <= (n.end_lineno or n.lineno)),
+            None,
+        )
+        lv_attrs = sorted({
+            n.attr for n in ast.walk(cls_lv or fn_lv)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
+        })
+        fn_s_ln = max(1, int(fn_lv.lineno))
+        fn_e_ln = min(len(lines), int(fn_lv.end_lineno or fn_lv.lineno))
+        scan_lns = [lineno] if (fn_s_ln <= lineno <= fn_e_ln and any(k in lines[lineno - 1] for k in ("self.", "raise ", "return "))) else []
+        for idx_lv in range(fn_s_ln, fn_e_ln + 1):
+            if idx_lv not in scan_lns and any(k in lines[idx_lv - 1] for k in ("return ", "raise ", "self.")):
+                scan_lns.append(idx_lv)
+        for t_ln in scan_lns[:8]:
+            raw_ln = lines[t_ln - 1]
+            ind_lv = raw_ln[: len(raw_ln) - len(raw_ln.lstrip())]
+            if "raise " in raw_ln.lstrip() and fn_lv.lineno < t_ln:
+                _add(f"skip_guard_raise@L{t_ln}", "".join(lines[: t_ln - 1] + [f"{ind_lv}return None\n"] + lines[t_ln:]))
+            for var_u in re.findall(r"\bself\.([A-Za-z_]\w*)\b", raw_ln):
+                for alt_a in lv_attrs[:8]:
+                    if alt_a != var_u:
+                        _add(f"local_self_attr({var_u}->{alt_a}@L{t_ln})", "".join(lines[: t_ln - 1] + [raw_ln.replace(f"self.{var_u}", f"self.{alt_a}", 1)] + lines[t_ln:]))
+            for p_u in lv_params[:3]:
+                if p_u in raw_ln:
+                    for p_alt in lv_locals[:4]:
+                        if p_alt != p_u and p_alt not in raw_ln:
+                            _add(f"local_var_sub({p_u}->{p_alt}@L{t_ln})", "".join(lines[: t_ln - 1] + [re.sub(rf"\b{re.escape(p_u)}\b", p_alt, raw_ln, count=1)] + lines[t_ln:]))
+
+    # 4. Scope-grounded 1-hole Minimal-Subtree Cross-Repo Transfer (learned from real OSS fix pairs!)
     # Cap duplicate rule descriptions to 2 per rule so one rule never crowds out other candidates!
     _rule_counts: dict[str, int] = {}
     for d, s in _transfer_candidates_at_line(src, lineno):
@@ -475,15 +576,17 @@ def _generate_python_candidates_at_site(
         _rule_counts[d] = _rule_counts.get(d, 0) + 1
         _add(d, s)
 
-    # 3. Direct safe line-level comparison & boolean operator flips
-    if 1 <= lineno <= len(lines):
-        raw = lines[lineno - 1]
-        for old_op, new_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None"), (" and ", " or "), (" or ", " and ")):
-            if old_op in raw:
-                _add(
-                    f"op_flip({old_op.strip()}->{new_op.strip()})",
-                    "".join(lines[: lineno - 1] + [raw.replace(old_op, new_op, 1)] + lines[lineno:]),
-                )
+    # 5. Direct safe line-level comparison & boolean operator flips across ARISE def-use slice lines
+    fn_op = _enclosing_function(tree, lineno)
+    for op_ln in _arise_def_use_lines(fn_op, lineno)[:5]:
+        if 1 <= op_ln <= len(lines):
+            raw_op = lines[op_ln - 1]
+            for old_op, new_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None"), (" and ", " or "), (" or ", " and ")):
+                if old_op in raw_op:
+                    _add(
+                        f"op_flip({old_op.strip()}->{new_op.strip()}@L{op_ln})",
+                        "".join(lines[: op_ln - 1] + [raw_op.replace(old_op, new_op, 1)] + lines[op_ln:]),
+                    )
 
     return cands[:48]
 
@@ -507,7 +610,7 @@ def solve_python_with_container_bridge(
     referenced_symbols: Sequence[str] = (),
     issue_text: str = "",
     timeout_s: float = 45.0,
-    max_candidates: int = 36,
+    max_candidates: int = 48,
 ) -> dict[str, Any]:
     """Solve a Python repo bug executing every probe & patch check inside the live Docker container."""
     t0 = time.monotonic()
@@ -581,6 +684,63 @@ def solve_python_with_container_bridge(
                 seen_funcs.add(fkey)
                 sites.append((rf.rel_path, rf.lineno))
 
+    # LocAgent 2-hop RepoGraph symbol neighborhood expansion when sites < 5
+    if len(sites) < 5:
+        try:
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import build_repograph
+            rg_files: dict[str, str] = {}
+            for rf_p, _ in sites[:3]:
+                if (ws / rf_p).is_file():
+                    rg_files[rf_p] = (ws / rf_p).read_text(encoding="utf-8", errors="replace")
+            if rg_files:
+                rg = build_repograph(rg_files)
+                for sym_rg in (list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets))[:6]:
+                    for nd_rg in rg.search(sym_rg, limit=3):
+                        rp_rg = str(getattr(nd_rg, "file", "") or "")
+                        ln_rg = int(getattr(nd_rg, "lineno", 1) or 1)
+                        if rp_rg and (rp_rg, f"L{ln_rg}") not in seen_funcs and (ws / rp_rg).is_file():
+                            seen_funcs.add((rp_rg, f"L{ln_rg}"))
+                            sites.append((rp_rg, ln_rg))
+        except Exception:
+            pass
+
+    # ServiceExplorer 2-level package re-export graph resolution (`pkg/__init__.py` -> `.submod`)
+    if len(sites) < 5:
+        sym_pool_se = list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets)
+        sym_set_se = {s.split(".")[-1] for s in sym_pool_se if s}
+        for init_p in sorted(ws.rglob("__init__.py"))[:12]:
+            if any(pt in (".git", ".venv", "venv", "tests", "test") for pt in init_p.parts):
+                continue
+            try:
+                itree = ast.parse(init_p.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError):
+                continue
+            for imp in ast.walk(itree):
+                if isinstance(imp, ast.ImportFrom) and imp.module and any(al.name in sym_set_se for al in imp.names):
+                    sub_rel = imp.module.replace(".", "/") + ".py"
+                    cand_sub = init_p.parent / sub_rel
+                    if cand_sub.is_file():
+                        rel_sub = cand_sub.relative_to(ws).as_posix()
+                        for sp_p, sp_ln in _find_symbol_sites(ws, [al.name for al in imp.names if al.name in sym_set_se]):
+                            if sp_p == rel_sub and (sp_p, f"L{sp_ln}") not in seen_funcs:
+                                seen_funcs.add((sp_p, f"L{sp_ln}"))
+                                sites.append((sp_p, sp_ln))
+                                break
+
+    # ARISE intra-procedural backward def-use slicing from the primary localized site
+    if sites:
+        p0, ln0 = sites[0]
+        try:
+            src0 = (ws / p0).read_text(encoding="utf-8", errors="replace")
+            t0_ast = ast.parse(src0)
+            fn0 = _enclosing_function(t0_ast, ln0)
+            for dln in _arise_def_use_lines(fn0, ln0):
+                if dln != ln0 and (p0, f"L{dln}") not in seen_funcs:
+                    seen_funcs.add((p0, f"L{dln}"))
+                    sites.append((p0, dln))
+        except Exception:
+            pass
+
     if len(sites) < 3:
         sym_pool = list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets)
         for sp_p, sp_ln in _find_symbol_sites(ws, sym_pool):
@@ -601,21 +761,36 @@ def solve_python_with_container_bridge(
     # Step 2: Generate & verify candidates directly inside the real container!
     # Supports monotonic multi-hunk / multi-file composition: whenever a candidate strictly reduces
     # pytest failure count (`0 < n_fail < best_fail`), accept it into `committed_overlays` and continue!
+    import hashlib as _hl_antt
     tried = 0
     best_fail = _count_pytest_failures(tb_text)
     committed_overlays: dict[str, str] = {}
     committed_descs: list[str] = []
+    slotted_eg = _SlottedVersionedEGraph()
+    antt_ast_cache: set[tuple[str, str]] = set()
 
     for rel_file, ln in sites[:5]:
         if time.monotonic() - t0 > timeout_s or tried >= max_candidates:
             break
         orig_src = committed_overlays.get(rel_file) or (ws / rel_file).read_text(encoding="utf-8", errors="replace")
         cands = _generate_python_candidates_at_site(orig_src, ln, exc_type, tb_text)
+        if slotted_eg.morphisms:
+            _ctx_toks = set(re.findall(r"[A-Za-z_]\w*", orig_src + " " + tb_text))
+            for s_src, s_desc, _ in slotted_eg.propose_multi_hunk_rewrites(orig_src, focus_lines={ln}, ctx_tokens=_ctx_toks, max_candidates=6):
+                if s_src != orig_src:
+                    cands.insert(0, (s_desc, s_src))
         # Prioritize exception-specific operators before generic corpus transfer rules; cap per site!
         per_site_budget = max(6, max_candidates // max(1, min(len(sites), 5)))
         for desc, patched_src in cands[:per_site_budget]:
             if time.monotonic() - t0 > timeout_s or tried >= max_candidates:
                 break
+            try:
+                _ast_h = _hl_antt.sha256(ast.dump(ast.parse(patched_src)).encode("utf-8")).hexdigest()[:24]
+            except SyntaxError:
+                continue
+            if (rel_file, _ast_h) in antt_ast_cache:
+                continue
+            antt_ast_cache.add((rel_file, _ast_h))
             tried += 1
             ov = dict(base_overlays)
             ov.update(committed_overlays)
@@ -623,6 +798,20 @@ def solve_python_with_container_bridge(
             rc, out_c, err_c = bridge.run_cmd(test_cmd, overlays=ov, timeout_s=min(20.0, max(8.0, timeout_s - (time.monotonic() - t0))))
             comb_c = (out_c or "") + "\n" + (err_c or "")
             if rc == 0 and "no tests ran" not in comb_c.lower():
+                # Rattle / Coax #21 non-vacuity soundness gate (with remaining time guard)
+                if (timeout_s - (time.monotonic() - t0)) > 6.0:
+                    def _nv_ok(cand_src: str) -> bool:
+                        if cand_src == patched_src:
+                            return True
+                        ov_m = dict(base_overlays)
+                        ov_m.update(committed_overlays)
+                        ov_m[rel_file] = cand_src
+                        rc_m, out_m, err_m = bridge.run_cmd(test_cmd, overlays=ov_m, timeout_s=6.0)
+                        return rc_m == 0 and "no tests ran" not in ((out_m or "") + "\n" + (err_m or "")).lower()
+
+                    nv = _non_vacuity_mutation_check(orig_src, patched_src, _nv_ok)
+                    if not nv.get("non_vacuous", True):
+                        continue
                 all_patched = dict(committed_overlays)
                 all_patched[rel_file] = patched_src
                 full_desc = " + ".join(committed_descs + [desc])
@@ -640,10 +829,11 @@ def solve_python_with_container_bridge(
                         "extra_patches": {k: v for k, v in all_patched.items() if k != rel_file},
                     },
                 }
-            # Monotonic progress? Keep the partial patch and move to the next fault site!
+            # Monotonic progress? Keep the partial patch, learn its Slotted AST morphism, and move on!
             n_fail = _count_pytest_failures(comb_c)
             if best_fail is not None and n_fail is not None and 0 < n_fail < best_fail:
                 best_fail = n_fail
+                slotted_eg.learn_pair(orig_src, patched_src)
                 committed_overlays[rel_file] = patched_src
                 committed_descs.append(desc)
                 break

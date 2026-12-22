@@ -90,6 +90,7 @@ jobs:
           root="${RUNNER_TEMP}/brain-regression-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           printf 'started\n' > "${root}/pytest_started.txt"
           python -m pytest -q canonical/tests \
+            --ignore=canonical/tests/fixtures \
             --disable-warnings \
             --junitxml="${root}/pytest.xml" \
             > "${root}/pytest.txt" 2>&1

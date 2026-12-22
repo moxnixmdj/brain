@@ -1,34 +1,34 @@
 W=/home/runner/work/brain/brain/work-nop-2
 /home/runner/work/brain/brain/work-nop-2/jobs
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/job.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/config.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/artifacts
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/lock.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/agent
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/trial.log
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/verifier
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/config.json
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/config.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/job.log
 --- result.json files ---
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/result.json
 --- keys of the first result.json found ---
-## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'
-  trial_name= 'instance_qutebrowser__qutebrowse__ZzrL7F9'
-  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'}
-  verifier_result= {"rewards": {"reward": 0.0}}
 ## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
 ['finished_at', 'id', 'n_total_trials', 'started_at', 'stats', 'updated_at']
   task_name= None
   trial_name= None
   task_id= None
   verifier_result= null
+## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__CS7JZc7/result.json
+['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
+  task_name= 'swebench-pro/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'
+  trial_name= 'instance_qutebrowser__qutebrowse__CS7JZc7'
+  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'}
+  verifier_result= {"rewards": {"reward": 0.0}}
 --- manifest ids (first 3) ---
 Traceback (most recent call last):
   File "<string>", line 1, in <module>

@@ -2431,6 +2431,7 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 auto_c_bin = pathlib.Path(tf_bin.name)
                 c_rel = " ".join(f'"{p.relative_to(root)}"' for p in c_files)
                 effective_cmd = ["sh", "-c", f"gcc -O0 {c_rel} -lm -o '{auto_c_bin}' && '{auto_c_bin}'"]
+    _zygote_screener = None
     try:
         idiom_profile = None
         if use_habitation_profile and py_files and len(py_files) <= 40:
@@ -2450,13 +2451,27 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 baseline_output = (bp.stderr or "") + "\n" + (bp.stdout or "")
                 if bp.returncode == 0:
                     return {"repaired": True, "engine": "already_passing", "operator": "noop", "patched_files": {}, "elapsed_ms": ms()}
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as _b_exc:
                 baseline_timed_out = True
+                _b_out = _b_exc.stdout.decode("utf-8", errors="replace") if isinstance(_b_exc.stdout, bytes) else str(_b_exc.stdout or "")
+                _b_err = _b_exc.stderr.decode("utf-8", errors="replace") if isinstance(_b_exc.stderr, bytes) else str(_b_exc.stderr or "")
+                baseline_output = f"{_b_err}\n{_b_out}"
+            from canonical.runtime.zero_weight_swe_v1 import (
+                extract_fast_traceback_targets as _ext_ft,
+                isolate_pytest_targets_and_zygote as _iso_pz,
+                run_angelic_cegis_and_issue_repro as _run_cegis_eir,
+                run_getafix_fast_tier as _run_gf_fast,
+            )
+            effective_cmd, baseline_output, baseline_timed_out, _isolated_nodeids, _isolated_test_files, _zygote_screener = _iso_pz(
+                root, effective_cmd, baseline_output, baseline_timed_out, py_files, instruction, npenv, test_timeout_s, test_command is not None
+            )
             if use_symbol_resolver and baseline_output and not baseline_timed_out:
                 sr = repair_cross_file_symbol_rename(root, effective_cmd, baseline_output, apply_patch=apply_patch, timeout_s=test_timeout_s)
                 if sr and sr.get("repaired"):
+                    if _zygote_screener is not None:
+                        _zygote_screener.close()
                     return {**sr, "engine": "cross_file_symbol_resolver", "git_prior_used": git_prior is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
-            pcto = min(0.35, test_timeout_s) if baseline_timed_out else test_timeout_s
+            pcto = min(0.6, test_timeout_s) if baseline_timed_out else test_timeout_s
             _cdcl_failed_hashes: Set[str] = set()
             _cow_runner = None
             try:
@@ -2466,11 +2481,23 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 _cow_runner = None
             def _run_cmd(_fp: pathlib.Path) -> bool:
                 try:
-                    _h = hashlib.sha256(_fp.read_bytes()).hexdigest()[:16]
+                    _src_now = _fp.read_text(encoding="utf-8", errors="replace")
+                    _h = hashlib.sha256(_src_now.encode("utf-8", errors="replace")).hexdigest()[:16]
                     if _h in _cdcl_failed_hashes:
                         return False
                 except Exception:
-                    _h = ""
+                    _src_now, _h = "", ""
+                if _zygote_screener is not None and _src_now and _isolated_nodeids and _isolated_test_files:
+                    try:
+                        _z_ok = _zygote_screener.screen(str(_fp.resolve().relative_to(root.resolve())), _src_now, _isolated_nodeids[0], _isolated_test_files[0], timeout_s=max(2, int(pcto + 1)))
+                        if _z_ok is True and len(_isolated_nodeids) == 1:
+                            return True
+                        if _z_ok is False:
+                            if _h:
+                                _cdcl_failed_hashes.add(_h)
+                            return False
+                    except Exception:
+                        pass
                 if _cow_runner is not None:
                     _cow_ok = _cow_runner(root, effective_cmd, py_files, timeout_s=pcto)
                     if _cow_ok is not None:
@@ -2505,55 +2532,7 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                 return {"repaired": True, "engine": "history_induced_edit_grammar_v1", "operator": str(hc.get("template_id") or hc.get("rule") or "hist_grammar"), "patched_files": {str(pf.relative_to(root)): cs}, "git_prior_used": git_prior is not None, "elapsed_ms": ms()}
                         finally:
                             if not apply_patch: pf.write_text(orig_s, encoding="utf-8"); _purge_pyc_for(pf)
-            # Fast general algebraic phase (0ms traceback-frame localization BEFORE expensive Ochiai tracing)
-            _fast_targets: List[Tuple[pathlib.Path, str]] = []
-            _seen_ft: Set[Tuple[str, str]] = set()
-            for _tb_m in re.finditer(r'File "([^"]+\.py)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
-                _tbp = pathlib.Path(_tb_m.group(1))
-                _tbln = int(_tb_m.group(2))
-                _tbf = _tb_m.group(3)
-                try:
-                    _rel = str(_tbp.resolve().relative_to(root.resolve()))
-                except Exception:
-                    continue
-                if not _tbp.name.startswith("test_") and (_rel, _tbf) not in _seen_ft:
-                    _seen_ft.add((_rel, _tbf))
-                    _fast_targets.append((_tbp, _tbf))
-                elif _tbp.name.startswith("test_") and _tbp.exists():
-                    # General failing-test-function callee localization (catches silent non-raise bugs like Class.__init__)
-                    _tsrc = _tbp.read_text(encoding="utf-8", errors="replace")
-                    _callees: Set[str] = set()
-                    try:
-                        _ttr = ast.parse(_tsrc)
-                        for _tn in ast.walk(_ttr):
-                            if isinstance(_tn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _tn.name == _tbf:
-                                for _call in ast.walk(_tn):
-                                    if isinstance(_call, ast.Call):
-                                        if isinstance(_call.func, ast.Name):
-                                            _callees.add(_call.func.id)
-                                        elif isinstance(_call.func, ast.Attribute):
-                                            _callees.add(_call.func.attr)
-                                break
-                    except SyntaxError:
-                        _tlines = _tsrc.splitlines()
-                        _snip = "\n".join(_tlines[max(0, _tbln - 12):min(len(_tlines), _tbln + 2)])
-                        _callees = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', _snip))
-                    for _pf2 in prod_py:
-                        try:
-                            _tr2 = ast.parse(_pf2.read_text(encoding="utf-8", errors="replace"))
-                        except SyntaxError:
-                            continue
-                        _rel2 = str(_pf2.relative_to(root))
-                        for _n2 in _tr2.body:
-                            if isinstance(_n2, ast.ClassDef) and _n2.name in _callees:
-                                _qname = f"{_n2.name}.__init__"
-                                if (_rel2, _qname) not in _seen_ft:
-                                    _seen_ft.add((_rel2, _qname))
-                                    _fast_targets.append((_pf2, _qname))
-                            elif isinstance(_n2, (ast.FunctionDef, ast.AsyncFunctionDef)) and _n2.name in _callees:
-                                if (_rel2, _n2.name) not in _seen_ft:
-                                    _seen_ft.add((_rel2, _n2.name))
-                                    _fast_targets.append((_pf2, _n2.name))
+            _fast_targets = _ext_ft(root, baseline_output, prod_py)
             if _fast_targets and not baseline_timed_out and not require_unique_vs:
                 _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
                 for _pf, _fn_name in _fast_targets[:8]:
@@ -2622,6 +2601,11 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                             if not apply_patch:
                                 _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
                     _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+            _gf_res = _run_gf_fast(root, _fast_targets, prod_py, _run_cmd, _purge_pyc_for, apply_patch=apply_patch, git_prior=git_prior, ms_fn=ms)
+            if _gf_res is not None:
+                if _zygote_screener is not None:
+                    _zygote_screener.close()
+                return _gf_res
             if not baseline_timed_out and not require_unique_vs and len(py_files) <= 32:
                 try:
                     from canonical.runtime._zw_repograph_and_jit_kb_v1 import InstantJITKnowledgeEngine as _ZWRKB
@@ -2670,8 +2654,22 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                     if apply_patch: pf.write_text(rep["patched_source"], encoding="utf-8"); _purge_pyc_for(pf)
                     return {"repaired": True, "engine": "surgical_splice_mega_organ", "operator": rep["operator"], "function": sym, "patched_files": {str(pf.relative_to(root)): rep["patched_source"]}, "diff_lines": rep["diff_lines"], "version_space_size": rep["version_space_size"], "vs_behavioral_size": rep.get("vs_behavioral_size", 1), "vs_unique": rep.get("vs_unique", True), "discriminating_probe": rep.get("discriminating_probe"), "ochiai_localized": bool(ochiai_rows), "baseline_timed_out": baseline_timed_out, "git_prior_used": git_prior is not None, "habitation_profiled": idiom_profile is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
             if first_amb is not None:
+                if _zygote_screener is not None:
+                    _zygote_screener.close()
                 return first_amb
-        if py_files and len(py_files) <= 12:
+            _cegis_res = _run_cegis_eir(
+                root, _isolated_nodeids, _isolated_test_files, baseline_output, target_queue, _run_cmd, _purge_pyc_for,
+                instruction=instruction, use_issue_reproducer=use_issue_reproducer, use_neighbor_gate=use_neighbor_gate,
+                has_explicit_cmd=test_command is not None, extracted_repro_path=extracted_repro_path,
+                apply_patch=apply_patch, require_unique_vs=require_unique_vs, git_prior=git_prior, test_timeout_s=test_timeout_s, ms_fn=ms,
+            )
+            if _cegis_res is not None:
+                if _zygote_screener is not None:
+                    _zygote_screener.close()
+                return _cegis_res
+            if _zygote_screener is not None:
+                _zygote_screener.close()
+        if py_files and len(py_files) <= 48:
             tfs = [p for p in py_files if p.name.startswith("test_")]
             pfs = [p for p in py_files if not p.name.startswith("test_")]
             if pfs and tfs:
@@ -2695,6 +2693,9 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                         return {"repaired": True, "engine": "polyglot_repair", "operator": rp["operator"], "language": rp["language"], "patched_files": {str(f.relative_to(root)): rp["patched_source"]}, "elapsed_ms": ms()}
         return {"repaired": False, "engine": "unified_mega_organ_repair", "git_prior_used": git_prior is not None, "habitation_profiled": idiom_profile is not None, "elapsed_ms": ms()}
     finally:
+        if _zygote_screener is not None:
+            try: _zygote_screener.close()
+            except Exception: pass
         if extracted_repro_path is not None:
             try: extracted_repro_path.unlink(missing_ok=True)
             except Exception: pass

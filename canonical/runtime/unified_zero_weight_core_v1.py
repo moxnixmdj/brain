@@ -12213,7 +12213,7 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
 
                 oe = synthesize_arc_oe_program(
                     [(tp["input"], tp["output"]) for tp in train_pairs],
-                    budget_ms=120.0,
+                    budget_ms=400.0,
                 )
                 if oe is not None:
                     nm, fn_op, _ = oe
@@ -12223,6 +12223,8 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
                     out["backend"] = "oe_mitm"
             except Exception:
                 pass
+        if not out.get("solved_train") and not learn_macros:
+            return out
         if not out.get("solved_train"):
             res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
             out = {
@@ -30984,7 +30986,7 @@ def _attach_final_unification_bridges() -> None:
 
     if not hasattr(UnifiedZeroWeightCoreV1, "decide_osworld_overlay"):
         def _decide_osworld_overlay(self, state: Mapping[str, Any]) -> Dict[str, Any]:
-            from canonical.runtime.osworld_v21_app_policy_overlay_v2 import decide as osw_decide
+            from canonical.runtime.osworld_v21_app_policy_overlay_v5 import decide as osw_decide
 
             st = dict(state)
             if "instruction" not in st and st.get("goal"):
@@ -30992,6 +30994,136 @@ def _attach_final_unification_bridges() -> None:
             return dict(osw_decide(st))
 
         UnifiedZeroWeightCoreV1.decide_osworld_overlay = _decide_osworld_overlay
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_coact_computer_terminal"):
+        def _extract_rgb_ui_boxes(rgb_frame: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+            """Zero-weight structural CV UI region extractor from an RGB/pixel screen array."""
+            h = len(rgb_frame)
+            w = len(rgb_frame[0]) if h else 0
+            if not h or not w:
+                return []
+            # Quantize background color from screen corners/most-common border pixel
+            border_cols: Dict[Tuple[int, ...], int] = {}
+            for r in (0, h - 1):
+                for c in range(w):
+                    px = tuple(rgb_frame[r][c]) if isinstance(rgb_frame[r][c], (list, tuple)) else (int(rgb_frame[r][c]),)
+                    border_cols[px] = border_cols.get(px, 0) + 1
+            bg_px = max(border_cols, key=lambda k: border_cols[k])
+            vis = [[False] * w for _ in range(h)]
+            boxes: List[Dict[str, Any]] = []
+            for r in range(h):
+                for c in range(w):
+                    px = tuple(rgb_frame[r][c]) if isinstance(rgb_frame[r][c], (list, tuple)) else (int(rgb_frame[r][c]),)
+                    if px == bg_px or vis[r][c]:
+                        continue
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    r0 = r1 = r
+                    c0 = c1 = c
+                    qi = 0
+                    while qi < len(q):
+                        rr, cc = q[qi]
+                        qi += 1
+                        r0, r1 = min(r0, rr), max(r1, rr)
+                        c0, c1 = min(c0, cc), max(c1, cc)
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = rr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc]:
+                                npx = tuple(rgb_frame[nr][nc]) if isinstance(rgb_frame[nr][nc], (list, tuple)) else (int(rgb_frame[nr][nc]),)
+                                if npx != bg_px:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    area = len(q)
+                    if area >= 2:
+                        boxes.append({
+                            "id": f"cv_box_{len(boxes)}",
+                            "role": "button" if (c1 - c0 + 1) >= (r1 - r0 + 1) else "widget",
+                            "name": f"ui_region_{len(boxes)}",
+                            "bbox": [c0, r0, c1 + 1, r1 + 1],
+                            "area": area,
+                        })
+            return boxes
+
+        def _solve_coact_computer_terminal(
+            self,
+            goal_text: str,
+            *,
+            workspace: Union[str, Path] = ".",
+            argv: Optional[Sequence[str]] = None,
+            env_overrides: Optional[Dict[str, str]] = None,
+            a11y_nodes: Optional[Sequence[Dict[str, Any]]] = None,
+            rgb_frame: Optional[Sequence[Sequence[Any]]] = None,
+            ocr_tokens: Optional[Sequence[Dict[str, Any]]] = None,
+            osworld_state: Optional[Mapping[str, Any]] = None,
+            max_steps: int = 8,
+        ) -> Dict[str, Any]:
+            """CoAct-1 dual-channel orchestrator (`0` weights):
+            Channel 1 (Shell/JIT-CLI Programmer FIRST): `jit_closed_loop_terminal_execute` / `solve_terminal_agent_unified`.
+            Channel 2 (GUI/A11y/CV Operator SECOND): `osworld_v21_app_policy_overlay_v5` + `ground_ui_unified_horizon` + RGB CV boxes.
+            """
+            # Channel 1: Direct CLI / Shell execution with JIT `--help` + env/chmod repair
+            if argv:
+                from canonical.runtime.jit_domain_compiler_v1 import jit_closed_loop_terminal_execute
+                res_cli = jit_closed_loop_terminal_execute(
+                    list(argv),
+                    intent_text=goal_text,
+                    cwd=Path(workspace),
+                    env_overrides=env_overrides,
+                    max_repairs=max(2, min(int(max_steps), 6)),
+                )
+                if res_cli.get("ok"):
+                    return {"channel": "coact_programmer_cli", "solved": True, **res_cli}
+
+            # Channel 2a: Mechanical OSWorld v5 overlay when desktop state/a11y is supplied
+            if osworld_state is not None:
+                ov_res = self.decide_osworld_overlay({**dict(osworld_state), "instruction": goal_text})
+                acts = list(ov_res.get("actions") or [])
+                if acts and not all((isinstance(a, dict) and a.get("type") == "WAIT") for a in acts):
+                    return {"channel": "coact_osworld_v5", "solved": True, "overlay": ov_res, "weights": 0}
+
+            # Channel 2b: A11y / DOM grounding when UI nodes are supplied
+            if a11y_nodes:
+                ui_res = self.ground_ui_unified_horizon(goal_text, list(a11y_nodes))
+                if (ui_res.get("grounded") or {}).get("matched") or ui_res.get("aimed"):
+                    return {"channel": "coact_gui_grounding", "solved": True, "ui": ui_res, "weights": 0}
+
+            # Channel 2c: Zero-weight RGB structural CV boxes + OCR token binding when A11y is absent
+            if rgb_frame is not None:
+                cv_nodes = _extract_rgb_ui_boxes(rgb_frame)
+                for tok in (ocr_tokens or ()):
+                    if isinstance(tok, Mapping) and tok.get("text"):
+                        tb = tok.get("bbox")
+                        matched_box = None
+                        if isinstance(tb, (list, tuple)) and len(tb) == 4:
+                            tcx, tcy = (tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0
+                            for bx in cv_nodes:
+                                b = bx["bbox"]
+                                if b[0] <= tcx <= b[2] and b[1] <= tcy <= b[3]:
+                                    bx["name"] = str(tok["text"])
+                                    matched_box = bx
+                                    break
+                        if matched_box is None:
+                            cv_nodes.append({
+                                "id": f"ocr_{len(cv_nodes)}",
+                                "role": "button",
+                                "name": str(tok["text"]),
+                                "bbox": list(tb) if isinstance(tb, (list, tuple)) and len(tb) == 4 else [0, 0, 10, 10],
+                            })
+                if cv_nodes:
+                    ui_cv = self.ground_ui_unified_horizon(goal_text, cv_nodes)
+                    if (ui_cv.get("grounded") or {}).get("matched") or ui_cv.get("aimed"):
+                        return {"channel": "coact_cv_ocr_grounding", "solved": True, "cv_boxes": len(cv_nodes), "ui": ui_cv, "weights": 0}
+
+            # Channel 1b: Goal-driven terminal agent fallback (`UniversalComputerAgent` + `RealTerminalEnv`)
+            term_res = self.solve_terminal_agent_unified(workspace, goal_text, max_steps=max_steps)
+            return {
+                "channel": "coact_terminal_agent",
+                "solved": bool(term_res.get("solved") or term_res.get("ok")),
+                "terminal": term_res,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.solve_coact_computer_terminal = _solve_coact_computer_terminal
 
     if not hasattr(UnifiedZeroWeightCoreV1, "learn_demand_from_run"):
         def _learn_demand_from_run(
@@ -32179,6 +32311,97 @@ def _attach_final_unification_bridges() -> None:
             }
 
         UnifiedZeroWeightCoreV1.run_sleep_time_maintenance = _run_sleep_time_maintenance
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "discover_viking_context"):
+        def _discover_viking_context(
+            self,
+            query: str,
+            *,
+            level: int = 1,
+            top_k: int = 8,
+            model_path: str = "canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json",
+        ) -> Dict[str, Any]:
+            """Unified OpenViking L0/L1/L2 progressive discovery across compiled modules, docs & capabilities (0 weights)."""
+            import json as _json_ov
+            import re as _re_ov
+
+            q_toks = {t for t in _re_ov.findall(r"[a-z0-9_]{2,}", str(query or "").lower())}
+            lvl = max(0, min(2, int(level)))
+            k = max(1, min(32, int(top_k)))
+            mp = Path(model_path)
+            if not mp.is_file():
+                return {"query": query, "level": lvl, "hits": [], "weights": 0}
+            if not hasattr(self, "_viking_model_cache") or self._viking_model_cache is None:
+                raw = _json_ov.loads(mp.read_text(encoding="utf-8", errors="replace"))
+                rows: List[Tuple[str, str, str, str, set[str]]] = []
+                for cap in raw.get("capabilities", ()):
+                    nm = str(cap.get("id") or cap.get("name") or "")
+                    txt = f"{nm} {cap.get('summary', '')} {cap.get('module', '')}"
+                    rows.append((f"viking://capabilities/{nm}", "capability", nm, str(cap.get("module", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for mod in raw.get("source_index", ()):
+                    p_str = str(mod.get("path") or "")
+                    if not p_str:
+                        continue
+                    stem = Path(p_str).stem
+                    txt = f"{p_str} {mod.get('classification', '')} {' '.join(mod.get('symbols', ())[:8])}"
+                    rows.append((f"viking://modules/{stem}", "module", p_str, str(mod.get("classification", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for doc in raw.get("knowledge", ()):
+                    did = str(doc.get("id") or doc.get("path") or "")
+                    txt = f"{did} {doc.get('title', '')} {doc.get('summary', '')}"
+                    rows.append((f"viking://knowledge/{did}", "knowledge", did, str(doc.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for eng in raw.get("engines", ()):
+                    eid = str(eng.get("id") or eng.get("name") or "")
+                    if not eid:
+                        continue
+                    txt = f"{eid} {eng.get('kind', '')} {eng.get('module', '')} {eng.get('summary', '')}"
+                    rows.append((f"viking://engines/{eid}", "engine", eid, str(eng.get("module", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for hcap in raw.get("harvested_capabilities", ()):
+                    hid = str(hcap.get("id") or hcap.get("path") or "")
+                    if not hid:
+                        continue
+                    txt = f"{hid} {hcap.get('path', '')} {' '.join(hcap.get('triggers', ()))} {hcap.get('summary', '')}"
+                    rows.append((f"viking://harvested/{hid}", "harvested", hid, str(hcap.get("route") or hcap.get("path") or ""), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                for pcand in raw.get("promotion_candidates", ()):
+                    pid = str(pcand.get("id") or pcand.get("symbol") or pcand.get("path") or "")
+                    if not pid:
+                        continue
+                    txt = f"{pid} {pcand.get('path', '')} {pcand.get('symbol', '')} {pcand.get('reason', '')}"
+                    rows.append((f"viking://promotion/{pid}", "promotion", pid, str(pcand.get("path", "")), set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                promo_meta = raw.get("promotion")
+                if isinstance(promo_meta, dict) and promo_meta.get("source"):
+                    lp = Path(str(promo_meta["source"]))
+                    if not lp.is_file() and mp.parent.parent.parent.is_dir():
+                        lp = mp.parent.parent.parent / str(promo_meta["source"])
+                    if lp.is_file():
+                        try:
+                            ledger = _json_ov.loads(lp.read_text(encoding="utf-8", errors="replace"))
+                            for pcand in ledger.get("rows", ()):
+                                pid = str(pcand.get("id") or pcand.get("symbol") or pcand.get("module") or pcand.get("path") or "")
+                                if not pid:
+                                    continue
+                                mod_p = str(pcand.get("module") or pcand.get("path") or "")
+                                txt = f"{pid} {mod_p} {pcand.get('symbol', '')} {pcand.get('status', '')} {pcand.get('reason', '')}"
+                                rows.append((f"viking://promotion/{pid}", "promotion", pid, mod_p, set(_re_ov.findall(r"[a-z0-9_]{2,}", txt.lower()))))
+                        except Exception:
+                            pass
+                self._viking_model_cache = rows
+            scored: List[Tuple[int, str, str, str, str]] = []
+            for uri, kind, title, detail, toks in self._viking_model_cache:
+                ov = len(q_toks & toks)
+                if ov > 0:
+                    scored.append((ov, uri, kind, title, detail))
+            scored.sort(key=lambda t: (-t[0], t[1]))
+            hits: List[Dict[str, Any]] = []
+            for ov, uri, kind, title, detail in scored[:k]:
+                entry: Dict[str, Any] = {"uri": uri, "kind": kind, "score": ov, "l0": title}
+                if lvl >= 1:
+                    entry["l1"] = detail
+                if lvl >= 2 and kind == "module" and Path(title).is_file():
+                    entry["l2_head"] = "\n".join(Path(title).read_text(encoding="utf-8", errors="replace").splitlines()[:40])
+                hits.append(entry)
+            return {"query": query, "level": lvl, "total_indexed": len(self._viking_model_cache), "hits": hits, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.discover_viking_context = _discover_viking_context
 
 
 _attach_final_unification_bridges()

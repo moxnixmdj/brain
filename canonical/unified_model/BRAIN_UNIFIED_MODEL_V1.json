@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "1b31615caed326565460a019beee5fdb4f514dae0c3d1c2fbe6fad579d1834dc"
+  "value": "3275ac9b1641fc90858895f2432a5cca0f1bbd4595b20c39c443ac5614ed83df"
  },
  "engines": [
   {
@@ -39941,7 +39941,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "MinimalArc3Agent",
     "source_path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-    "source_sha256": "c0fbf3fada1716e008f8c00605b062e63688e4466e5f9c9219f5fd3d5d591958"
+    "source_sha256": "204f7252c021e0efdfe1a93ce5447d8a5132073ab3be710a80f4ef2188f568d4"
    },
    "summary": "Minimal object-centric ARC-AGI-3 transition world model + region extractor + action planner.",
    "triggers": [
@@ -47915,7 +47915,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/frames_that_cross_machines_v1.py",
-   "imported_by_count": 13,
+   "imported_by_count": 11,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/frames_that_cross_machines_v1.py",
    "sha256": "446bb7139ac83373df1866bca8e16dedb599cfd490489669d3ee01d0dde6cb1c",
@@ -51307,7 +51307,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/plans_compose_v1.py",
-   "imported_by_count": 4,
+   "imported_by_count": 3,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/plans_compose_v1.py",
    "sha256": "8fa79f7fe59211419eb4b612be8f05e4f113eab0f63172e8b71ee2053010e250",
@@ -52382,7 +52382,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/repair_where_the_suite_is_the_observable_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 0,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/repair_where_the_suite_is_the_observable_v1.py",
    "sha256": "a7e8ea8ab662a03bb3e2f607f33f92063f4078c444ecb6fbf7f49a1aead538f6",
@@ -52659,7 +52659,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/scan_retrieve_fetch_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 0,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/scan_retrieve_fetch_v1.py",
    "sha256": "08b60fb6c239ff6915d4af2185b5feee8f6474b085a73dc9f9b4f921703ffb0c",
@@ -89816,7 +89816,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4391e9be13b77526a087f9fedebbd0b99750abc8ec260ad02f6b014fb4937d5c",
+   "sha256": "dd30d1cf5d498c4cc29423bd8edab7cd4dd8d82fa0c2ac5d29314990c916cc00",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -90065,7 +90065,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "7df316d8186d0f3c5368898bda4c2b905b1918b1b88298c4d9e572c45d76c917",
+   "sha256": "d482139266c04f70191ae70bcc00a779b21d92932db72e5430da895b9456f1ed",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "zero",
@@ -90809,7 +90809,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "2242e7161fb39c1648ba3615e0ef77fc6f3f22341cfd7fbb546860fc0ae652a7",
+   "sha256": "e07060055528a18a73db8ef2d33eaf17ca87dfa77836244c3aa0019e7f73a8fd",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
    "triggers": [
     "harbor",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "1407e941c65499425ac919230334ca4a968ff10f4e38867954d28fc387f43c44"
+  "source_tree_digest": "a5fa831156c19a246debfbf67b464d94bf094e2093407dbcca176db017ea9d6b"
  },
  "research_index": [
   {
@@ -343371,7 +343371,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "c27564895c6357a0adbfe083c4653c78b30d3b0119e6aeceb44a63dda6f9cc95",
+   "sha256": "e2ac9c34ee875b66569a1fd034aa27ff6ff96af4ed8e043035bd1fa24161704c",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -343583,7 +343583,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "e72ccc2b9650daa3d78f86f3c5d7723a58603ecdd35b8cf02c5fafcd3f2404cf",
+   "sha256": "e5ef85339ec27da85979bda94fb91f78589e581f729f0552d0b573ace9242e3c",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 82,
    "symbols": [
@@ -346231,9 +346231,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "92f918ba32785c3e5b60ef0d4e66b86b9c2196635ff3b9428494de0eebae1b94",
+   "sha256": "07ff531293e630b57afb9e9af2295b4e5d036607c490a0c9bd8501036c402a9b",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 53,
+   "symbol_count": 56,
    "symbols": [
     "VSASkeletonAssociativeMemory",
     "_apply_cmap",
@@ -346247,18 +346247,18 @@
     "_extract_components",
     "_gravity_down_nonbg",
     "_gridset_digest",
+    "_induce_arcgraph_concentric_stripe_fold",
     "_induce_arcgraph_inverse_diff_vsa",
     "_induce_arcgraph_object_rank_ops",
     "_induce_arcgraph_object_relational",
     "_induce_arcgraph_raycast_or_spawn",
     "_induce_arcgraph_relational_anchor_move",
+    "_induce_arcgraph_relational_ilp",
+    "_induce_arcgraph_topology_physics",
     "_induce_arcgraph_vsa_object_recolor_map",
     "_induce_cell_tree_rule",
     "_induce_co_evolved_parser_program_projector",
-    "_induce_color_bijection",
-    "_induce_lattice_operators",
-    "_induce_mdl_single_task_solver",
-    "_induce_object_relational_summary"
+    "_induce_color_bijection"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -368531,7 +368531,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/epistemic_issue_reproducer_v1.py",
-   "sha256": "3a78809c31bc6fa228bdff28e74ea5d15d4057cd7b8cab08188b3b49ead8423e",
+   "sha256": "1c26dc3193b12aa9ac79971e761b39c23b2fc5d3050aadbcb10a55847914020f",
    "summary": "Zero-LLM, Zero-Weight Polyglot Epistemic Issue-to-Reproducer & Blind SWE Resolver (v1).",
    "symbol_count": 31,
    "symbols": [
@@ -423732,7 +423732,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4391e9be13b77526a087f9fedebbd0b99750abc8ec260ad02f6b014fb4937d5c",
+   "sha256": "dd30d1cf5d498c4cc29423bd8edab7cd4dd8d82fa0c2ac5d29314990c916cc00",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 63,
    "symbols": [
@@ -428706,7 +428706,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
-   "sha256": "7df316d8186d0f3c5368898bda4c2b905b1918b1b88298c4d9e572c45d76c917",
+   "sha256": "d482139266c04f70191ae70bcc00a779b21d92932db72e5430da895b9456f1ed",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 106,
    "symbols": [
@@ -428994,9 +428994,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "56924fafe88127d8a550f54eaec2a8a212a0b6cb7d7d6e6b67ed7ace17503486",
+   "sha256": "8e3de5e897de9fabca6d60397670915cffdf69a951f6299c1da8229554e474e9",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
-   "symbol_count": 91,
+   "symbol_count": 95,
    "symbols": [
     "CoWTestZygote",
     "GetafixASTMiner",
@@ -431801,10 +431801,11 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/container_swe_patch_solver_v1.py",
-   "sha256": "ed9115ff059859a1f922e7de1d4f596bb213683e48accc125818e1e49bc93056",
+   "sha256": "35626a4f4d5620484f3b0e2b0b65fb8fea41261acbd00b3f39f1240871ec066a",
    "summary": "Container-native zero-LLM Python SWE patch solver backed by ContainerExecBridge.",
-   "symbol_count": 10,
+   "symbol_count": 11,
    "symbols": [
+    "_arise_def_use_lines",
     "_count_pytest_failures",
     "_enclosing_function",
     "_extract_test_imported_symbols",
@@ -431817,6 +431818,7 @@
     "solve_python_with_container_bridge"
    ],
    "terms": {
+    "arise_def_use_lines": 1,
     "backed": 1,
     "container": 1,
     "container-native": 1,
@@ -433895,7 +433897,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
-   "sha256": "2242e7161fb39c1648ba3615e0ef77fc6f3f22341cfd7fbb546860fc0ae652a7",
+   "sha256": "e07060055528a18a73db8ef2d33eaf17ca87dfa77836244c3aa0019e7f73a8fd",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
    "symbol_count": 14,
    "symbols": [
@@ -435443,10 +435445,11 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-   "sha256": "c0fbf3fada1716e008f8c00605b062e63688e4466e5f9c9219f5fd3d5d591958",
+   "sha256": "204f7252c021e0efdfe1a93ce5447d8a5132073ab3be710a80f4ef2188f568d4",
    "summary": "Minimal Epistemic Core ARC-AGI-3 Agent v3 — Object-Centric Active Moore-Machine World Model.",
-   "symbol_count": 13,
+   "symbol_count": 14,
    "symbols": [
+    "ARC3PersistentHypothesisLedger",
     "GamePrior",
     "MinimalArc3Agent",
     "ObjectWorldModel",
@@ -435467,6 +435470,7 @@
     "analyze_tiled_cue_puzzle": 1,
     "arc-agi-3": 1,
     "arc3": 1,
+    "arc3persistenthypothesisledger": 1,
     "core": 1,
     "d4_transform_3x3": 1,
     "detect_broken_symmetry_mask": 1,
@@ -439556,7 +439560,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/slotted_versioned_egraph_v1.py",
-   "sha256": "422b43a2b217539e56cbec30763f37377dd061dd58a82bb49fde7542552a6122",
+   "sha256": "42ea2222031c7a979d4151e7fdebb130f56368c954d1226d6fb3beeee0ecee69",
    "summary": "Zero-Weight Slotted & Versioned E-Graph + SWE-RL Self-Play Morphism Engine.",
    "symbol_count": 17,
    "symbols": [

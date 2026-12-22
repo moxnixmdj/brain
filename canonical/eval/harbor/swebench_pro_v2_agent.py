@@ -479,14 +479,18 @@ def run_engine_on_tree(
             else:
                 from canonical.runtime.brain_unified_model_v1 import open_model
 
+                _hard_deadline = time.monotonic() + max(25.0, float(timeout_s) * 0.65)
+                _rem_budget = lambda: max(0.0, _hard_deadline - time.monotonic())
                 _model = open_model()
-                result = _model.solve(instruction[:40000], inputs=inputs, mode="EPISTEMIC")
+                _m_inputs = dict(inputs)
+                _m_inputs["timeout_s"] = min(float(timeout_s), 90.0)
+                result = _model.solve(instruction[:40000], inputs=_m_inputs, mode="EPISTEMIC")
                 # If the primary solver produced no edits on disk or in payload, run the zero-model
                 # UnifiedFastSpine (git-history MinimalSubtreeTransferStore + BM25 + ProducerLineage
                 # + InducedEditBasis + DualProgramSplicing + FastCoWVerifier).
                 _probe_edits = extract_engine_edits(result if isinstance(result, Mapping) else {})
                 _probe_diff = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits and _probe_diff == {"modified": [], "added": [], "removed": []}:
+                if not _probe_edits and _probe_diff == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 12.0:
                     try:
                         if hasattr(_model, "unified_fast_spine"):
                             _spine = _model.unified_fast_spine()
@@ -501,7 +505,7 @@ def run_engine_on_tree(
                             proposer_fn=proposer_fn,
                             apply_patch=False,
                             distill_store_path=distill_store_path,
-                            timeout_s=min(max(5.0, float(timeout_s) * 0.35), 90.0),
+                            timeout_s=min(max(5.0, _rem_budget() * 0.35), 60.0),
                         )
                         r_vp_diag = {
                             "loss_bucket": r_vp.get("loss_bucket"),
@@ -539,14 +543,14 @@ def run_engine_on_tree(
                 #  + instant continual compile-back).
                 _probe_edits2 = extract_engine_edits(result if isinstance(result, Mapping) else {})
                 _probe_diff2 = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits2 and _probe_diff2 == {"modified": [], "added": [], "removed": []}:
+                if not _probe_edits2 and _probe_diff2 == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 12.0:
                     try:
                         _fw = _model.unified_inverted_flywheel()
                         r_fw = _fw.solve_repo_task(
                             tree,
                             instruction[:40000],
                             apply_patch=False,
-                            timeout_s=min(float(timeout_s), 30.0),
+                            timeout_s=min(max(5.0, _rem_budget() * 0.30), 30.0),
                         )
                         if r_fw.get("solved") and r_fw.get("patched_files"):
                             fast_spine_fallback_used = True
@@ -567,7 +571,7 @@ def run_engine_on_tree(
                 # boundary guards + e-graph rewrites + version-space ranking + neighbor gate + polyglot).
                 _probe_edits3 = extract_engine_edits(result if isinstance(result, Mapping) else {})
                 _probe_diff3 = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits3 and _probe_diff3 == {"modified": [], "added": [], "removed": []}:
+                if not _probe_edits3 and _probe_diff3 == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 12.0:
                     try:
                         from canonical.runtime.unified_zero_weight_core_v1 import (
                             UnifiedZeroWeightCoreV1,
@@ -580,6 +584,7 @@ def run_engine_on_tree(
                             instruction[:40000],
                             apply_patch=False,
                             use_neighbor_gate=True,
+                            test_timeout_s=min(6.0, max(2.0, _rem_budget() * 0.08)),
                         )
                         if r_zw.get("repaired") and r_zw.get("patched_files"):
                             _pf_zw = dict(r_zw.get("patched_files") or {})
@@ -594,7 +599,7 @@ def run_engine_on_tree(
                                     f"via {r_zw.get('engine')}"
                                 ),
                             }
-                        else:
+                        elif _rem_budget() >= 10.0:
                             # Phase BA5: Final escalation to the unified thinking capability router
                             # (skip_open_model=True to avoid duplicating Stage 1).
                             r_ba = _zw_core.solve_task_unified(
@@ -605,7 +610,7 @@ def run_engine_on_tree(
                                     "apply": False,
                                     "skip_open_model": True,
                                 },
-                                time_budget_s=min(float(timeout_s), 30.0),
+                                time_budget_s=min(_rem_budget() * 0.5, 30.0),
                             )
                             _ba_ans = r_ba.get("answer") if isinstance(r_ba.get("answer"), Mapping) else {}
                             if r_ba.get("solved") and _ba_ans.get("patched_files"):
@@ -623,7 +628,7 @@ def run_engine_on_tree(
                         pass
                     _probe_edits3b = extract_engine_edits(result if isinstance(result, Mapping) else {})
                     _probe_diff3b = diff_trees(before, snapshot_tree(tree))
-                    if not _probe_edits3b and _probe_diff3b == {"modified": [], "added": [], "removed": []}:
+                    if not _probe_edits3b and _probe_diff3b == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 10.0:
                         if (tree / "package.json").is_file():
                             try:
                                 from canonical.runtime.multilang_causal_swe_engine_v1 import (
@@ -647,7 +652,7 @@ def run_engine_on_tree(
                                 pass
                     _probe_edits3c = extract_engine_edits(result if isinstance(result, Mapping) else {})
                     _probe_diff3c = diff_trees(before, snapshot_tree(tree))
-                    if not _probe_edits3c and _probe_diff3c == {"modified": [], "added": [], "removed": []}:
+                    if not _probe_edits3c and _probe_diff3c == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 10.0:
                         try:
                             from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _zw_bm25
                             from canonical.runtime.zero_weight_swe_v1 import (
@@ -657,8 +662,10 @@ def run_engine_on_tree(
 
                             _py_tests = sorted(
                                 p.relative_to(tree).as_posix()
-                                for p in tree.rglob("test_*.py")
-                                if ".git" not in p.parts and "node_modules" not in p.parts
+                                for p in tree.rglob("*.py")
+                                if ".git" not in p.parts
+                                and "node_modules" not in p.parts
+                                and (p.name.startswith("test_") or p.name.endswith("_test.py") or "/tests/" in p.as_posix())
                             )[:500]
                             _ranked_t: list[str] = []
                             try:
@@ -678,9 +685,10 @@ def run_engine_on_tree(
                             if not _ranked_t:
                                 _ranked_t = _py_tests[:3]
                             _fail_t: str | None = None
+                            _fail_tb_txt = ""
                             for _tc in _ranked_t[:3]:
                                 _tp = subprocess.run(
-                                    [sys.executable, "-m", "pytest", "-q", _tc],
+                                    [sys.executable, "-m", "pytest", "-q", "--tb=short", _tc],
                                     cwd=str(tree),
                                     capture_output=True,
                                     text=True,
@@ -688,6 +696,7 @@ def run_engine_on_tree(
                                 )
                                 if _tp.returncode == 1:
                                     _fail_t = _tc
+                                    _fail_tb_txt = f"{_tp.stdout}\n{_tp.stderr}"
                                     break
                             if _fail_t is not None:
                                 _py_srcs = sorted(
@@ -695,7 +704,22 @@ def run_engine_on_tree(
                                     for p in tree.rglob("*.py")
                                     if ".git" not in p.parts and not p.name.startswith("test_") and "/tests/" not in p.as_posix()
                                 )[:2000]
+                                _tb_lines_a: dict[str, set[int]] = {}
                                 _ranked_s: list[str] = []
+                                _tree_res = tree.resolve()
+                                for _m_tb in re.finditer(r"^([^\s:]+\.py):(\d+):", _fail_tb_txt, re.MULTILINE):
+                                    _fp_tb = pathlib.Path(_m_tb.group(1))
+                                    if not _fp_tb.is_absolute():
+                                        _fp_tb = tree / _fp_tb
+                                    try:
+                                        _rel_tb = _fp_tb.resolve().relative_to(_tree_res).as_posix()
+                                    except ValueError:
+                                        continue
+                                    if _rel_tb in _py_srcs:
+                                        if _rel_tb not in _tb_lines_a:
+                                            _tb_lines_a[_rel_tb] = set()
+                                            _ranked_s.append(_rel_tb)
+                                        _tb_lines_a[_rel_tb].add(int(_m_tb.group(2)))
                                 try:
                                     if _py_srcs and hasattr(_zw_bm25, "rank"):
                                         _rs_bm = _zw_bm25.rank(
@@ -703,55 +727,99 @@ def run_engine_on_tree(
                                             [{"title": _p.replace("/", " ").replace("_", " "), "snippet": _p} for _p in _py_srcs],
                                             limit=5,
                                         )
-                                        _ranked_s = [
-                                            _py_srcs[int(_rc["original_index"])]
-                                            for _rc in (_rs_bm.get("ranked_candidates") or [])
-                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int)
-                                        ]
+                                        for _rc in (_rs_bm.get("ranked_candidates") or []):
+                                            if isinstance(_rc, dict) and isinstance(_rc.get("original_index"), int):
+                                                _p_bm = _py_srcs[int(_rc["original_index"])]
+                                                if _p_bm not in _ranked_s:
+                                                    _ranked_s.append(_p_bm)
                                 except Exception:
-                                    _ranked_s = []
+                                    pass
                                 if not _ranked_s:
                                     _ranked_s = _py_srcs[:3]
-                                _rg = _ZWSymGraph.from_directory(str(tree))
+                                _rg = _ZWSymGraph.from_directory(str(tree), max_files=400)
                                 _miner = _ZWMiner()
-                                for _cf in _ranked_s[:3]:
-                                    _cf_path = tree / str(_cf)
-                                    if not _cf_path.is_file():
-                                        continue
-                                    _orig_cf = _cf_path.read_text(encoding="utf-8", errors="replace")
-                                    for _cand_src, _rule_desc, _ in _miner.generate_candidates(_orig_cf, repo=_rg, max_candidates=24):
-                                        _passed_zw = False
-                                        try:
-                                            _cf_path.write_text(_cand_src, encoding="utf-8")
-                                            _rp = subprocess.run(
-                                                [sys.executable, "-m", "pytest", "-q", _fail_t],
-                                                cwd=str(tree),
-                                                capture_output=True,
-                                                text=True,
-                                                timeout=8,
-                                            )
-                                            _passed_zw = (_rp.returncode == 0)
-                                        except Exception:
+                                _zw_zygote = None
+                                _zw_fail_node = ""
+                                _m_fnid = re.search(r"^(?:FAILED|ERROR)\s+([^\s:]+\.py(?:::[^\s]+)?)", _fail_tb_txt, re.M)
+                                if _m_fnid:
+                                    _zw_fail_node = _m_fnid.group(1).strip()
+                                if _zw_fail_node:
+                                    try:
+                                        from canonical.swe_kernel.reverse_tomography_algebra_v1 import PytestZygoteScreener as _HarborZygote
+                                        _hz = _HarborZygote(tree, os.environ)
+                                        if _hz.start():
+                                            _zw_zygote = _hz
+                                    except Exception:
+                                        _zw_zygote = None
+                                try:
+                                    for _cf in _ranked_s[:4]:
+                                        _cf_path = tree / str(_cf)
+                                        if not _cf_path.is_file():
+                                            continue
+                                        _orig_cf = _cf_path.read_text(encoding="utf-8", errors="replace")
+                                        _tl_a = sorted(_tb_lines_a[_cf]) if _cf in _tb_lines_a else None
+                                        for _cand_src, _rule_desc, _ in _miner.generate_candidates(_orig_cf, target_lines=_tl_a, repo=_rg, max_candidates=64):
                                             _passed_zw = False
-                                        finally:
-                                            _cf_path.write_text(_orig_cf, encoding="utf-8")
-                                        if _passed_zw:
-                                            _pf_zwf = {str(_cf): _cand_src}
-                                            result = {
-                                                "status": f"ZERO_WEIGHT_SWE__{_rule_desc}",
-                                                "pass": True,
-                                                "patch": _pf_zwf,
-                                                "patched_files": _pf_zwf,
-                                                "explanation": f"zero_weight_swe_v1 verified fix via {_rule_desc}",
-                                            }
+                                            if _zw_zygote is not None and _zw_fail_node:
+                                                try:
+                                                    _zr = _zw_zygote.screen(str(_cf), _cand_src, _zw_fail_node, _fail_t, timeout_s=6)
+                                                    if _zr is False:
+                                                        continue
+                                                    if _zr is True:
+                                                        _passed_zw = True
+                                                except Exception:
+                                                    _passed_zw = False
+                                            if not _passed_zw:
+                                                try:
+                                                    _cf_path.write_text(_cand_src, encoding="utf-8")
+                                                    _rp = subprocess.run(
+                                                        [sys.executable, "-B", "-m", "pytest", "-q", _fail_t],
+                                                        cwd=str(tree),
+                                                        capture_output=True,
+                                                        text=True,
+                                                        timeout=8,
+                                                    )
+                                                    _passed_zw = (_rp.returncode == 0)
+                                                except Exception:
+                                                    _passed_zw = False
+                                                finally:
+                                                    _cf_path.write_text(_orig_cf, encoding="utf-8")
+                                            else:
+                                                # Confirm full failing test file in clean subprocess
+                                                try:
+                                                    _cf_path.write_text(_cand_src, encoding="utf-8")
+                                                    _rp = subprocess.run(
+                                                        [sys.executable, "-B", "-m", "pytest", "-q", _fail_t],
+                                                        cwd=str(tree),
+                                                        capture_output=True,
+                                                        text=True,
+                                                        timeout=8,
+                                                    )
+                                                    _passed_zw = (_rp.returncode == 0)
+                                                except Exception:
+                                                    _passed_zw = False
+                                                finally:
+                                                    _cf_path.write_text(_orig_cf, encoding="utf-8")
+                                            if _passed_zw:
+                                                _pf_zwf = {str(_cf): _cand_src}
+                                                result = {
+                                                    "status": f"ZERO_WEIGHT_SWE__{_rule_desc}",
+                                                    "pass": True,
+                                                    "patch": _pf_zwf,
+                                                    "patched_files": _pf_zwf,
+                                                    "explanation": f"zero_weight_swe_v1 verified fix via {_rule_desc}",
+                                                }
+                                                break
+                                        if isinstance(result, Mapping) and result.get("pass"):
                                             break
-                                    if isinstance(result, Mapping) and result.get("pass"):
-                                        break
+                                finally:
+                                    if _zw_zygote is not None:
+                                        _zw_zygote.close()
                         except Exception:
                             pass
                     _probe_edits3d = extract_engine_edits(result if isinstance(result, Mapping) else {})
                     _probe_diff3d = diff_trees(before, snapshot_tree(tree))
-                    if not _probe_edits3d and _probe_diff3d == {"modified": [], "added": [], "removed": []}:
+                    if not _probe_edits3d and _probe_diff3d == {"modified": [], "added": [], "removed": []} and _rem_budget() >= 10.0:
                         try:
                             from canonical.runtime.bound_capabilities import objective_relevance_bm25 as _cf_bm25
                             from canonical.runtime.bound_capabilities import python_counterfactual_spec_repair_v1 as _cf_spec
@@ -1045,25 +1113,37 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
         return None
 
     async def run(self, instruction: str, environment: Any, context: Any) -> None:
-        report = await self._run_trial(instruction, environment)
+        report: dict[str, Any] = {"status": "HARNESS_ERROR", "error": "INTERRUPTED_BEFORE_REPORT", "weights": 0}
         try:
-            (self.logs_dir / "causal_engine_report.json").write_text(
-                json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
-            )
-        except OSError:
-            pass
-        if context is not None:
-            context.cost_usd = 0.0
-            context.n_input_tokens = 0
-            context.n_output_tokens = 0
-            context.n_cache_tokens = 0
-            context.metadata = {
-                "causal_engine": {
-                    k: v
-                    for k, v in report.items()
-                    if k not in {"changed"}
-                }
+            report = await self._run_trial(instruction, environment)
+        except BaseException as exc:
+            report = {
+                "status": "HARNESS_ERROR",
+                "error": f"{type(exc).__name__}: {exc}"[:400],
+                "weights": 0,
             }
+            if not isinstance(exc, Exception):
+                raise
+        finally:
+            try:
+                self.logs_dir.mkdir(parents=True, exist_ok=True)
+                (self.logs_dir / "causal_engine_report.json").write_text(
+                    json.dumps(report, indent=2, sort_keys=True), encoding="utf-8"
+                )
+            except OSError:
+                pass
+            if context is not None:
+                context.cost_usd = 0.0
+                context.n_input_tokens = 0
+                context.n_output_tokens = 0
+                context.n_cache_tokens = 0
+                context.metadata = {
+                    "causal_engine": {
+                        k: v
+                        for k, v in report.items()
+                        if k not in {"changed"}
+                    }
+                }
 
     async def _run_trial(self, instruction: str, environment: Any) -> dict[str, Any]:  # pragma: no cover
         t0 = time.monotonic()
@@ -1141,6 +1221,7 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
             )
 
             def _run_with_bridge() -> dict[str, Any]:
+                rem_trial = max(60.0, float(self.agent_timeout_s) - (time.monotonic() - t0) - 90.0)
                 with _ce_bridge.activate_bridge(bridge):
                     return run_engine_on_tree(
                         tree,
@@ -1148,7 +1229,7 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
                         store_path=self.store_path,
                         memory_path=self.memory_path,
                         ablate_store=self.ablate_store,
-                        timeout_s=self.agent_timeout_s,
+                        timeout_s=rem_trial,
                         proposer_fn=self.proposer_fn,
                         distill_store_path=self.distill_store_path,
                     )

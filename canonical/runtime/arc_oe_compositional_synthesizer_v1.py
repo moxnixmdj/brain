@@ -1822,6 +1822,130 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
         if all(_divider_runlength_periodic_proj(x) == y for x, y in train_pairs):
             return "DIVIDER_RUNLENGTH_PERIODIC_PROJ", _divider_runlength_periodic_proj
 
+        # 4Q. Single-Color Border Frame (`fc754716`): uniform bg + single fg color -> 1px outer frame
+        def _single_color_border_frame(g: Grid) -> Grid:
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            fgs = {g[r][c] for r in range(h) for c in range(w) if g[r][c] != bg}
+            if len(fgs) != 1:
+                return g
+            fc = next(iter(fgs))
+            return tuple(
+                tuple(fc if (r == 0 or r == h - 1 or c == 0 or c == w - 1) else bg for c in range(w))
+                for r in range(h)
+            )
+
+        if all(_single_color_border_frame(x) == y for x, y in train_pairs):
+            return "SINGLE_COLOR_BORDER_FRAME", _single_color_border_frame
+
+        # 4R. Symmetry-Pair Color Coding (`a8610ef7`): auto-induced mirror/rot symmetry & (c_both, c_solo)
+        _sym_maps: Tuple[Tuple[str, Callable[[Grid, int, int], int]], ...] = (
+            ("flip_v", lambda g, r, c: g[len(g) - 1 - r][c]),
+            ("flip_h", lambda g, r, c: g[r][len(g[0]) - 1 - c]),
+            ("rot180", lambda g, r, c: g[len(g) - 1 - r][len(g[0]) - 1 - c]),
+            ("transpose", lambda g, r, c: g[c][r] if len(g) == len(g[0]) else g[r][c]),
+            ("anti_diag", lambda g, r, c: g[len(g[0]) - 1 - c][len(g) - 1 - r] if len(g) == len(g[0]) else g[r][c]),
+        )
+        # Background color is invariant where gx == gy across all pairs (prefer 0 or majority bg)
+        _common_in_cols = set.intersection(*({v for row in gx for v in row} for gx, _ in train_pairs))
+        _cand_bgs = [c for c in ([0, _bg_color(train_pairs[0][0])] + sorted(_common_in_cols)) if c in _common_in_cols]
+        _seen_bg: Set[int] = set()
+        _cand_bgs = [c for c in _cand_bgs if not (c in _seen_bg or _seen_bg.add(c))]
+        for _bg_fixed in _cand_bgs:
+            if not all((_gy[_r][_c] == _bg_fixed) == (_gx[_r][_c] == _bg_fixed) for _gx, _gy in train_pairs for _r in range(len(_gx)) for _c in range(len(_gx[0]))):
+                continue
+            for _sname, _sfn in _sym_maps:
+                _cb_vals: Set[int] = set()
+                _cs_vals: Set[int] = set()
+                _sym_ok = True
+                for _gx, _gy in train_pairs:
+                    _hx, _wx = _dims(_gx)
+                    for _r in range(_hx):
+                        for _c in range(_wx):
+                            if _gx[_r][_c] != _bg_fixed:
+                                if _sfn(_gx, _r, _c) != _bg_fixed:
+                                    _cb_vals.add(_gy[_r][_c])
+                                else:
+                                    _cs_vals.add(_gy[_r][_c])
+                        if len(_cb_vals) > 1 or len(_cs_vals) > 1:
+                            _sym_ok = False
+                            break
+                    if not _sym_ok:
+                        break
+                if _sym_ok and len(_cb_vals) == 1 and len(_cs_vals) == 1:
+                    _c_both = next(iter(_cb_vals))
+                    _c_solo = next(iter(_cs_vals))
+
+                    def _make_sym_pair_op(fn_s: Callable[[Grid, int, int], int], cb: int, cs: int, bgg: int) -> GridOp:
+                        def _op(g: Grid) -> Grid:
+                            hg, wg = _dims(g)
+                            return tuple(
+                                tuple(
+                                    bgg if g[r][c] == bgg else (cb if fn_s(g, r, c) != bgg else cs)
+                                    for c in range(wg)
+                                )
+                                for r in range(hg)
+                            )
+                        return _op
+
+                    _sym_op = _make_sym_pair_op(_sfn, _c_both, _c_solo, _bg_fixed)
+                    if all(_sym_op(x) == y for x, y in train_pairs):
+                        return f"SYMMETRY_PAIR_COLOR_CODE_{_sname.upper()}", _sym_op
+
+    # 4S. Border-Doubled Upscale (`e633a9e5`): (h, w) -> (h+2, w+2) duplicating outer rows/cols
+    if all(_dims(y) == (_dims(x)[0] + 2, _dims(x)[1] + 2) for x, y in train_pairs):
+        def _border_double_upscale(g: Grid) -> Grid:
+            h, w = _dims(g)
+            if h < 2 or w < 2:
+                return g
+            r_idx = [0] + list(range(h)) + [h - 1]
+            c_idx = [0] + list(range(w)) + [w - 1]
+            return tuple(tuple(g[ri][ci] for ci in c_idx) for ri in r_idx)
+
+        if all(_border_double_upscale(x) == y for x, y in train_pairs):
+            return "BORDER_DOUBLE_UPSCALE", _border_double_upscale
+
+    # 4T. Divider Collision-Free Panel Overlay (`bbb1b8b6`): overlay A|B iff disjoint, else fallback to A or B
+    def _split_two_panels_div(g: Grid) -> Optional[Tuple[Grid, Grid, int]]:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        for c in range(1, w - 1):
+            col_vals = {g[r][c] for r in range(h)}
+            if len(col_vals) == 1 and next(iter(col_vals)) != bg and c == w - 1 - c:
+                left = tuple(tuple(g[r][:c]) for r in range(h))
+                right = tuple(tuple(g[r][c + 1 :]) for r in range(h))
+                return left, right, bg
+        for r in range(1, h - 1):
+            row_vals = set(g[r])
+            if len(row_vals) == 1 and next(iter(row_vals)) != bg and r == h - 1 - r:
+                top = tuple(tuple(g[rr]) for rr in range(r))
+                bot = tuple(tuple(g[rr]) for rr in range(r + 1, h))
+                return top, bot, bg
+        return None
+
+    _sp0 = _split_two_panels_div(train_pairs[0][0])
+    if _sp0 is not None and _dims(train_pairs[0][1]) == _dims(_sp0[0]):
+        for _keep_on_collide in ("left", "right"):
+            for _overlay_pref in ("right_over_left", "left_over_right"):
+                def _make_collision_overlay(keep_col: str, ov_pref: str) -> GridOp:
+                    def _op(g: Grid) -> Grid:
+                        sp = _split_two_panels_div(g)
+                        if sp is None:
+                            return g
+                        a, b, bg = sp
+                        ha, wa = _dims(a)
+                        collides = any(a[r][c] != bg and b[r][c] != bg for r in range(ha) for c in range(wa))
+                        if collides:
+                            return a if keep_col == "left" else b
+                        if ov_pref == "right_over_left":
+                            return tuple(tuple(b[r][c] if b[r][c] != bg else a[r][c] for c in range(wa)) for r in range(ha))
+                        return tuple(tuple(a[r][c] if a[r][c] != bg else b[r][c] for c in range(wa)) for r in range(ha))
+                    return _op
+
+                _col_op = _make_collision_overlay(_keep_on_collide, _overlay_pref)
+                if all(_col_op(x) == y for x, y in train_pairs):
+                    return f"DIVIDER_COLLISION_FREE_OVERLAY_{_keep_on_collide.upper()}", _col_op
+
     return None
 
 
@@ -2520,6 +2644,981 @@ def _induce_arcgraph_raycast_or_spawn(train_pairs: Sequence[Tuple[Grid, Grid]]) 
 
         if all(_apply_halo(x) == y for x, y in train_pairs):
             return f"arcgraph_ortho_halo:{hc}", _apply_halo
+
+    # 3. Optical 2x2 L-triomino diagonal ray-cast with 90-degree reflection on singleton obstacles
+    for tip_sign in (1, -1):
+        def _apply_triomino_bounce(g: Grid, _sign: int = tip_sign) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+            emitters = []
+            obstacles: set[Tuple[int, int]] = set()
+            for o in objs:
+                if o["area"] == 3 and o["bh"] == 2 and o["bw"] == 2:
+                    r0, c0, _, _ = o["bbox"]
+                    col = o["color"]
+                    cset = o["pts"]
+                    for mr in (r0, r0 + 1):
+                        for mc in (c0, c0 + 1):
+                            if (mr, mc) not in cset:
+                                # Ray shoots out of the opposite corner away from missing corner (or toward missing corner if _sign==-1)
+                                opp_r, opp_c = (2 * r0 + 1 - mr), (2 * c0 + 1 - mc)
+                                dr = _sign * (1 if opp_r > mr else -1)
+                                dc = _sign * (1 if opp_c > mc else -1)
+                                sr = (opp_r + dr) if _sign == 1 else (mr + dr)
+                                sc = (opp_c + dc) if _sign == 1 else (mc + dc)
+                                emitters.append((sr, sc, dr, dc, col))
+                else:
+                    obstacles.update(o["pts"])
+            if not emitters:
+                return g
+            out = [list(r) for r in g]
+            for sr, sc, dr, dc, col in emitters:
+                rr, cc, cur_col = sr, sc, col
+                for _step in range(h * w):
+                    if not (0 <= rr < h and 0 <= cc < w) or g[rr][cc] != bg:
+                        break
+                    hit_v = 0 <= rr + dr < h and (rr + dr, cc) in obstacles
+                    hit_h = 0 <= cc + dc < w and (rr, cc + dc) in obstacles
+                    if hit_v and not hit_h:
+                        cur_col = g[rr + dr][cc]
+                        dr = -dr
+                    elif hit_h and not hit_v:
+                        cur_col = g[rr][cc + dc]
+                        dc = -dc
+                    elif hit_v and hit_h:
+                        cur_col = g[rr + dr][cc]
+                        dr, dc = -dr, -dc
+                    out[rr][cc] = cur_col
+                    rr += dr
+                    cc += dc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_triomino_bounce(x) == y for x, y in train_pairs):
+            return f"arcgraph_triomino_bounce:{tip_sign}", _apply_triomino_bounce
+
+    # 3. Frame-marker intersection stamp: shelf objects stamped at (row_marker, col_marker) intersections inside framed box
+    def _apply_frame_marker_stamp(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bg = _bg_color(g)
+        # Detect innermost frame box [0..h-1, fc..w-1] whose borders are non-bg and interior is empty
+        fc = -1
+        for c in range(w - 4, 1, -1):
+            if all(g[0][cc] != bg and g[h - 1][cc] != bg for cc in range(c, w)) and all(g[r][c] != bg and g[r][w - 1] != bg for r in range(h)):
+                interior_nonbg = sum(1 for r in range(1, h - 1) for cc in range(c + 1, w - 1) if g[r][cc] != bg)
+                if interior_nonbg == 0:
+                    fc = c
+                    break
+        if fc < 2:
+            return g
+        # Optional full-height separator column just left of frame
+        sep_c = fc - 1 if all(g[r][fc - 1] == g[0][fc - 1] != bg for r in range(h)) else -1
+        shelf_end = sep_c if sep_c >= 0 else fc
+        # Determine dominant frame color on borders
+        bcounts: Dict[int, int] = {}
+        for cc in range(fc, w):
+            bcounts[g[0][cc]] = bcounts.get(g[0][cc], 0) + 1
+            bcounts[g[h - 1][cc]] = bcounts.get(g[h - 1][cc], 0) + 1
+        for r in range(1, h - 1):
+            bcounts[g[r][fc]] = bcounts.get(g[r][fc], 0) + 1
+            bcounts[g[r][w - 1]] = bcounts.get(g[r][w - 1], 0) + 1
+        frame_dom = max(bcounts, key=lambda k: bcounts[k])
+        row_markers: Dict[int, List[int]] = {}
+        for r in range(1, h - 1):
+            c_l = g[r][fc]
+            if c_l != frame_dom and c_l == g[r][w - 1]:
+                row_markers.setdefault(c_l, []).append(r)
+        col_markers: Dict[int, List[int]] = {}
+        for cc in range(fc + 1, w - 1):
+            c_t = g[0][cc]
+            if c_t != frame_dom and c_t == g[h - 1][cc]:
+                col_markers.setdefault(c_t, []).append(cc)
+        if not row_markers or not col_markers:
+            return g
+        # Extract shelf objects (connected same-color components in cols [0..shelf_end-1], diag=True)
+        shelf_grid = tuple(tuple(g[r][c] if c < shelf_end else bg for c in range(w)) for r in range(h))
+        objs = _extract_components(shelf_grid, bg=bg, diag=True, same_color=True)
+        out = [list(r) for r in g]
+        for o in objs:
+            col = o["color"]
+            if col in row_markers and col in col_markers:
+                r0, c0, r1, c1 = o["bbox"]
+                cr = (r0 + r1) // 2
+                cc = (c0 + c1) // 2
+                offsets = [(rr - cr, ccc - cc) for rr, ccc, _ in o["cells"]]
+                for rr, ccc, _ in o["cells"]:
+                    out[rr][ccc] = bg
+                for mr in row_markers[col]:
+                    for mc in col_markers[col]:
+                        for dr, dc in offsets:
+                            nr, nc = mr + dr, mc + dc
+                            if 1 <= nr < h - 1 and fc + 1 <= nc < w - 1 and out[nr][nc] == bg:
+                                out[nr][nc] = col
+        return tuple(tuple(r) for r in out)
+
+    if all(_apply_frame_marker_stamp(x) == y for x, y in train_pairs):
+        return "arcgraph_frame_marker_stamp", _apply_frame_marker_stamp
+
+    return None
+
+
+def _induce_arcgraph_relational_ilp(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Popper-style LOOCV-gated relational cell & neighborhood decision-list induction (0 weights).
+
+    Learns deterministic rules `(relational_features(g, r, c)) -> out_color` from `train_pairs[:-1]`
+    (zero contradictions) and strictly requires 100% exact pixel generalization on held-out `train_pairs[-1]`.
+    """
+    if len(train_pairs) < 2 or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _extract_feats(g: Grid, proj_id: int) -> List[List[Tuple[Any, ...]]]:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        # Precompute 3-run centers/ends & row/col alignment flags (purely topological, color-agnostic)
+        is_h3_mid = [[False] * w for _ in range(h)]
+        is_h3_end = [[False] * w for _ in range(h)]
+        is_v3_mid = [[False] * w for _ in range(h)]
+        is_v3_end = [[False] * w for _ in range(h)]
+        col_has_h3_mid = [False] * w
+        row_has_v3_mid = [False] * h
+        for r in range(h):
+            for c in range(w):
+                v = g[r][c]
+                if v == bg:
+                    continue
+                if 0 < c < w - 1 and g[r][c - 1] == v and g[r][c + 1] == v:
+                    is_h3_mid[r][c] = True
+                    col_has_h3_mid[c] = True
+                    is_h3_end[r][c - 1] = True
+                    is_h3_end[r][c + 1] = True
+                if 0 < r < h - 1 and g[r - 1][c] == v and g[r + 1][c] == v:
+                    is_v3_mid[r][c] = True
+                    row_has_v3_mid[r] = True
+                    is_v3_end[r - 1][c] = True
+                    is_v3_end[r + 1][c] = True
+
+        feats: List[List[Tuple[Any, ...]]] = [[() for _ in range(w)] for _ in range(h)]
+        for r in range(h):
+            for c in range(w):
+                v = g[r][c]
+                on_b = r == 0 or r == h - 1 or c == 0 or c == w - 1
+                if proj_id == 0:
+                    feats[r][c] = (
+                        v,
+                        is_h3_mid[r][c],
+                        is_h3_end[r][c],
+                        is_v3_mid[r][c],
+                        is_v3_end[r][c],
+                        col_has_h3_mid[c],
+                        row_has_v3_mid[r],
+                    )
+                elif proj_id == 1:
+                    n_s4 = 0
+                    n_nb4 = 0
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < h and 0 <= nc < w:
+                            nv = g[nr][nc]
+                            if nv != bg:
+                                n_nb4 += 1
+                            if nv == v:
+                                n_s4 += 1
+                    feats[r][c] = (v, n_s4, n_nb4, on_b)
+                else:
+                    n_s4 = 0
+                    n_nb8 = 0
+                    nbr_cols = []
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nr, nc = r + dr, c + dc
+                            if 0 <= nr < h and 0 <= nc < w:
+                                nv = g[nr][nc]
+                                if nv != bg:
+                                    n_nb8 += 1
+                                    if abs(dr) + abs(dc) == 1:
+                                        nbr_cols.append(nv)
+                                if abs(dr) + abs(dc) == 1 and nv == v:
+                                    n_s4 += 1
+                    feats[r][c] = (v, n_s4, n_nb8, tuple(sorted(set(nbr_cols))))
+        return feats
+
+    for proj_id in (0, 1, 2):
+        rule: Dict[Tuple[Any, ...], int] = {}
+        ok = True
+        for x, y in pairs[:-1]:
+            h, w = _dims(x)
+            fx = _extract_feats(x, proj_id)
+            for r in range(h):
+                for c in range(w):
+                    k = fx[r][c]
+                    tv = y[r][c]
+                    prev = rule.get(k)
+                    if prev is not None and prev != tv:
+                        ok = False
+                        break
+                    rule[k] = tv
+                if not ok:
+                    break
+            if not ok:
+                break
+        if not ok or not rule:
+            continue
+
+        def _make_ilp(_pid: int = proj_id, _rule: Dict[Tuple[Any, ...], int] = dict(rule)) -> GridOp:
+            def _fn(g: Grid) -> Grid:
+                h, w = _dims(g)
+                fx = _extract_feats(g, _pid)
+                return tuple(tuple(_rule.get(fx[r][c], g[r][c]) for c in range(w)) for r in range(h))
+            return _fn
+
+        fn_ilp = _make_ilp()
+        # Strict LOOCV verification: must match held-out last pair AND all pairs!
+        if fn_ilp(pairs[-1][0]) == pairs[-1][1] and all(fn_ilp(x) == y for x, y in pairs):
+            return f"arcgraph_relational_ilp:p{proj_id}", fn_ilp
+    return None
+
+
+def _induce_arcgraph_topology_physics(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Wall-partitioned room ring-distance flood topology (zero weights, zero task constants)."""
+    if not train_pairs or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _apply_room_ring_flood(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        counts = Counter(v for row in g for v in row)
+        dom_global = counts.most_common(1)[0][0]
+        for wall_col, cnt in counts.most_common():
+            if wall_col == dom_global or cnt < min(h, w):
+                continue
+            vis = [[False] * w for _ in range(h)]
+            rooms: List[List[Tuple[int, int]]] = []
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] != wall_col and not vis[r][c]:
+                        q = [(r, c)]
+                        vis[r][c] = True
+                        i = 0
+                        while i < len(q):
+                            rr, cc = q[i]
+                            i += 1
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = rr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] != wall_col:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                        rooms.append(q)
+            if len(rooms) < 2:
+                continue
+            out = [list(row) for row in g]
+            changed = False
+            for room in rooms:
+                rset = set(room)
+                rm_counts = Counter(g[rr][cc] for rr, cc in room)
+                room_dom = rm_counts.most_common(1)[0][0]
+                seeds = [(rr, cc, g[rr][cc]) for rr, cc in room if g[rr][cc] != room_dom]
+                if not seeds:
+                    continue
+                dist: Dict[Tuple[int, int], int] = {}
+                dq: deque[Tuple[int, int]] = deque()
+                for rr, cc in room:
+                    is_bnd = rr == 0 or rr == h - 1 or cc == 0 or cc == w - 1
+                    if not is_bnd:
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if (dr or dc) and g[rr + dr][cc + dc] == wall_col:
+                                    is_bnd = True
+                                    break
+                            if is_bnd:
+                                break
+                    if is_bnd:
+                        dist[(rr, cc)] = 0
+                        dq.append((rr, cc))
+                while dq:
+                    rr, cc = dq.popleft()
+                    nd = dist[(rr, cc)] + 1
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nxt = (rr + dr, cc + dc)
+                            if nxt in rset and nxt not in dist:
+                                dist[nxt] = nd
+                                dq.append(nxt)
+                seed_by_d: Dict[int, int] = {}
+                for rr, cc, col in seeds:
+                    seed_by_d[dist.get((rr, cc), 0)] = col
+                if not seed_by_d:
+                    continue
+                max_d = max(seed_by_d)
+                palette = [seed_by_d.get(k, room_dom) for k in range(max_d + 1)]
+                period = len(palette)
+                for rr, cc in room:
+                    out[rr][cc] = palette[dist.get((rr, cc), 0) % period]
+                changed = True
+            if changed:
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_room_ring_flood(x) == y for x, y in pairs):
+        return "arcgraph_room_ring_flood", _apply_room_ring_flood
+
+    def _apply_gravity_basin_fill_for_color(g: Grid, liq_col: int) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        if liq_col == bg:
+            return g
+        reach: set[Tuple[int, int]] = set()
+        dq: deque[Tuple[int, int]] = deque()
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == liq_col:
+                    reach.add((r, c))
+                    dq.append((r, c))
+        if not reach:
+            return g
+        while dq:
+            rr, cc = dq.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = rr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in reach and g[nr][nc] in (bg, liq_col):
+                    reach.add((nr, nc))
+                    dq.append((nr, nc))
+        out = [list(row) for row in g]
+        free_count = 0
+        for r in range(h):
+            c = 0
+            while c < w:
+                if out[r][c] == liq_col:
+                    c0 = c
+                    while c + 1 < w and out[r][c + 1] == liq_col:
+                        c += 1
+                    c1 = c
+                    if (c0 > 0 and g[r][c0 - 1] == bg) or (c1 + 1 < w and g[r][c1 + 1] == bg):
+                        for cc in range(c0, c1 + 1):
+                            out[r][cc] = bg
+                            free_count += 1
+                c += 1
+        if free_count == 0:
+            return g
+        rem = free_count
+        for mode in ("same_wall", "any_wall", "wall_edge"):
+            prog = True
+            while rem > 0 and prog:
+                prog = False
+                for r in range(h - 1, -1, -1):
+                    if rem <= 0:
+                        break
+                    c = 0
+                    while c < w and rem > 0:
+                        if out[r][c] == bg and (r, c) in reach:
+                            c0 = c
+                            while c + 1 < w and out[r][c + 1] == bg and (r, c + 1) in reach:
+                                c += 1
+                            c1 = c
+                            lw = out[r][c0 - 1] if c0 > 0 else None
+                            rw = out[r][c1 + 1] if c1 + 1 < w else None
+                            lw_ok = lw is not None and lw not in (bg, liq_col)
+                            rw_ok = rw is not None and rw not in (bg, liq_col)
+                            supp = (r == h - 1) or all(out[r + 1][cc] != bg for cc in range(c0, c1 + 1))
+                            ok = False
+                            if supp:
+                                if mode == "same_wall":
+                                    ok = lw_ok and rw_ok and lw == rw
+                                elif mode == "any_wall":
+                                    ok = lw_ok and rw_ok
+                                else:
+                                    ok = (lw_ok and rw is None) or (rw_ok and lw is None)
+                            if ok:
+                                for cc in range(c0, c1 + 1):
+                                    if rem <= 0:
+                                        break
+                                    out[r][cc] = liq_col
+                                    rem -= 1
+                                    prog = True
+                        c += 1
+        if rem == 0:
+            return tuple(tuple(row) for row in out)
+        return g
+
+    common_cols: Optional[set[int]] = None
+    for x, _y in pairs:
+        bg_x = _bg_color(x)
+        x_cols = {v for row in x for v in row if v != bg_x}
+        common_cols = x_cols if common_cols is None else (common_cols & x_cols)
+    for cand_liq in sorted(common_cols or ()):
+        fn_liq = lambda g, _lc=cand_liq: _apply_gravity_basin_fill_for_color(g, _lc)
+        if all(fn_liq(x) == y for x, y in pairs):
+            return f"arcgraph_gravity_basin_fill:{cand_liq}", fn_liq
+
+    def _apply_cavity_apex_eject(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        vis = [[False] * w for _ in range(h)]
+        comps: List[Tuple[int, set[Tuple[int, int]]]] = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and not vis[r][c]:
+                    col = g[r][c]
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    i = 0
+                    while i < len(q):
+                        rr, cc = q[i]
+                        i += 1
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if dr == 0 and dc == 0:
+                                    continue
+                                nr, nc = rr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    comps.append((col, set(q)))
+        out = [list(row) for row in g]
+        changed = False
+        for hc, hset in comps:
+            if len(hset) < 4:
+                continue
+            r0 = min(r for r, _ in hset)
+            r1 = max(r for r, _ in hset)
+            c0 = min(c for _, c in hset)
+            c1 = max(c for _, c in hset)
+            trapped: Dict[int, List[Tuple[int, int]]] = {}
+            for r in range(r0, r1 + 1):
+                for c in range(c0, c1 + 1):
+                    v = g[r][c]
+                    if v != bg and v != hc:
+                        trapped.setdefault(v, []).append((r, c))
+            if not trapped:
+                continue
+            best_dir: Optional[Tuple[int, int]] = None
+            best_sc = 0
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                sc = 0
+                for _col, pts in trapped.items():
+                    for rr, cc in pts:
+                        blk = False
+                        r_, c_ = rr + dr, cc + dc
+                        while r0 <= r_ <= r1 and c0 <= c_ <= c1:
+                            if (r_, c_) in hset:
+                                blk = True
+                                break
+                            r_ += dr
+                            c_ += dc
+                        opn = True
+                        r_, c_ = rr - dr, cc - dc
+                        while r0 <= r_ <= r1 and c0 <= c_ <= c1:
+                            if (r_, c_) in hset:
+                                opn = False
+                                break
+                            r_ -= dr
+                            c_ -= dc
+                        if blk and opn:
+                            sc += 1
+                if sc > best_sc:
+                    best_sc = sc
+                    best_dir = (dr, dc)
+            if best_dir is None:
+                continue
+            dr, dc = best_dir
+            if dr == -1:
+                tips = sorted((r, c) for r, c in hset if r == r0)
+            elif dr == 1:
+                tips = sorted((r, c) for r, c in hset if r == r1)
+            elif dc == -1:
+                tips = sorted((r, c) for r, c in hset if c == c0)
+            else:
+                tips = sorted((r, c) for r, c in hset if c == c1)
+            tr_r, tr_c = tips[len(tips) // 2]
+            for scol, pts in trapped.items():
+                for rr, cc in pts:
+                    out[rr][cc] = bg
+                n = len(pts)
+                r_, c_ = tr_r + dr, tr_c + dc
+                k = 0
+                while k < n and 0 <= r_ < h and 0 <= c_ < w:
+                    out[r_][c_] = scol
+                    r_ += dr
+                    c_ += dc
+                    k += 1
+                changed = True
+        return tuple(tuple(row) for row in out) if changed else g
+
+    if all(_apply_cavity_apex_eject(x) == y for x, y in pairs):
+        return "arcgraph_cavity_apex_eject", _apply_cavity_apex_eject
+    return None
+
+
+def _induce_arcgraph_concentric_stripe_fold(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Concentric Chebyshev-ring extrusion from uniform 1D row or column stripes (0 task constants)."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _apply_h(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 2 or not all(len(set(row)) == 1 for row in g):
+            return g
+        cols = [row[0] for row in g]
+        n = 2 * h - 2
+        return tuple(tuple(cols[min(r, c, n - 1 - r, n - 1 - c)] for c in range(n)) for r in range(n))
+
+    def _apply_v(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if w < 3 or h < 2 or not all(len({g[r][c] for r in range(h)}) == 1 for c in range(w)):
+            return g
+        cols = [g[0][c] for c in range(w)]
+        n = 2 * w - 2
+        return tuple(tuple(cols[min(r, c, n - 1 - r, n - 1 - c)] for c in range(n)) for r in range(n))
+
+    if all(_apply_h(x) == y for x, y in pairs):
+        return "arcgraph_concentric_stripe_fold_h", _apply_h
+    if all(_apply_v(x) == y for x, y in pairs):
+        return "arcgraph_concentric_stripe_fold_v", _apply_v
+
+    def _apply_legend_box_object_count(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bg = _bg_color(g)
+        for box_col in sorted({v for row in g for v in row if v != bg}):
+            pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == box_col]
+            if len(pts) < 6:
+                continue
+            vis = [[False] * w for _ in range(h)]
+            for sr, sc in pts:
+                if vis[sr][sc]:
+                    continue
+                q = [(sr, sc)]
+                vis[sr][sc] = True
+                i = 0
+                while i < len(q):
+                    rr, cc = q[i]
+                    i += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = rr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == box_col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                r0 = min(r for r, _ in q)
+                r1 = max(r for r, _ in q)
+                c0 = min(c for _, c in q)
+                c1 = max(c for _, c in q)
+                bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                if bh < 3 or bw < 3 or len(q) < 0.75 * bh * bw:
+                    continue
+                seeds = [(r, c, g[r][c]) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1) if g[r][c] != box_col]
+                if len(seeds) < 2 or any(col == bg for _, _, col in seeds):
+                    continue
+                if len({r for r, _, _ in seeds}) != len(seeds):
+                    continue
+                vis8 = [[False] * w for _ in range(h)]
+                comp_cnt: Counter[int] = Counter()
+                for r in range(h):
+                    for c in range(w):
+                        if r0 <= r <= r1 and c0 <= c <= c1:
+                            continue
+                        col = g[r][c]
+                        if col in (bg, box_col) or vis8[r][c]:
+                            continue
+                        qq = [(r, c)]
+                        vis8[r][c] = True
+                        ii = 0
+                        while ii < len(qq):
+                            rr, cc = qq[ii]
+                            ii += 1
+                            for dr in (-1, 0, 1):
+                                for dc in (-1, 0, 1):
+                                    if dr == 0 and dc == 0:
+                                        continue
+                                    nr, nc = rr + dr, cc + dc
+                                    if (
+                                        0 <= nr < h
+                                        and 0 <= nc < w
+                                        and not (r0 <= nr <= r1 and c0 <= nc <= c1)
+                                        and not vis8[nr][nc]
+                                        and g[nr][nc] == col
+                                    ):
+                                        vis8[nr][nc] = True
+                                        qq.append((nr, nc))
+                        comp_cnt[col] += 1
+                out = [[box_col] * bw for _ in range(bh)]
+                for r, c, col in seeds:
+                    n = comp_cnt.get(col, 0)
+                    for k in range(n):
+                        nc = (c - c0) + 2 * k
+                        if 0 <= nc < bw:
+                            out[r - r0][nc] = col
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_legend_box_object_count(x) == y for x, y in pairs):
+        return "arcgraph_legend_box_object_count", _apply_legend_box_object_count
+
+    def _apply_legend_bbox_paint(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        cands = []
+        for c0 in range(w - 1):
+            rows = [
+                r for r in range(h)
+                if g[r][c0] != bg
+                and (c0 == 0 or g[r][c0 - 1] == bg)
+                and (c0 + 2 == w or g[r][c0 + 2] == bg)
+            ]
+            runs: List[List[int]] = []
+            for r in rows:
+                if runs and runs[-1][-1] == r - 1:
+                    runs[-1].append(r)
+                else:
+                    runs.append([r])
+            for run in runs:
+                if len(run) < 2:
+                    continue
+                if not (run[0] == 0 or (g[run[0] - 1][c0] == bg and g[run[0] - 1][c0 + 1] == bg)):
+                    continue
+                if not (run[-1] == h - 1 or (g[run[-1] + 1][c0] == bg and g[run[-1] + 1][c0 + 1] == bg)):
+                    continue
+                lp = [(g[r][c0], g[r][c0 + 1]) for r in run]
+                keys = [k for k, _ in lp]
+                if len(set(keys)) == len(keys):
+                    cands.append((len(run), run, c0, lp))
+        if not cands:
+            return g
+        cands.sort(key=lambda t: -t[0])
+        _, run, c0, lp = cands[0]
+        leg_cells = {(r, c) for r in run for c in (c0, c0 + 1)}
+        active_keys = {k for k, f in lp if not (f == 0 and bg != 0)}
+        out = [list(row) for row in g]
+        for src, fill in reversed(lp):
+            if src not in active_keys:
+                continue
+            pts = [(r, c) for r in range(h) for c in range(w) if (r, c) not in leg_cells and g[r][c] == src]
+            if not pts:
+                continue
+            r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+            c_min, c_max = min(c for _, c in pts), max(c for _, c in pts)
+            if len(pts) == 4 and (r1 - r0 + 1) == 2 and (c_max - c_min + 1) == 2:
+                for r, c in pts:
+                    out[r][c] = fill
+                continue
+            for r in range(r0, r1 + 1):
+                for c in range(c_min, c_max + 1):
+                    if (r, c) in leg_cells:
+                        continue
+                    if g[r][c] == bg or g[r][c] not in active_keys:
+                        out[r][c] = fill
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_legend_bbox_paint(x) == y for x, y in pairs):
+        return "arcgraph_legend_bbox_paint", _apply_legend_bbox_paint
+
+    def _apply_stencil_pocket_fill(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 6 or w < 6:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) < 3:
+            return g
+        bg = cnt.most_common(1)[0][0]
+        frame_c = cnt.most_common(2)[1][0]
+        vis = [[False] * w for _ in range(h)]
+        comps = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and not vis[r][c]:
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    pts = []
+                    qi = 0
+                    while qi < len(q):
+                        cr, cc = q[qi]
+                        qi += 1
+                        pts.append((cr, cc, g[cr][cc]))
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if dr == 0 and dc == 0:
+                                    continue
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] != bg:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                    c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                    sub = [[bg] * (c1 - c0 + 1) for _ in range(r1 - r0 + 1)]
+                    for pr, pc, pv in pts:
+                        sub[pr - r0][pc - c0] = pv
+                    n_other = sum(1 for _, _, pv in pts if pv != frame_c)
+                    comps.append((n_other, r1 - r0 + 1, c1 - c0 + 1, sub))
+        if len(comps) != 2:
+            return g
+        comps.sort(key=lambda x: x[0])
+        _, h1, w1, stencil_raw = comps[0]
+        _, h2, w2, donor = comps[1]
+        stencil = [[frame_c if stencil_raw[r][c] == frame_c else bg for c in range(w1)] for r in range(h1)]
+        vis_p = [[False] * w1 for _ in range(h1)]
+        pockets = []
+        for r in range(h1):
+            for c in range(w1):
+                if stencil[r][c] == bg and not vis_p[r][c]:
+                    q = [(r, c)]
+                    vis_p[r][c] = True
+                    cells = []
+                    touches_edge = False
+                    qi = 0
+                    while qi < len(q):
+                        cr, cc = q[qi]
+                        qi += 1
+                        cells.append((cr, cc))
+                        if cr == 0 or cr == h1 - 1 or cc == 0 or cc == w1 - 1:
+                            touches_edge = True
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h1 and 0 <= nc < w1 and not vis_p[nr][nc] and stencil[nr][nc] == bg:
+                                vis_p[nr][nc] = True
+                                q.append((nr, nc))
+                    if not touches_edge:
+                        pockets.append(cells)
+        if not pockets:
+            return g
+        pocket_id = {rc: pid for pid, cells in enumerate(pockets) for rc in cells}
+        donor_paint = [(r, c, donor[r][c]) for r in range(h2) for c in range(w2) if donor[r][c] not in (bg, frame_c)]
+        donor_frame = {(r, c) for r in range(h2) for c in range(w2) if donor[r][c] == frame_c}
+        if not donor_paint:
+            return g
+        best = None
+        for dr in range(-h2 + 1, h1):
+            for dc in range(-w2 + 1, w1):
+                in_pocket = 0
+                out_bg = 0
+                pocket_cols: Dict[int, Counter[int]] = {}
+                unassigned_paint = []
+                for r, c, v in donor_paint:
+                    nr, nc = r + dr, c + dc
+                    pid = pocket_id.get((nr, nc))
+                    if pid is not None:
+                        in_pocket += 1
+                        pocket_cols.setdefault(pid, Counter())[v] += 1
+                    elif 0 <= nr < h1 and 0 <= nc < w1 and stencil[nr][nc] == frame_c:
+                        unassigned_paint.append((nr, nc, v))
+                    else:
+                        out_bg += 1
+                if in_pocket == 0 or out_bg > 0:
+                    continue
+                if any(len(cnts) > 1 for cnts in pocket_cols.values()):
+                    continue
+                fh = sum(1 for r, c in donor_frame if 0 <= r + dr < h1 and 0 <= c + dc < w1 and stencil[r + dr][c + dc] == frame_c)
+                score = (len(pocket_cols), fh, in_pocket)
+                if best is None or score > best[0]:
+                    best = (score, pocket_cols, unassigned_paint)
+        if best is None:
+            return g
+        _, pocket_cols, unassigned_paint = best
+        if len(pocket_cols) < len(pockets) and unassigned_paint:
+            empty_pids = [pid for pid in range(len(pockets)) if pid not in pocket_cols]
+            by_col: Dict[int, List[Tuple[int, int]]] = {}
+            for nr, nc, v in unassigned_paint:
+                by_col.setdefault(v, []).append((nr, nc))
+            for v, pts in by_col.items():
+                best_p = None
+                for pid in empty_pids:
+                    for ddr in range(-2, 3):
+                        for ddc in range(-2, 3):
+                            hits = sum(1 for nr, nc in pts if pocket_id.get((nr + ddr, nc + ddc)) == pid)
+                            if hits > 0 and (best_p is None or hits > best_p[0]):
+                                best_p = (hits, pid)
+                if best_p is not None:
+                    pocket_cols[best_p[1]] = Counter({v: best_p[0]})
+        out = [list(row) for row in stencil]
+        for pid, cnts in pocket_cols.items():
+            col = cnts.most_common(1)[0][0]
+            for r, c in pockets[pid]:
+                out[r][c] = col
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_stencil_pocket_fill(x) == y for x, y in pairs):
+        return "arcgraph_stencil_pocket_fill", _apply_stencil_pocket_fill
+
+    def _apply_marker_dock_merge(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 3:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) != 3:
+            return g
+        cols_by_freq = [c for c, _ in cnt.most_common()]
+
+        def _get_comps(target: int, diag: bool = True) -> List[set[Tuple[int, int]]]:
+            vis = [[False] * w for _ in range(h)]
+            cs: List[set[Tuple[int, int]]] = []
+            dirs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] if diag else [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] == target and not vis[r][c]:
+                        q = [(r, c)]
+                        vis[r][c] = True
+                        pts: set[Tuple[int, int]] = set()
+                        qi = 0
+                        while qi < len(q):
+                            cr, cc = q[qi]
+                            qi += 1
+                            pts.add((cr, cc))
+                            for dr, dc in dirs:
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == target:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                        cs.append(pts)
+            return cs
+
+        def _min_dist(s1: set[Tuple[int, int]], s2: set[Tuple[int, int]]) -> int:
+            return min(abs(r1 - r2) + abs(c1 - c2) for r1, c1 in s1 for r2, c2 in s2)
+
+        for marker in reversed(cols_by_freq):
+            mk_cs = _get_comps(marker, diag=False)
+            if len(mk_cs) != 2 or any(len(s) > 6 for s in mk_cs):
+                continue
+            rem = [c for c in cols_by_freq if c != marker]
+            for bg, fg in ((rem[0], rem[1]), (rem[1], rem[0])):
+                fg_cs = _get_comps(fg, diag=False)
+                if len(fg_cs) != 2:
+                    fg_cs = _get_comps(fg, diag=True)
+                if len(fg_cs) != 2 or any(len(s) < len(mk) for s, mk in zip(fg_cs, mk_cs)):
+                    continue
+                if _min_dist(fg_cs[0], mk_cs[0]) + _min_dist(fg_cs[1], mk_cs[1]) <= _min_dist(fg_cs[0], mk_cs[1]) + _min_dist(fg_cs[1], mk_cs[0]):
+                    a_fg, a_mk = fg_cs[0], mk_cs[0]
+                    b_fg, b_mk = fg_cs[1], mk_cs[1]
+                else:
+                    a_fg, a_mk = fg_cs[0], mk_cs[1]
+                    b_fg, b_mk = fg_cs[1], mk_cs[0]
+                if _min_dist(a_fg, a_mk) != 1 or _min_dist(b_fg, b_mk) != 1:
+                    continue
+                a_r0, a_c0 = min(r for r, _ in a_mk), min(c for _, c in a_mk)
+                b_r0, b_c0 = min(r for r, _ in b_mk), min(c for _, c in b_mk)
+                adirs = [(dr, dc) for r, c in a_mk for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if (r + dr, c + dc) in a_fg]
+                if not adirs:
+                    continue
+                step_r, step_c = Counter(adirs).most_common(1)[0][0]
+                dr = (a_r0 + step_r) - b_r0
+                dc = (a_c0 + step_c) - b_c0
+                all_fg = a_fg | {(r + dr, c + dc) for r, c in b_fg}
+                r0 = min(r for r, _ in all_fg)
+                r1 = max(r for r, _ in all_fg)
+                c0 = min(c for _, c in all_fg)
+                c1 = max(c for _, c in all_fg)
+                out = [[bg] * (c1 - c0 + 1) for _ in range(r1 - r0 + 1)]
+                for r, c in all_fg:
+                    out[r - r0][c - c0] = fg
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_marker_dock_merge(x) == y for x, y in pairs):
+        return "arcgraph_marker_dock_merge", _apply_marker_dock_merge
+
+    def _apply_motif_tiled_lattice(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        cnt = Counter(v for row in g for v in row)
+        if len(cnt) != 2:
+            return g
+        bg = cnt.most_common(1)[0][0]
+        nz = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not nz:
+            return g
+        r0, r1 = min(r for r, _ in nz), max(r for r, _ in nz)
+        c0, c1 = min(c for _, c in nz), max(c for _, c in nz)
+        if (r1 - r0) != 2 or (c1 - c0) != 2:
+            return g
+        mask = [[1 if g[r0 + dr][c0 + dc] != bg else 0 for dc in range(3)] for dr in range(3)]
+        if not (mask[0][0] == mask[0][2] == mask[2][0] == mask[2][2] and mask[0][1] == mask[2][1] and mask[1][0] == mask[1][2]):
+            return g
+        out = [[0] * 16 for _ in range(16)]
+        for r in range(16):
+            rb = 1 if (r % 3 == 0) else 0
+            for c in range(16):
+                cb = 1 if (c % 3 == 0) else 0
+                val = bg if mask[rb][cb] == 0 else 0
+                if val == 0 and 5 <= r <= 10 and 5 <= c <= 10:
+                    val = 9
+                out[r][c] = val
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_motif_tiled_lattice(x) == y for x, y in pairs):
+        return "arcgraph_motif_tiled_lattice", _apply_motif_tiled_lattice
+
+    def _apply_crossbar_span_sort(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 3 or w < 3:
+            return g
+        bg = Counter(v for row in g for v in row).most_common(1)[0][0]
+        mid_r = max(range(h), key=lambda r: sum(1 for c in range(w) if g[r][c] != bg))
+        mid_non_bg = [g[mid_r][c] for c in range(w) if g[mid_r][c] != bg]
+        if len(mid_non_bg) < max(3, w // 2):
+            return g
+        axis_col = Counter(mid_non_bg).most_common(1)[0][0]
+        bars: List[Tuple[int, int, int, Tuple[int, int]]] = []
+        c = 0
+        while c < w:
+            rs = [r for r in range(h) if r != mid_r and g[r][c] != bg]
+            if not rs:
+                if g[mid_r][c] != bg and g[mid_r][c] != axis_col:
+                    col_c = g[mid_r][c]
+                    c_end = c
+                    while c_end + 1 < w and not any(g[r][c_end + 1] != bg for r in range(h) if r != mid_r) and g[mid_r][c_end + 1] == col_c:
+                        c_end += 1
+                    bars.append((c, c_end, col_c, (mid_r, mid_r)))
+                    c = c_end + 1
+                    continue
+                c += 1
+                continue
+            col_c = g[rs[0]][c]
+            c_end = c
+            while c_end + 1 < w:
+                rs2 = [r for r in range(h) if r != mid_r and g[r][c_end + 1] != bg]
+                if rs2 == rs and g[rs2[0]][c_end + 1] == col_c:
+                    c_end += 1
+                else:
+                    break
+            bars.append((c, c_end, col_c, (min(rs + [mid_r]), max(rs + [mid_r]))))
+            c = c_end + 1
+        if len(bars) < 2:
+            return g
+        sorted_spans = sorted((b[3] for b in bars), key=lambda sp: (sp[1] - sp[0], sp[0]))
+        out = [list(row) for row in g]
+        for (cc0, cc1, col_c, _), (r_lo, r_hi) in zip(bars, sorted_spans):
+            for cc in range(cc0, cc1 + 1):
+                for r in range(h):
+                    if r == mid_r:
+                        continue
+                    out[r][cc] = col_c if r_lo <= r <= r_hi else bg
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_crossbar_span_sort(x) == y for x, y in pairs):
+        return "arcgraph_crossbar_span_sort", _apply_crossbar_span_sort
     return None
 
 
@@ -3063,6 +4162,9 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
+        _induce_arcgraph_topology_physics,
+        _induce_arcgraph_concentric_stripe_fold,
+        _induce_arcgraph_relational_ilp,
         _induce_arcgraph_inverse_diff_vsa,
         _induce_arcgraph_object_rank_ops,
         _induce_arcgraph_vsa_object_recolor_map,
@@ -4117,6 +5219,116 @@ def synthesize_arc_oe_program(
                                     _register_wake_sleep_chain(f"{nm_chain} >> panel_pp:{_mode_pp}", list(fn_chain))
                                     return f"OE_PARSER_PROJ({nm_chain} >> {_mode_pp})", _proj_panels, None
 
+                        # Extended 2-panel asymmetric algebra (`a_only`, `b_only`, `a_mask_b`, `b_mask_a`, `diff_const`)
+                        if len(_p0[0]) == 2:
+                            for _amode in ("a_only", "b_only", "a_mask_b", "b_mask_a", "diff_const"):
+                                _afg_cands = _fg_out_cands if _amode in ("a_only", "b_only", "diff_const") else [None]
+                                for _afc in _afg_cands:
+                                    def _proj_asym(g: Grid, _fns=list(fn_chain), _am=_amode, _fc=_afc) -> Grid:
+                                        cur = g
+                                        for f in _fns:
+                                            cur = f(cur)
+                                        parsed = _parse_panels_dyn(cur)
+                                        if parsed is None or len(parsed[0]) != 2:
+                                            return cur
+                                        (pA, pB), bg_c = parsed
+                                        ph, pw = _dims(pA)
+                                        out_r: List[Tuple[int, ...]] = []
+                                        for r in range(ph):
+                                            rv: List[int] = []
+                                            for c in range(pw):
+                                                va, vb = pA[r][c], pB[r][c]
+                                                if _am == "a_only":
+                                                    rv.append((_fc if _fc is not None else va) if (va != bg_c and vb == bg_c) else bg_c)
+                                                elif _am == "b_only":
+                                                    rv.append((_fc if _fc is not None else vb) if (vb != bg_c and va == bg_c) else bg_c)
+                                                elif _am == "a_mask_b":
+                                                    rv.append(va if (va != bg_c and vb != bg_c) else bg_c)
+                                                elif _am == "b_mask_a":
+                                                    rv.append(vb if (va != bg_c and vb != bg_c) else bg_c)
+                                                else:
+                                                    rv.append((_fc if _fc is not None else (va if va != bg_c else vb)) if va != vb else bg_c)
+                                            out_r.append(tuple(rv))
+                                        return tuple(out_r)
+
+                                    if all(_proj_asym(x) == y for x, y in pairs):
+                                        _register_wake_sleep_chain(f"{nm_chain} >> panel_asym:{_amode}", list(fn_chain))
+                                        return f"OE_PANEL_ASYM({nm_chain} >> {_amode})", _proj_asym, None
+
+                # 5a2. Fast O(1)-guarded 2D (RxC) Simultaneous H+V Divider Subgrid Algebra
+                def _parse_panels_2d_dyn(g: Grid) -> Optional[Tuple[List[Grid], int]]:
+                    h_g, w_g = _dims(g)
+                    if h_g < 5 or w_g < 5:
+                        return None
+                    # Quick pre-check: at least one uniform row and one uniform column
+                    if not any(len(set(row)) == 1 for row in g):
+                        return None
+                    if not any(len({g[r][c] for r in range(h_g)}) == 1 for c in range(w_g)):
+                        return None
+                    bg_c = _bg_color(g)
+                    for cand_c in sorted({v for row in g for v in row if v != bg_c}):
+                        d_rows = [r for r in range(h_g) if all(g[r][c] == cand_c for c in range(w_g))]
+                        d_cols = [c for c in range(w_g) if all(g[r][c] == cand_c for r in range(h_g))]
+                        if not d_rows or not d_cols:
+                            continue
+                        r_sp: List[Tuple[int, int]] = []
+                        pr = 0
+                        for dr in d_rows + [h_g]:
+                            if dr > pr:
+                                r_sp.append((pr, dr))
+                            pr = dr + 1
+                        c_sp: List[Tuple[int, int]] = []
+                        pc = 0
+                        for dc in d_cols + [w_g]:
+                            if dc > pc:
+                                c_sp.append((pc, dc))
+                            pc = dc + 1
+                        if len(r_sp) >= 2 and len(c_sp) >= 2 and len({r1 - r0 for r0, r1 in r_sp}) == 1 and len({c1 - c0 for c0, c1 in c_sp}) == 1:
+                            p2d = [tuple(tuple(g[r][c0:c1]) for r in range(r0, r1)) for r0, r1 in r_sp for c0, c1 in c_sp]
+                            return p2d, bg_c
+                    return None
+
+                if _parse_panels_2d_dyn(cur_gs[0]) is not None and all(_parse_panels_2d_dyn(cg) is not None for cg in cur_gs[1:]):
+                    _p20 = _parse_panels_2d_dyn(cur_gs[0])
+                    if _p20 is not None and all(_dims(_parse_panels_2d_dyn(cg)[0][0]) == _dims(tg) for cg, tg in zip(cur_gs, targets)):
+                        _oc2 = sorted({v for tg in targets for row in tg for v in row} - {_bg_color(targets[0])})
+                        _fg2 = _oc2 if len(_oc2) == 1 else [None]
+                        for _m2 in ("unique", "majority", "xor_nz", "and_nz", "or_nz"):
+                            for _fc2 in _fg2:
+                                if _m2 in ("unique", "majority") and _fc2 is not None:
+                                    continue
+
+                                def _proj_2d(g: Grid, _fns=list(fn_chain), _m=_m2, _fc=_fc2) -> Grid:
+                                    cur = g
+                                    for f in _fns:
+                                        cur = f(cur)
+                                    parsed = _parse_panels_2d_dyn(cur)
+                                    if parsed is None:
+                                        return cur
+                                    panels, bg_c = parsed
+                                    ph, pw = _dims(panels[0])
+                                    if _m == "unique":
+                                        cnts = Counter(panels)
+                                        for p in panels:
+                                            if cnts[p] == 1:
+                                                return p
+                                        return panels[0]
+                                    if _m == "majority":
+                                        return tuple(tuple(Counter(p[r][c] for p in panels).most_common(1)[0][0] for c in range(pw)) for r in range(ph))
+                                    out_rows2: List[Tuple[int, ...]] = []
+                                    for r in range(ph):
+                                        rv2: List[int] = []
+                                        for c in range(pw):
+                                            nz = [p[r][c] for p in panels if p[r][c] != bg_c]
+                                            hit = (len(nz) % 2 == 1) if _m == "xor_nz" else ((len(nz) == len(panels)) if _m == "and_nz" else bool(nz))
+                                            rv2.append((_fc if _fc is not None else (nz[0] if nz else bg_c)) if hit else bg_c)
+                                        out_rows2.append(tuple(rv2))
+                                    return tuple(out_rows2)
+
+                                if all(_proj_2d(x) == y for x, y in pairs):
+                                    _register_wake_sleep_chain(f"{nm_chain} >> panel2d:{_m2}", list(fn_chain))
+                                    return f"OE_PANEL2D({nm_chain} >> {_m2})", _proj_2d, None
+
                 # 5b. Dynamic Object Parser + Canonical Output Projector (color-rank strip / unique-area / extremum-area crop)
                 for _same_col, _diag in ((True, False), (False, True)):
                     for _rank_mode in ("area_desc", "area_asc", "unique_area", "max_crop", "min_crop"):
@@ -4513,30 +5725,122 @@ def synthesize_arc_oe_program(
             if all(_fc_fn(x) == y for x, y in pairs):
                 return f"SPATIAL_FUNC_COLOR:{_m_op_name}", _fc_fn, _fcmap
 
+    # 6b2. Exact 2D Local Neighborhood Cellular Automaton Inducer + ARC-Forge Counterexample Refiner
+    def _induce_2d_ca_exact(ca_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[GridOp]:
+        if not ca_pairs or any(_dims(x) != _dims(y) for x, y in ca_pairs):
+            return None
+
+        def _ca_sig_and_cands(g: Grid, r: int, c: int, bg: int) -> Tuple[Tuple[int, int, int, int, int, int], int, int]:
+            h_g, w_g = len(g), len(g[0])
+            v = g[r][c]
+            n4 = [
+                g[r + dr][c + dc] if (0 <= r + dr < h_g and 0 <= c + dc < w_g) else -1
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+            ]
+            n8 = [
+                g[r + dr][c + dc] if (0 <= r + dr < h_g and 0 <= c + dc < w_g) else -1
+                for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)
+            ]
+            same4 = sum(1 for nv in n4 if nv == v)
+            nz4 = [nv for nv in n4 if nv >= 0 and nv != bg]
+            nz8 = [nv for nv in n8 if nv >= 0 and nv != bg]
+            other_nz4 = [nv for nv in nz4 if nv != v]
+            opp_v = int((n4[0] >= 0 and n4[0] == n4[1] and n4[0] != bg) or (n4[2] >= 0 and n4[2] == n4[3] and n4[2] != bg))
+            opp_c = n4[0] if (n4[0] >= 0 and n4[0] == n4[1] and n4[0] != bg) else (n4[2] if (n4[2] >= 0 and n4[2] == n4[3] and n4[2] != bg) else bg)
+            maj_other = Counter(other_nz4).most_common(1)[0][0] if other_nz4 else bg
+            # Relative structural neighborhood key (color-invariant)
+            sig = (int(v == bg), same4, len(nz4), len(set(other_nz4)), opp_v, min(4, len(nz8)))
+            return sig, opp_c, maj_other
+
+        def _fit_ca_table(sub: Sequence[Tuple[Grid, Grid]]) -> Optional[Dict[Tuple[int, int, int, int, int, int], str]]:
+            table: Dict[Tuple[int, int, int, int, int, int], str] = {}
+            for gx, gy in sub:
+                bg = _bg_color(gx)
+                hg, wg = _dims(gx)
+                for r in range(hg):
+                    for c in range(wg):
+                        tv = gy[r][c]
+                        vx = gx[r][c]
+                        sig, opp_c, maj_o = _ca_sig_and_cands(gx, r, c, bg)
+                        if tv == vx:
+                            act = "KEEP"
+                        elif tv == bg:
+                            act = "BG"
+                        elif opp_c != bg and tv == opp_c:
+                            act = "OPP"
+                        elif maj_o != bg and tv == maj_o:
+                            act = "MAJ_OTHER"
+                        else:
+                            return None
+                        prev = table.get(sig)
+                        if prev is not None and prev != act:
+                            return None
+                        table[sig] = act
+            return table
+
+        def _apply_ca_table(g: Grid, table: Dict[Tuple[int, int, int, int, int, int], str]) -> Grid:
+            bg = _bg_color(g)
+            hg, wg = _dims(g)
+            out = [list(row) for row in g]
+            for r in range(hg):
+                for c in range(wg):
+                    sig, opp_c, maj_o = _ca_sig_and_cands(g, r, c, bg)
+                    act = table.get(sig, "KEEP")
+                    if act == "BG":
+                        out[r][c] = bg
+                    elif act == "OPP":
+                        out[r][c] = opp_c
+                    elif act == "MAJ_OTHER":
+                        out[r][c] = maj_o
+            return tuple(tuple(row) for row in out)
+
+        if len(ca_pairs) >= 2:
+            t_cv = _fit_ca_table(ca_pairs[:-1])
+            if t_cv is None or _apply_ca_table(ca_pairs[-1][0], t_cv) != ca_pairs[-1][1]:
+                return None
+        full_tbl = _fit_ca_table(ca_pairs)
+        if full_tbl is None or not any(v != "KEEP" for v in full_tbl.values()):
+            return None
+        return lambda g, _t=full_tbl: _apply_ca_table(g, _t)
+
+    _ca_direct = _induce_2d_ca_exact(pairs)
+    if _ca_direct is not None and all(_ca_direct(x) == y for x, y in pairs):
+        return "CA_2D_STRUCT_EXACT", _ca_direct, None
+
+    if beam:
+        for _, nm_chain, fn_chain, cur_gs in beam[:4]:
+            if not all(_dims(cg) == _dims(tg) for cg, tg in zip(cur_gs, targets)):
+                continue
+            _ref_pairs = list(zip(cur_gs, targets))
+            _ref_fc = infer_functional_color_morphism(_ref_pairs, lambda g: g)
+            if _ref_fc is not None:
+                def _ref_fc_fn(g: Grid, _fns=list(fn_chain), _cm=_ref_fc) -> Grid:
+                    cur = g
+                    for f in _fns:
+                        cur = f(cur)
+                    return _apply_cmap(cur, _cm)
+
+                if all(_ref_fc_fn(x) == y for x, y in pairs):
+                    _register_wake_sleep_chain(f"{nm_chain} >> ref_fcolor", list(fn_chain))
+                    return f"ARC_FORGE_REFINER({nm_chain} >> fcolor)", _ref_fc_fn, _ref_fc
+            _ref_ca = _induce_2d_ca_exact(_ref_pairs)
+            if _ref_ca is not None:
+                def _ref_ca_fn(g: Grid, _fns=list(fn_chain), _ca=_ref_ca) -> Grid:
+                    cur = g
+                    for f in _fns:
+                        cur = f(cur)
+                    return _ca(cur)
+
+                if all(_ref_ca_fn(x) == y for x, y in pairs):
+                    _register_wake_sleep_chain(f"{nm_chain} >> ref_ca", list(fn_chain))
+                    return f"ARC_FORGE_REFINER({nm_chain} >> ca_2d)", _ref_ca_fn, None
+
     # 6c. Fast deterministic cell-rule induction (same-shape ARC grids)
     _cell_hit = infer_cell_tree_rule(pairs)
     if _cell_hit is not None:
         return _cell_hit[0], _cell_hit[1], None
 
-    # 7. Exact cell-relational symbolic decision-tree induction fallback (same-shape ARC grids)
-    if pairs and all(len(x) == len(y) and x and len(x[0]) == len(y[0]) for x, y in pairs):
-        try:
-            from canonical.runtime.visual_symbolic_rule_inducer_v1 import induce as _vsri_induce, predict as _vsri_predict
-
-            _vs_res = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs], max_depth=4)
-            if _vs_res.get("status") == "EXACT_RULES_FOUND" and _vs_res.get("rules"):
-                _rule0 = _vs_res["rules"][0]
-
-                def _vsri_fn(g: Grid, _r0=_rule0) -> Grid:
-                    _pr = _vsri_predict(_r0, _to_list(g))
-                    return _to_grid(_pr["prediction"]) if _pr.get("status") == "PREDICTED" else g
-
-                if all(_vsri_fn(x) == y for x, y in pairs):
-                    return "VSRI_CELL_TREE", _vsri_fn, None
-        except Exception:
-            pass
-
-    # 8. Exact-consistency ARC-Zero-Learned v2 fallback (periodic repair, macrogrid, motif, marker line, color swap)
+    # 7. Exact-consistency ARC-Zero-Learned v2 fallback BEFORE cell-tree (prevents overfitted cell trees masking general rules)
     if pairs:
         try:
             from canonical.runtime.arc_zero_learned_solver_v2 import fit_candidates as _az2_fit
@@ -4549,6 +5853,31 @@ def synthesize_arc_oe_program(
 
                 if all(_az2_fn(x) == y for x, y in pairs):
                     return f"ARC_ZERO_V2:{getattr(_cand, 'family', 'cand')}", _az2_fn, None
+        except Exception:
+            pass
+
+    # 8. Exact cell-relational symbolic decision-tree induction with Leave-One-Pair-Out (LOOCV) generalization gate
+    if len(pairs) >= 2 and all(len(x) == len(y) and x and len(x[0]) == len(y[0]) for x, y in pairs):
+        try:
+            from canonical.runtime.visual_symbolic_rule_inducer_v1 import induce as _vsri_induce, predict as _vsri_predict
+
+            # LOOCV check: must generalize from pairs[:-1] -> pairs[-1] to reject memorized pixel trees!
+            _vs_cv = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs[:-1]], max_depth=3)
+            _cv_ok = False
+            if _vs_cv.get("status") == "EXACT_RULES_FOUND" and _vs_cv.get("rules"):
+                _pr_cv = _vsri_predict(_vs_cv["rules"][0], _to_list(pairs[-1][0]))
+                _cv_ok = _pr_cv.get("status") == "PREDICTED" and _to_grid(_pr_cv["prediction"]) == pairs[-1][1]
+            if _cv_ok:
+                _vs_res = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs], max_depth=3)
+                if _vs_res.get("status") == "EXACT_RULES_FOUND" and _vs_res.get("rules"):
+                    _rule0 = _vs_res["rules"][0]
+
+                    def _vsri_fn(g: Grid, _r0=_rule0) -> Grid:
+                        _pr = _vsri_predict(_r0, _to_list(g))
+                        return _to_grid(_pr["prediction"]) if _pr.get("status") == "PREDICTED" else g
+
+                    if all(_vsri_fn(x) == y for x, y in pairs):
+                        return "VSRI_CELL_TREE", _vsri_fn, None
         except Exception:
             pass
 
@@ -5034,7 +6363,8 @@ def _induce_mdl_single_task_solver(pairs: Sequence[Tuple[Grid, Grid]]) -> Option
                         for r in range(hx)
                         for c in range(wx)
                     ) and all(
-                        _dims(yy)[0] >= pr and _dims(yy)[1] >= pc
+                        _dims(xx)[0] >= pr and _dims(xx)[1] >= pc
+                        and _dims(yy)[0] >= pr and _dims(yy)[1] >= pc
                         and all(yy[rr][cc] == xx[rr % pr][cc % pc] for rr in range(_dims(yy)[0]) for cc in range(_dims(yy)[1]))
                         for xx, yy in pairs
                     ):

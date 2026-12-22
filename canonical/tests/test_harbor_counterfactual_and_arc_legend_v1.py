@@ -153,3 +153,121 @@ def test_arc_legend_enclosed_hole_fill() -> None:
     res = core.solve_arc_grid_transform([(tr_in1, tr_out1), (tr_in2, tr_out2)], te_in, use_gestalt=False)
     assert res.get("solved") is True
     assert res.get("prediction") == te_exp
+
+
+def test_getafix_step_8c_scope_and_structural_duals() -> None:
+    miner = GetafixASTMiner()
+    # Scope swap in enumerate
+    bs_src = "def bsort(arr, k):\n    counts = [0] * k\n    out = []\n    for i, c in enumerate(arr):\n        out.extend([i] * c)\n    return out\n"
+    assert any("enumerate(counts)" in s for s, _, _ in miner.generate_candidates(bs_src, max_candidates=48))
+    # Subscript offset - 1
+    lcs_src = "def lcs_dp(dp, i, j):\n    return 1 + dp[i - 1, j]\n"
+    assert any("dp[i - 1, j - 1]" in s for s, _, _ in miner.generate_candidates(lcs_src, max_candidates=48))
+    # Symmetric slice
+    rec_src = "def f(a, b):\n    return f(a[1:], b)\n"
+    assert any("f(a[1:], b[1:])" in s for s, _, _ in miner.generate_candidates(rec_src, max_candidates=48))
+    # Counter return
+    par_src = "def ok(s):\n    depth = 0\n    for c in s:\n        depth += 1 if c == '(' else -1\n    return True\n"
+    assert any("return depth == 0" in s for s, _, _ in miner.generate_candidates(par_src, max_candidates=48))
+    # Recursive wrapper strip + list-comp union + post-while stack push
+    assert any("return f(a[1:], b[1:])" in s for s, _, _ in miner.generate_candidates("def f(a, b):\n    return 1 + f(a[1:], b[1:])\n", max_candidates=48))
+    assert any("rest_sub + [[x] + y for y in rest_sub]" in s for s, _, _ in miner.generate_candidates("def p(arr):\n    x, *r = arr\n    rest_sub = p(r)\n    return [[x] + y for y in rest_sub]\n", max_candidates=48))
+    sy_src = "def sy(tokens):\n    out, opstack = [], []\n    for tok in tokens:\n        if isinstance(tok, int):\n            out.append(tok)\n        else:\n            while opstack:\n                out.append(opstack.pop())\n    return out\n"
+    assert any("opstack.append(tok)" in s for s, _, _ in miner.generate_candidates(sy_src, max_candidates=48))
+
+
+def test_arc_oe_new_general_primitives() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    # 1. Single-color border frame (2 train pairs so color-swap is ruled out)
+    r1 = core.solve_arc_grid_transform(
+        [
+            ([[0, 0, 0], [0, 3, 0], [0, 0, 0]], [[3, 3, 3], [3, 0, 3], [3, 3, 3]]),
+            ([[0, 0, 0, 0], [0, 4, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], [[4, 4, 4, 4], [4, 0, 0, 4], [4, 0, 0, 4], [4, 4, 4, 4]]),
+        ],
+        [[0, 0, 0, 0], [0, 0, 7, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+        use_gestalt=False,
+    )
+    assert r1.get("solved") and r1.get("prediction") == [[7, 7, 7, 7], [7, 0, 0, 7], [7, 0, 0, 7], [7, 7, 7, 7]]
+
+    # 2. Border-double upscale (3x3 -> 5x5 rules out uniform scale2)
+    r2 = core.solve_arc_grid_transform(
+        [([[1, 2, 3], [4, 5, 6], [7, 8, 9]], [[1, 1, 2, 3, 3], [1, 1, 2, 3, 3], [4, 4, 5, 6, 6], [7, 7, 8, 9, 9], [7, 7, 8, 9, 9]])],
+        [[5, 6, 7], [8, 9, 1], [2, 3, 4]],
+        use_gestalt=False,
+    )
+    assert r2.get("solved") and r2.get("prediction") == [
+        [5, 5, 6, 7, 7],
+        [5, 5, 6, 7, 7],
+        [8, 8, 9, 1, 1],
+        [2, 2, 3, 4, 4],
+        [2, 2, 3, 4, 4],
+    ]
+
+    # 3. Divider collision-free overlay
+    r3 = core.solve_arc_grid_transform(
+        [
+            ([[1, 0, 5, 0, 2], [0, 0, 5, 0, 0]], [[1, 2], [0, 0]]),
+            ([[1, 0, 5, 2, 0], [0, 0, 5, 0, 0]], [[1, 0], [0, 0]]),
+        ],
+        [[0, 3, 5, 4, 0], [0, 0, 5, 0, 0]],
+        use_gestalt=False,
+    )
+    assert r3.get("solved") and r3.get("prediction") == [[4, 3], [0, 0]]
+
+
+def test_getafix_step8c_general_duals_and_augassign() -> None:
+    miner = GetafixASTMiner()
+    # AugAssign dual (+= -> -=)
+    aa_src = "def net(items):\n    total = 10\n    for x in items:\n        total += x\n    return total\n"
+    assert any("total -= x" in s for s, _, _ in miner.generate_candidates(aa_src, max_candidates=96))
+    # Null guard disjunction (if a and b -> if a or b)
+    ng_src = "def walk(node1, node2):\n    if node1 is None and node2 is None:\n        return False\n    return True\n"
+    assert any("if node1 is None or node2 is None:" in s for s, _, _ in miner.generate_candidates(ng_src, max_candidates=96))
+    # Graph visited-set insertion
+    vis_src = "def dfs(u, vis):\n    if u in vis:\n        return True\n    else:\n        for v in u:\n            dfs(v, vis)\n"
+    assert any("vis.add(u)" in s for s, _, _ in miner.generate_candidates(vis_src, max_candidates=96))
+    # Multi-key LHS container swap
+    lhs_src = "def ins(d1, d2, k1, k2):\n    d1[k1] = 1\n    d1[k2] = 2\n"
+    assert any("d2[k2] = 2" in s for s, _, _ in miner.generate_candidates(lhs_src, max_candidates=96))
+
+
+def test_unified_mega_organ_isolates_failing_pytest_targets() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "pkg").mkdir()
+        (tp / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (tp / "pkg" / "ledger.py").write_text(
+            "def balance(credits, debits):\n"
+            "    total = sum(credits)\n"
+            "    for d in debits:\n"
+            "        total += d\n"
+            "    return total\n",
+            encoding="utf-8",
+        )
+        (tp / "tests").mkdir()
+        (tp / "tests" / "test_ledger.py").write_text(
+            "from pkg.ledger import balance\n\n"
+            "def test_balance():\n"
+            "    assert balance([10, 5], [3]) == 12\n",
+            encoding="utf-8",
+        )
+        (tp / "tests" / "test_slow_unrelated.py").write_text(
+            "import time\n\n"
+            "def test_slow():\n"
+            "    time.sleep(3.5)\n"
+            "    assert True\n",
+            encoding="utf-8",
+        )
+        res = core.repair_repository_unified(
+            tp,
+            instruction="Fix balance in pkg/ledger.py so debits are subtracted.",
+            apply_patch=False,
+            test_timeout_s=2.0,
+        )
+        assert res.get("repaired") is True
+        assert res.get("engine") == "getafix_ast_miner_8c"
+        patched = (res.get("patched_files") or {}).get("pkg/ledger.py", "")
+        assert "total -= d" in patched
+
+
