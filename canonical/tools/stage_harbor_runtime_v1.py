@@ -38,6 +38,12 @@ SOURCES = (
     'canonical/swe_kernel/petri_cow_splicing_engine_v1.py',
     'canonical/swe_kernel/consistency_vs_equivalence_v1.py',
     'canonical/swe_kernel/effect_contract_composition_v1.py',
+    'canonical/runtime/fast_substrate_v1.py',
+    'canonical/runtime/zero_weight_swe_v1.py',
+    'canonical/runtime/oe_sygus_synthesizer_v1.py',
+    'canonical/runtime/polyglot_cst_skill_inducer_v1.py',
+    'canonical/runtime/universal_semantic_ir_v1.py',
+    'canonical/runtime/multilang_causal_swe_engine_v1.py',
 )
 
 

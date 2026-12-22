@@ -640,6 +640,76 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
     if all(_framed_subcell_outlier_collapse(x) == y for x, y in train_pairs):
         return "FRAMED_SUBCELL_OUTLIER_COLLAPSE", _framed_subcell_outlier_collapse
 
+    # 3D-3. Framed Subcell Axis-Periodic Tile Repair (ARC-2: restore minimal Hamming period per framed subcell)
+    def _framed_subcell_periodic_repair(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bc = g[0][0]
+        vb = [c for c in range(w) if all(g[r][c] == bc for r in range(h))]
+        hb = [r for r in range(h) if all(g[r][c] == bc for c in range(w))]
+        if len(vb) < 2 or len(hb) < 2 or vb[0] != 0 or vb[-1] != w - 1 or hb[0] != 0 or hb[-1] != h - 1:
+            return g
+        out = [list(row) for row in g]
+        for ri in range(len(hb) - 1):
+            r0, r1 = hb[ri] + 1, hb[ri + 1] - 1
+            for ci in range(len(vb) - 1):
+                c0, c1 = vb[ci] + 1, vb[ci + 1] - 1
+                if r1 - r0 < 2 or c1 - c0 < 2:
+                    continue
+                pad_c = g[r0][c0]
+                if pad_c == bc:
+                    continue
+                if not (all(g[r0][c] == pad_c and g[r1][c] == pad_c for c in range(c0, c1 + 1))
+                        and all(g[r][c0] == pad_c and g[r][c1] == pad_c for r in range(r0, r1 + 1))):
+                    continue
+                ir0, ir1 = r0 + 1, r1
+                ic0, ic1 = c0 + 1, c1
+                ih, iw = ir1 - ir0, ic1 - ic0
+                if ih <= 0 or iw <= 0:
+                    continue
+
+                def _best_1d(seq: List[int]) -> Tuple[Optional[List[int]], int, int]:
+                    n = len(seq)
+                    if n < 4 or len(set(seq)) <= 1:
+                        return None, 0, n
+                    bt, bp, be = None, 0, n
+                    for p in range(2, min(n // 2 + 1, 8)):
+                        tile = [Counter(seq[k::p]).most_common(1)[0][0] for k in range(p)]
+                        err = sum(1 for i, v in enumerate(seq) if v != tile[i % p])
+                        if 0 < err < be and err * 3 <= n:
+                            be, bp, bt = err, p, tile
+                    return bt, bp, be
+
+                if iw >= ih * 2 and iw >= 4:
+                    for r in range(ir0, ir1):
+                        bt, bp, _ = _best_1d(out[r][ic0:ic1])
+                        if bt is not None and bp > 0:
+                            for i in range(iw):
+                                out[r][ic0 + i] = bt[i % bp]
+                elif ih >= 6:
+                    # Joint row-vector period across subcell height (all cols share row period)
+                    rows_sub = [tuple(out[r][ic0:ic1]) for r in range(ir0, ir1)]
+                    bt_rows: Optional[List[Tuple[int, ...]]] = None
+                    bp_r = 0
+                    be_r = ih * iw
+                    for p in range(2, min(ih // 2 + 1, 8)):
+                        rtile = [
+                            tuple(Counter(rows_sub[k][c] for k in range(m, ih, p)).most_common(1)[0][0] for c in range(iw))
+                            for m in range(p)
+                        ]
+                        err = sum(1 for r_i in range(ih) for c_i in range(iw) if rows_sub[r_i][c_i] != rtile[r_i % p][c_i])
+                        if 0 < err < be_r and err * 3 <= ih * iw:
+                            be_r, bp_r, bt_rows = err, p, rtile
+                    if bt_rows is not None and bp_r > 0:
+                        for r_i in range(ih):
+                            for c_i in range(iw):
+                                out[ir0 + r_i][ic0 + c_i] = bt_rows[r_i % bp_r][c_i]
+        return tuple(tuple(row) for row in out)
+
+    if all(_framed_subcell_periodic_repair(x) == y for x, y in train_pairs):
+        return "FRAMED_ROW_PERIODIC_REPAIR", _framed_subcell_periodic_repair
+
     # 3E. Divider-Split Panel Boolean Algebra (AND / OR / XOR / XNOR / NOR)
     def _split_divider_panels(g: Grid) -> Optional[List[Grid]]:
         h, w = _dims(g)

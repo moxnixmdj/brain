@@ -113,16 +113,16 @@ def solve_harbor_cycle(
             ],
         }
 
-    # Cycle 2: Autonomous causal localization + CoW mental CEGIS + full-suite referee
+    # Cycle 2: Autonomous causal localization + CoW mental CEGIS + polyglot/Phase-31 referee
     if len(observations) == 1 and cycle <= 7:
         last_obs = observations[-1] if isinstance(observations[-1], Mapping) else {}
         disc = _parse_last_json(str(last_obs.get("stdout") or ""))
         ecosystems = disc.get("ecosystems") if isinstance(disc.get("ecosystems"), Mapping) else {}
         ranked_tests = disc.get("ranked_tests") if isinstance(disc.get("ranked_tests"), list) else []
-        if ecosystems.get("python"):
+        if ecosystems or ranked_tests or disc.get("repo_root"):
             raw_cmd = (
                 "env -i PATH=/opt/miniconda3/envs/testbed/bin:/opt/conda/envs/testbed/bin:"
-                "/usr/local/bin:/usr/bin:/bin HOME=/tmp "
+                "/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin HOME=/tmp "
                 f"python3 -I -B -W ignore {RUNNER_SCRIPT} --phase repair --timeout-s 80"
             )
             safe_cmd = validate_environment_command(raw_cmd)

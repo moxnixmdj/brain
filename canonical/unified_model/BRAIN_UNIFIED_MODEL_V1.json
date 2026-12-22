@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "5115523541f676b6f55e2d0a68a47bcdc38c396ca8cb4004e4c045c282a4d064"
+  "value": "d539e9f24442e7d1dee047337c78c144b03829bf4d450a4e174ac762f528291d"
  },
  "engines": [
   {
@@ -53140,7 +53140,7 @@
    "imported_by_count": 1,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/stage_harbor_runtime_v1.py",
-   "sha256": "2ef1e4d1426c61d50bfa00fc208a076aef1eb03de6a7e879d05aea5280ef6b40",
+   "sha256": "c50ba9344d0208b02258a5f59150d19565a2baff8798a91fc2bec113f6183dce",
    "summary": "Build the cold Harbor producer mount, not an archive of the research repo.",
    "symbol_count": 1,
    "symbols": [
@@ -87696,7 +87696,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "3b00b319958856048b9f5bf3d3146664a3482ff5ea8ced66e5deb87cba75bacc",
+   "sha256": "0f41e81a682f1b3db1d3a2a7327e9a4c0013ac35e30af3e042a8f10cd09bccd8",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -90809,7 +90809,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ad7ca71356da6eafd26f8bf173ec17a4959cfe67b44de70c559f05681b99745b",
+   "sha256": "c9cb0ffadcfce56f4b353dbe53196909bf968fef9da50bfd1dfa8384a4a80e33",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
    "triggers": [
     "harbor",
@@ -96371,7 +96371,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/tools/stage_harbor_runtime_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "2ef1e4d1426c61d50bfa00fc208a076aef1eb03de6a7e879d05aea5280ef6b40",
+   "sha256": "c50ba9344d0208b02258a5f59150d19565a2baff8798a91fc2bec113f6183dce",
    "summary": "Build the cold Harbor producer mount, not an archive of the research repo.",
    "triggers": [
     "stage",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "29063c5c812ff1f72f91225467ca3f4db43319c9ecf46ede4aafc48abae9e8cc"
+  "source_tree_digest": "9a92a4b06b715d0dafda9405fa843a0c8942a1d18dc581c7ba4df8048b536fcb"
  },
  "research_index": [
   {
@@ -346231,7 +346231,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "95e01cab73bbd8036978683e01aaf9ff148e9072f05b9316fd023937096053db",
+   "sha256": "1d53fe07170395f92a539e6fe2c9b5ec9c7c4fe3a2738c05e01fa27da4372b24",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 53,
    "symbols": [
@@ -353586,7 +353586,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "3b00b319958856048b9f5bf3d3146664a3482ff5ea8ced66e5deb87cba75bacc",
+   "sha256": "0f41e81a682f1b3db1d3a2a7327e9a4c0013ac35e30af3e042a8f10cd09bccd8",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -433866,7 +433866,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/harbor_epistemic_controller_v1.py",
-   "sha256": "e4dc49c4b7d38236008629381345187d820797979d03edb3471479d63065f01b",
+   "sha256": "6129d04b7af604e2da57da993e2db5124fc40d397947aad319880c316113470a",
    "summary": "Harbor Epistemic Cycle Controller (`model_calls == 0`, `parameters_stored == 0`).",
    "symbol_count": 3,
    "symbols": [
@@ -433895,9 +433895,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
-   "sha256": "ad7ca71356da6eafd26f8bf173ec17a4959cfe67b44de70c559f05681b99745b",
+   "sha256": "c9cb0ffadcfce56f4b353dbe53196909bf968fef9da50bfd1dfa8384a4a80e33",
    "summary": "In-container epistemic tomography & non-LLM SWE repair worker for Harbor tasks.",
-   "symbol_count": 13,
+   "symbol_count": 14,
    "symbols": [
     "_clean_untracked_in_repo",
     "_detect_repo_root",
@@ -433907,6 +433907,7 @@
     "_list_untracked",
     "_reap_children",
     "_repo_top_packages",
+    "_run_polyglot_container_repair",
     "compile_issue_witness_test",
     "main",
     "phase_discover",
@@ -433932,6 +433933,7 @@
     "reap_children": 1,
     "repair": 1,
     "repo_top_packages": 1,
+    "run_polyglot_container_repair": 1,
     "runner": 1,
     "swe": 1,
     "synthesize_metamorphic_green_witness": 1,
