@@ -12213,7 +12213,7 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
 
                 oe = synthesize_arc_oe_program(
                     [(tp["input"], tp["output"]) for tp in train_pairs],
-                    budget_ms=120.0,
+                    budget_ms=400.0,
                 )
                 if oe is not None:
                     nm, fn_op, _ = oe
@@ -12223,6 +12223,8 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
                     out["backend"] = "oe_mitm"
             except Exception:
                 pass
+        if not out.get("solved_train") and not learn_macros:
+            return out
         if not out.get("solved_train"):
             res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
             out = {
@@ -30984,7 +30986,7 @@ def _attach_final_unification_bridges() -> None:
 
     if not hasattr(UnifiedZeroWeightCoreV1, "decide_osworld_overlay"):
         def _decide_osworld_overlay(self, state: Mapping[str, Any]) -> Dict[str, Any]:
-            from canonical.runtime.osworld_v21_app_policy_overlay_v2 import decide as osw_decide
+            from canonical.runtime.osworld_v21_app_policy_overlay_v5 import decide as osw_decide
 
             st = dict(state)
             if "instruction" not in st and st.get("goal"):
@@ -30992,6 +30994,59 @@ def _attach_final_unification_bridges() -> None:
             return dict(osw_decide(st))
 
         UnifiedZeroWeightCoreV1.decide_osworld_overlay = _decide_osworld_overlay
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_coact_computer_terminal"):
+        def _solve_coact_computer_terminal(
+            self,
+            goal_text: str,
+            *,
+            workspace: Union[str, Path] = ".",
+            argv: Optional[Sequence[str]] = None,
+            env_overrides: Optional[Dict[str, str]] = None,
+            a11y_nodes: Optional[Sequence[Dict[str, Any]]] = None,
+            osworld_state: Optional[Mapping[str, Any]] = None,
+            max_steps: int = 8,
+        ) -> Dict[str, Any]:
+            """CoAct-1 dual-channel orchestrator (`0` weights):
+            Channel 1 (Shell/JIT-CLI Programmer FIRST): `jit_closed_loop_terminal_execute` / `solve_terminal_agent_unified`.
+            Channel 2 (GUI/A11y Operator SECOND): `osworld_v21_app_policy_overlay_v5` + `ground_ui_unified_horizon`.
+            """
+            # Channel 1: Direct CLI / Shell execution with JIT `--help` + env/chmod repair
+            if argv:
+                from canonical.runtime.jit_domain_compiler_v1 import jit_closed_loop_terminal_execute
+                res_cli = jit_closed_loop_terminal_execute(
+                    list(argv),
+                    intent_text=goal_text,
+                    cwd=Path(workspace),
+                    env_overrides=env_overrides,
+                    max_repairs=max(2, min(int(max_steps), 6)),
+                )
+                if res_cli.get("ok"):
+                    return {"channel": "coact_programmer_cli", "solved": True, **res_cli}
+
+            # Channel 2a: Mechanical OSWorld v5 overlay when desktop state/a11y is supplied
+            if osworld_state is not None:
+                ov_res = self.decide_osworld_overlay({**dict(osworld_state), "instruction": goal_text})
+                acts = list(ov_res.get("actions") or [])
+                if acts and not all((isinstance(a, dict) and a.get("type") == "WAIT") for a in acts):
+                    return {"channel": "coact_osworld_v5", "solved": True, "overlay": ov_res, "weights": 0}
+
+            # Channel 2b: A11y / DOM grounding when UI nodes are supplied
+            if a11y_nodes:
+                ui_res = self.ground_ui_unified_horizon(goal_text, list(a11y_nodes))
+                if (ui_res.get("grounded") or {}).get("matched") or ui_res.get("aimed"):
+                    return {"channel": "coact_gui_grounding", "solved": True, "ui": ui_res, "weights": 0}
+
+            # Channel 1b: Goal-driven terminal agent fallback (`UniversalComputerAgent` + `RealTerminalEnv`)
+            term_res = self.solve_terminal_agent_unified(workspace, goal_text, max_steps=max_steps)
+            return {
+                "channel": "coact_terminal_agent",
+                "solved": bool(term_res.get("solved") or term_res.get("ok")),
+                "terminal": term_res,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.solve_coact_computer_terminal = _solve_coact_computer_terminal
 
     if not hasattr(UnifiedZeroWeightCoreV1, "learn_demand_from_run"):
         def _learn_demand_from_run(

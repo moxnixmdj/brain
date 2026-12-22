@@ -8768,7 +8768,7 @@ def run_angelic_cegis_and_issue_repro(
         try:
             from canonical.runtime.epistemic_issue_reproducer_v1 import solve_issue_from_description as _eir_solve
             r_eir = _eir_solve(root, instruction[:20000], python_exe=sys.executable, timeout_s=min(15.0, max(5.0, test_timeout_s * 5.0)), run_regression=use_neighbor_gate)
-            if isinstance(r_eir, Mapping) and r_eir.get("solved") and r_eir.get("patched_files"):
+            if isinstance(r_eir, Mapping) and (r_eir.get("verified") or r_eir.get("solved")) and r_eir.get("patched_files"):
                 pf_eir = dict(r_eir["patched_files"])
                 if apply_patch:
                     for rel_e, src_e in pf_eir.items():
@@ -8777,11 +8777,64 @@ def run_angelic_cegis_and_issue_repro(
                 return {
                     "repaired": True,
                     "engine": "epistemic_issue_reproducer_v1",
-                    "operator": str(r_eir.get("method") or "issue_repro"),
+                    "operator": str((r_eir.get("winner") or {}).get("description") or r_eir.get("method") or "issue_repro"),
                     "patched_files": pf_eir,
                     "git_prior_used": git_prior is not None,
                     "elapsed_ms": ms_fn(),
                 }
+        except Exception:
+            pass
+    if isolated_nodeids and not require_unique_vs:
+        try:
+            import subprocess
+            from canonical.swe_kernel.angelic_lens_cow_repair_v1 import repair_python_project_cow as _cow_lens_repair
+            suspect_rels = [str(pf_l.relative_to(root)) for pf_l, _, _ in target_queue[:6] if pf_l.is_file() and not pf_l.name.startswith("test_")]
+            if suspect_rels:
+                df_t = isolated_test_files[0] if isolated_test_files else isolated_nodeids[0].split("::", 1)[0]
+                def _mk_pytest_witness(nid: str):
+                    def _w():
+                        p_w = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", nid], cwd=str(root), capture_output=True, text=True, timeout=max(2.0, test_timeout_s))
+                        return (p_w.returncode == 0, (p_w.stderr or "") + (p_w.stdout or ""), True)
+                    return _w
+                fail_w = [(nid, _mk_pytest_witness(nid)) for nid in isolated_nodeids[:3]]
+                def _suite_ok(pmap: Mapping[str, str]) -> Tuple[bool, str]:
+                    orig_m: Dict[Path, str] = {}
+                    try:
+                        for rp_l, ns_l in pmap.items():
+                            fp_l = root / rp_l
+                            if fp_l.is_file():
+                                orig_m[fp_l] = fp_l.read_text(encoding="utf-8", errors="replace")
+                                fp_l.write_text(ns_l, encoding="utf-8")
+                                purge_pyc_fn(fp_l)
+                        first_f = next(iter(orig_m), None)
+                        ok = bool(first_f is not None and run_cmd_fn(first_f))
+                        return ok, "ok" if ok else "failed"
+                    finally:
+                        for fp_r, os_r in orig_m.items():
+                            fp_r.write_text(os_r, encoding="utf-8")
+                            purge_pyc_fn(fp_r)
+                r_lens = _cow_lens_repair(
+                    project_root=root,
+                    suspect_files=suspect_rels,
+                    failing_test_fns=fail_w,
+                    passing_test_fns=(),
+                    full_suite_verifier=_suite_ok,
+                    max_angelic_probes=8,
+                )
+                if isinstance(r_lens, Mapping) and r_lens.get("repaired") and r_lens.get("patched_files"):
+                    pf_lens = dict(r_lens["patched_files"])
+                    if apply_patch:
+                        for rp_l, ns_l in pf_lens.items():
+                            (root / rp_l).write_text(ns_l, encoding="utf-8")
+                            purge_pyc_fn(root / rp_l)
+                    return {
+                        "repaired": True,
+                        "engine": "angelic_lens_cow_repair_v1",
+                        "operator": str(r_lens.get("operator") or r_lens.get("mechanism") or "angelic_lens"),
+                        "patched_files": pf_lens,
+                        "git_prior_used": git_prior is not None,
+                        "elapsed_ms": ms_fn(),
+                    }
         except Exception:
             pass
     return None

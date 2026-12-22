@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "b8ceb2cb0aabb551f5b0238e1b4b0f1693d0690a21f17471dcf3ba8b088affd0"
+  "value": "39b660b45d79c7ac30716b7c9ab4eea67b0b3efde4be78f36c55d467d8f47eb0"
  },
  "engines": [
   {
@@ -89816,7 +89816,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4391e9be13b77526a087f9fedebbd0b99750abc8ec260ad02f6b014fb4937d5c",
+   "sha256": "0060c0b01d9d5f5fa9be3fadb9b9cd2ba29d90b1548476538507e5b547ae8102",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -161853,7 +161853,7 @@
   "included_source_count": 2524,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "cc5cccbeca179c08013f4e2ed0b6d63116ba7d4e5d847d93fe89a678e7d7b5d6"
+  "source_tree_digest": "8ad745aa81bd67f2dde22a80882d20c135620041449a80d6b0ce3015280e4331"
  },
  "research_index": [
   {
@@ -346231,7 +346231,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "47ff19bf0df640351282d1d5d91a13b3a084325c24407fd84ed1cd190e39933b",
+   "sha256": "9acfadec7b37dcb2b331cff08e3337a5075f46087dee38a372d78df5f761e145",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 53,
    "symbols": [
@@ -368531,7 +368531,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/epistemic_issue_reproducer_v1.py",
-   "sha256": "3a78809c31bc6fa228bdff28e74ea5d15d4057cd7b8cab08188b3b49ead8423e",
+   "sha256": "1c26dc3193b12aa9ac79971e761b39c23b2fc5d3050aadbcb10a55847914020f",
    "summary": "Zero-LLM, Zero-Weight Polyglot Epistemic Issue-to-Reproducer & Blind SWE Resolver (v1).",
    "symbol_count": 31,
    "symbols": [
@@ -423732,7 +423732,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4391e9be13b77526a087f9fedebbd0b99750abc8ec260ad02f6b014fb4937d5c",
+   "sha256": "0060c0b01d9d5f5fa9be3fadb9b9cd2ba29d90b1548476538507e5b547ae8102",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 63,
    "symbols": [
@@ -428994,7 +428994,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "e544f1758f408a0417fa33c5de11faeed76d459ae6ec9b95ccc4242fc9a72d25",
+   "sha256": "8e3de5e897de9fabca6d60397670915cffdf69a951f6299c1da8229554e474e9",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
    "symbol_count": 95,
    "symbols": [
@@ -431801,7 +431801,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/container_swe_patch_solver_v1.py",
-   "sha256": "ed9115ff059859a1f922e7de1d4f596bb213683e48accc125818e1e49bc93056",
+   "sha256": "a9beef68fe19b1454be0c132ac80cc19afe3d76185a2562a9d0546bd386c1d5c",
    "summary": "Container-native zero-LLM Python SWE patch solver backed by ContainerExecBridge.",
    "symbol_count": 10,
    "symbols": [

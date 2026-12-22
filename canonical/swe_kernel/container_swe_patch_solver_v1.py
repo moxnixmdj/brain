@@ -301,9 +301,19 @@ def _generate_python_candidates_at_site(
         if not patched or patched in seen:
             return
         try:
-            ast.parse(patched)
+            t_cand = ast.parse(patched)
+            t_orig = ast.parse(src)
+            from canonical.runtime.zero_weight_swe_v1 import classify_rattle_effect
+            if classify_rattle_effect(t_orig) != "#[unconfined]" and classify_rattle_effect(t_cand) == "#[unconfined]":
+                return
+            orig_fns = {n.name: len(n.args.args) for n in t_orig.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            cand_fns = {n.name: len(n.args.args) for n in t_cand.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if any(fn not in cand_fns or cand_fns[fn] < n_a for fn, n_a in orig_fns.items()):
+                return
         except SyntaxError:
             return
+        except Exception:
+            pass
         seen.add(patched)
         cands.append((desc, patched))
 
@@ -466,7 +476,54 @@ def _generate_python_candidates_at_site(
     except Exception:
         pass
 
-    # 2. Scope-grounded 1-hole Minimal-Subtree Cross-Repo Transfer (learned from real OSS fix pairs!)
+    # 2. GetafixASTMiner (step 8c AST duals + AugAssign + null-guard + local swaps) focused on enclosing function
+    try:
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+        fn_g = _enclosing_function(tree, lineno)
+        t_lines = list(range(fn_g.lineno, (fn_g.end_lineno or fn_g.lineno) + 1)) if fn_g is not None else [lineno]
+        for ps_g, desc_g, _ in GetafixASTMiner().generate_candidates(src, target_lines=t_lines, max_candidates=24):
+            _add(f"getafix8c({desc_g})", ps_g)
+    except Exception:
+        pass
+
+    # 3. Enclosing-function + enclosing-class local-vocab + RuntimeError/ValueError open-goal guards
+    fn_lv = _enclosing_function(tree, lineno)
+    if fn_lv is not None:
+        lv_params = [a.arg for a in fn_lv.args.args if a.arg not in ("self", "cls")]
+        lv_locals = sorted({
+            n.id for n in ast.walk(fn_lv)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not n.id.startswith("_")
+        })
+        cls_lv = next(
+            (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.lineno <= lineno <= (n.end_lineno or n.lineno)),
+            None,
+        )
+        lv_attrs = sorted({
+            n.attr for n in ast.walk(cls_lv or fn_lv)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
+        })
+        fn_s_ln = max(1, int(fn_lv.lineno))
+        fn_e_ln = min(len(lines), int(fn_lv.end_lineno or fn_lv.lineno))
+        scan_lns = [lineno] if (fn_s_ln <= lineno <= fn_e_ln and any(k in lines[lineno - 1] for k in ("self.", "raise ", "return "))) else []
+        for idx_lv in range(fn_s_ln, fn_e_ln + 1):
+            if idx_lv not in scan_lns and any(k in lines[idx_lv - 1] for k in ("return ", "raise ", "self.")):
+                scan_lns.append(idx_lv)
+        for t_ln in scan_lns[:8]:
+            raw_ln = lines[t_ln - 1]
+            ind_lv = raw_ln[: len(raw_ln) - len(raw_ln.lstrip())]
+            if "raise " in raw_ln.lstrip() and fn_lv.lineno < t_ln:
+                _add(f"skip_guard_raise@L{t_ln}", "".join(lines[: t_ln - 1] + [f"{ind_lv}return None\n"] + lines[t_ln:]))
+            for var_u in re.findall(r"\bself\.([A-Za-z_]\w*)\b", raw_ln):
+                for alt_a in lv_attrs[:8]:
+                    if alt_a != var_u:
+                        _add(f"local_self_attr({var_u}->{alt_a}@L{t_ln})", "".join(lines[: t_ln - 1] + [raw_ln.replace(f"self.{var_u}", f"self.{alt_a}", 1)] + lines[t_ln:]))
+            for p_u in lv_params[:3]:
+                if p_u in raw_ln:
+                    for p_alt in lv_locals[:4]:
+                        if p_alt != p_u and p_alt not in raw_ln:
+                            _add(f"local_var_sub({p_u}->{p_alt}@L{t_ln})", "".join(lines[: t_ln - 1] + [re.sub(rf"\b{re.escape(p_u)}\b", p_alt, raw_ln, count=1)] + lines[t_ln:]))
+
+    # 4. Scope-grounded 1-hole Minimal-Subtree Cross-Repo Transfer (learned from real OSS fix pairs!)
     # Cap duplicate rule descriptions to 2 per rule so one rule never crowds out other candidates!
     _rule_counts: dict[str, int] = {}
     for d, s in _transfer_candidates_at_line(src, lineno):
@@ -475,7 +532,7 @@ def _generate_python_candidates_at_site(
         _rule_counts[d] = _rule_counts.get(d, 0) + 1
         _add(d, s)
 
-    # 3. Direct safe line-level comparison & boolean operator flips
+    # 5. Direct safe line-level comparison & boolean operator flips
     if 1 <= lineno <= len(lines):
         raw = lines[lineno - 1]
         for old_op, new_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None"), (" and ", " or "), (" or ", " and ")):
@@ -507,7 +564,7 @@ def solve_python_with_container_bridge(
     referenced_symbols: Sequence[str] = (),
     issue_text: str = "",
     timeout_s: float = 45.0,
-    max_candidates: int = 36,
+    max_candidates: int = 48,
 ) -> dict[str, Any]:
     """Solve a Python repo bug executing every probe & patch check inside the live Docker container."""
     t0 = time.monotonic()
@@ -580,6 +637,26 @@ def solve_python_with_container_bridge(
             if fkey not in seen_funcs:
                 seen_funcs.add(fkey)
                 sites.append((rf.rel_path, rf.lineno))
+
+    # LocAgent 2-hop RepoGraph symbol neighborhood expansion when sites < 5
+    if len(sites) < 5:
+        try:
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import build_repograph
+            rg_files: dict[str, str] = {}
+            for rf_p, _ in sites[:3]:
+                if (ws / rf_p).is_file():
+                    rg_files[rf_p] = (ws / rf_p).read_text(encoding="utf-8", errors="replace")
+            if rg_files:
+                rg = build_repograph(rg_files)
+                for sym_rg in (list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets))[:6]:
+                    for nd_rg in rg.search(sym_rg, limit=3):
+                        rp_rg = str(getattr(nd_rg, "file", "") or "")
+                        ln_rg = int(getattr(nd_rg, "lineno", 1) or 1)
+                        if rp_rg and (rp_rg, f"L{ln_rg}") not in seen_funcs and (ws / rp_rg).is_file():
+                            seen_funcs.add((rp_rg, f"L{ln_rg}"))
+                            sites.append((rp_rg, ln_rg))
+        except Exception:
+            pass
 
     if len(sites) < 3:
         sym_pool = list(referenced_symbols) + _extract_test_imported_symbols(ws, test_targets)

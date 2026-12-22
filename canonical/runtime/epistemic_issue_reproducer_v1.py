@@ -66,6 +66,7 @@ _PY_HARNESS_ERRORS = (
     "ERROR collecting ",
     "required positional argument",
     "positional argument but",
+    "fixture '",
 )
 
 _PYTEST_AVAIL_CACHE: dict[str, bool] = {}

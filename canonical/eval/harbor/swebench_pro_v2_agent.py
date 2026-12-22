@@ -1209,6 +1209,7 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
             )
 
             def _run_with_bridge() -> dict[str, Any]:
+                rem_trial = max(60.0, float(self.agent_timeout_s) - (time.monotonic() - t0) - 90.0)
                 with _ce_bridge.activate_bridge(bridge):
                     return run_engine_on_tree(
                         tree,
@@ -1216,7 +1217,7 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
                         store_path=self.store_path,
                         memory_path=self.memory_path,
                         ablate_store=self.ablate_store,
-                        timeout_s=self.agent_timeout_s,
+                        timeout_s=rem_trial,
                         proposer_fn=self.proposer_fn,
                         distill_store_path=self.distill_store_path,
                     )

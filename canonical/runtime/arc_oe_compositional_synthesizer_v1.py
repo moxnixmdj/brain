@@ -2644,6 +2644,123 @@ def _induce_arcgraph_raycast_or_spawn(train_pairs: Sequence[Tuple[Grid, Grid]]) 
 
         if all(_apply_halo(x) == y for x, y in train_pairs):
             return f"arcgraph_ortho_halo:{hc}", _apply_halo
+
+    # 3. Optical 2x2 L-triomino diagonal ray-cast with 90-degree reflection on singleton obstacles
+    for tip_sign in (1, -1):
+        def _apply_triomino_bounce(g: Grid, _sign: int = tip_sign) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+            emitters = []
+            obstacles: set[Tuple[int, int]] = set()
+            for o in objs:
+                if o["area"] == 3 and o["bh"] == 2 and o["bw"] == 2:
+                    r0, c0, _, _ = o["bbox"]
+                    col = o["color"]
+                    cset = o["pts"]
+                    for mr in (r0, r0 + 1):
+                        for mc in (c0, c0 + 1):
+                            if (mr, mc) not in cset:
+                                # Ray shoots out of the opposite corner away from missing corner (or toward missing corner if _sign==-1)
+                                opp_r, opp_c = (2 * r0 + 1 - mr), (2 * c0 + 1 - mc)
+                                dr = _sign * (1 if opp_r > mr else -1)
+                                dc = _sign * (1 if opp_c > mc else -1)
+                                sr = (opp_r + dr) if _sign == 1 else (mr + dr)
+                                sc = (opp_c + dc) if _sign == 1 else (mc + dc)
+                                emitters.append((sr, sc, dr, dc, col))
+                else:
+                    obstacles.update(o["pts"])
+            if not emitters:
+                return g
+            out = [list(r) for r in g]
+            for sr, sc, dr, dc, col in emitters:
+                rr, cc, cur_col = sr, sc, col
+                for _step in range(h * w):
+                    if not (0 <= rr < h and 0 <= cc < w) or g[rr][cc] != bg:
+                        break
+                    hit_v = 0 <= rr + dr < h and (rr + dr, cc) in obstacles
+                    hit_h = 0 <= cc + dc < w and (rr, cc + dc) in obstacles
+                    if hit_v and not hit_h:
+                        cur_col = g[rr + dr][cc]
+                        dr = -dr
+                    elif hit_h and not hit_v:
+                        cur_col = g[rr][cc + dc]
+                        dc = -dc
+                    elif hit_v and hit_h:
+                        cur_col = g[rr + dr][cc]
+                        dr, dc = -dr, -dc
+                    out[rr][cc] = cur_col
+                    rr += dr
+                    cc += dc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_triomino_bounce(x) == y for x, y in train_pairs):
+            return f"arcgraph_triomino_bounce:{tip_sign}", _apply_triomino_bounce
+
+    # 3. Frame-marker intersection stamp: shelf objects stamped at (row_marker, col_marker) intersections inside framed box
+    def _apply_frame_marker_stamp(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bg = _bg_color(g)
+        # Detect innermost frame box [0..h-1, fc..w-1] whose borders are non-bg and interior is empty
+        fc = -1
+        for c in range(w - 4, 1, -1):
+            if all(g[0][cc] != bg and g[h - 1][cc] != bg for cc in range(c, w)) and all(g[r][c] != bg and g[r][w - 1] != bg for r in range(h)):
+                interior_nonbg = sum(1 for r in range(1, h - 1) for cc in range(c + 1, w - 1) if g[r][cc] != bg)
+                if interior_nonbg == 0:
+                    fc = c
+                    break
+        if fc < 2:
+            return g
+        # Optional full-height separator column just left of frame
+        sep_c = fc - 1 if all(g[r][fc - 1] == g[0][fc - 1] != bg for r in range(h)) else -1
+        shelf_end = sep_c if sep_c >= 0 else fc
+        # Determine dominant frame color on borders
+        bcounts: Dict[int, int] = {}
+        for cc in range(fc, w):
+            bcounts[g[0][cc]] = bcounts.get(g[0][cc], 0) + 1
+            bcounts[g[h - 1][cc]] = bcounts.get(g[h - 1][cc], 0) + 1
+        for r in range(1, h - 1):
+            bcounts[g[r][fc]] = bcounts.get(g[r][fc], 0) + 1
+            bcounts[g[r][w - 1]] = bcounts.get(g[r][w - 1], 0) + 1
+        frame_dom = max(bcounts, key=lambda k: bcounts[k])
+        row_markers: Dict[int, List[int]] = {}
+        for r in range(1, h - 1):
+            c_l = g[r][fc]
+            if c_l != frame_dom and c_l == g[r][w - 1]:
+                row_markers.setdefault(c_l, []).append(r)
+        col_markers: Dict[int, List[int]] = {}
+        for cc in range(fc + 1, w - 1):
+            c_t = g[0][cc]
+            if c_t != frame_dom and c_t == g[h - 1][cc]:
+                col_markers.setdefault(c_t, []).append(cc)
+        if not row_markers or not col_markers:
+            return g
+        # Extract shelf objects (connected same-color components in cols [0..shelf_end-1], diag=True)
+        shelf_grid = tuple(tuple(g[r][c] if c < shelf_end else bg for c in range(w)) for r in range(h))
+        objs = _extract_components(shelf_grid, bg=bg, diag=True, same_color=True)
+        out = [list(r) for r in g]
+        for o in objs:
+            col = o["color"]
+            if col in row_markers and col in col_markers:
+                r0, c0, r1, c1 = o["bbox"]
+                cr = (r0 + r1) // 2
+                cc = (c0 + c1) // 2
+                offsets = [(rr - cr, ccc - cc) for rr, ccc, _ in o["cells"]]
+                for rr, ccc, _ in o["cells"]:
+                    out[rr][ccc] = bg
+                for mr in row_markers[col]:
+                    for mc in col_markers[col]:
+                        for dr, dc in offsets:
+                            nr, nc = mr + dr, mc + dc
+                            if 1 <= nr < h - 1 and fc + 1 <= nc < w - 1 and out[nr][nc] == bg:
+                                out[nr][nc] = col
+        return tuple(tuple(r) for r in out)
+
+    if all(_apply_frame_marker_stamp(x) == y for x, y in train_pairs):
+        return "arcgraph_frame_marker_stamp", _apply_frame_marker_stamp
+
     return None
 
 
@@ -4642,25 +4759,7 @@ def synthesize_arc_oe_program(
     if _cell_hit is not None:
         return _cell_hit[0], _cell_hit[1], None
 
-    # 7. Exact cell-relational symbolic decision-tree induction fallback (same-shape ARC grids)
-    if pairs and all(len(x) == len(y) and x and len(x[0]) == len(y[0]) for x, y in pairs):
-        try:
-            from canonical.runtime.visual_symbolic_rule_inducer_v1 import induce as _vsri_induce, predict as _vsri_predict
-
-            _vs_res = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs], max_depth=4)
-            if _vs_res.get("status") == "EXACT_RULES_FOUND" and _vs_res.get("rules"):
-                _rule0 = _vs_res["rules"][0]
-
-                def _vsri_fn(g: Grid, _r0=_rule0) -> Grid:
-                    _pr = _vsri_predict(_r0, _to_list(g))
-                    return _to_grid(_pr["prediction"]) if _pr.get("status") == "PREDICTED" else g
-
-                if all(_vsri_fn(x) == y for x, y in pairs):
-                    return "VSRI_CELL_TREE", _vsri_fn, None
-        except Exception:
-            pass
-
-    # 8. Exact-consistency ARC-Zero-Learned v2 fallback (periodic repair, macrogrid, motif, marker line, color swap)
+    # 7. Exact-consistency ARC-Zero-Learned v2 fallback BEFORE cell-tree (prevents overfitted cell trees masking general rules)
     if pairs:
         try:
             from canonical.runtime.arc_zero_learned_solver_v2 import fit_candidates as _az2_fit
@@ -4673,6 +4772,31 @@ def synthesize_arc_oe_program(
 
                 if all(_az2_fn(x) == y for x, y in pairs):
                     return f"ARC_ZERO_V2:{getattr(_cand, 'family', 'cand')}", _az2_fn, None
+        except Exception:
+            pass
+
+    # 8. Exact cell-relational symbolic decision-tree induction with Leave-One-Pair-Out (LOOCV) generalization gate
+    if len(pairs) >= 2 and all(len(x) == len(y) and x and len(x[0]) == len(y[0]) for x, y in pairs):
+        try:
+            from canonical.runtime.visual_symbolic_rule_inducer_v1 import induce as _vsri_induce, predict as _vsri_predict
+
+            # LOOCV check: must generalize from pairs[:-1] -> pairs[-1] to reject memorized pixel trees!
+            _vs_cv = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs[:-1]], max_depth=3)
+            _cv_ok = False
+            if _vs_cv.get("status") == "EXACT_RULES_FOUND" and _vs_cv.get("rules"):
+                _pr_cv = _vsri_predict(_vs_cv["rules"][0], _to_list(pairs[-1][0]))
+                _cv_ok = _pr_cv.get("status") == "PREDICTED" and _to_grid(_pr_cv["prediction"]) == pairs[-1][1]
+            if _cv_ok:
+                _vs_res = _vsri_induce([{"input": _to_list(x), "output": _to_list(y)} for x, y in pairs], max_depth=3)
+                if _vs_res.get("status") == "EXACT_RULES_FOUND" and _vs_res.get("rules"):
+                    _rule0 = _vs_res["rules"][0]
+
+                    def _vsri_fn(g: Grid, _r0=_rule0) -> Grid:
+                        _pr = _vsri_predict(_r0, _to_list(g))
+                        return _to_grid(_pr["prediction"]) if _pr.get("status") == "PREDICTED" else g
+
+                    if all(_vsri_fn(x) == y for x, y in pairs):
+                        return "VSRI_CELL_TREE", _vsri_fn, None
         except Exception:
             pass
 
