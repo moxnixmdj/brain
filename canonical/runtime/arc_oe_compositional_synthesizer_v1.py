@@ -710,6 +710,116 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
     if all(_framed_subcell_periodic_repair(x) == y for x, y in train_pairs):
         return "FRAMED_ROW_PERIODIC_REPAIR", _framed_subcell_periodic_repair
 
+    # 3D2. Corner-Legend Enclosed-Hole Fill (2xK / Kx2 key-value legend + enclosed bg pockets)
+    def _legend_enclosed_hole_fill(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = 0 if any(0 in row for row in g) else _bg_color(g)
+        visited = [[False] * w for _ in range(h)]
+        q: deque[Tuple[int, int]] = deque()
+        for r in range(h):
+            for c in (0, w - 1):
+                if g[r][c] == bg and not visited[r][c]:
+                    visited[r][c] = True
+                    q.append((r, c))
+        for c in range(w):
+            for r in (0, h - 1):
+                if g[r][c] == bg and not visited[r][c]:
+                    visited[r][c] = True
+                    q.append((r, c))
+        while q:
+            r, c = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < h and 0 <= nc < w and not visited[nr][nc] and g[nr][nc] == bg:
+                    visited[nr][nc] = True
+                    q.append((nr, nc))
+        holes: List[Tuple[List[Tuple[int, int]], int]] = []
+        seen_h = [[False] * w for _ in range(h)]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == bg and not visited[r][c] and not seen_h[r][c]:
+                    comp: List[Tuple[int, int]] = []
+                    borders: Set[int] = set()
+                    hq: deque[Tuple[int, int]] = deque([(r, c)])
+                    seen_h[r][c] = True
+                    while hq:
+                        cr, cc = hq.popleft()
+                        comp.append((cr, cc))
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w:
+                                if g[nr][nc] == bg and not visited[nr][nc] and not seen_h[nr][nc]:
+                                    seen_h[nr][nc] = True
+                                    hq.append((nr, nc))
+                                elif g[nr][nc] != bg:
+                                    borders.add(g[nr][nc])
+                    if len(borders) == 1:
+                        holes.append((comp, next(iter(borders))))
+        if not holes:
+            return g
+        hole_colors = {b for _, b in holes}
+        comp_id = [[-1] * w for _ in range(h)]
+        comps: List[List[Tuple[int, int]]] = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and comp_id[r][c] == -1:
+                    cid = len(comps)
+                    cells: List[Tuple[int, int]] = []
+                    cq: deque[Tuple[int, int]] = deque([(r, c)])
+                    comp_id[r][c] = cid
+                    while cq:
+                        cr, cc = cq.popleft()
+                        cells.append((cr, cc))
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and g[nr][nc] != bg and comp_id[nr][nc] == -1:
+                                comp_id[nr][nc] = cid
+                                cq.append((nr, nc))
+                    comps.append(cells)
+        best_score = 0
+        cmap: Dict[int, int] = {}
+        for cells in comps:
+            rs = [r for r, _ in cells]
+            cs = [c for _, c in cells]
+            r0, r1, c0, c1 = min(rs), max(rs), min(cs), max(cs)
+            rh, rw = r1 - r0 + 1, c1 - c0 + 1
+            if len(cells) != rh * rw:
+                continue
+            candidates: List[Tuple[List[int], List[int]]] = []
+            if rh == 2 and rw >= 2:
+                top = [g[r0][c] for c in range(c0, c1 + 1)]
+                bot = [g[r1][c] for c in range(c0, c1 + 1)]
+                if len(set(top)) == rw:
+                    candidates.append((top, bot))
+                if len(set(bot)) == rw:
+                    candidates.append((bot, top))
+            if rw == 2 and rh >= 2:
+                left = [g[r][c0] for r in range(r0, r1 + 1)]
+                right = [g[r][c1] for r in range(r0, r1 + 1)]
+                if len(set(left)) == rh:
+                    candidates.append((left, right))
+                if len(set(right)) == rh:
+                    candidates.append((right, left))
+            for keys, vals in candidates:
+                ov = len(hole_colors & set(keys))
+                if ov > best_score:
+                    best_score = ov
+                    cmap = dict(zip(keys, vals))
+        if not cmap:
+            return g
+        out = [list(row) for row in g]
+        for comp, b in holes:
+            if b in cmap:
+                v = cmap[b]
+                for r, c in comp:
+                    out[r][c] = v
+        return tuple(tuple(row) for row in out)
+
+    if all(_legend_enclosed_hole_fill(x) == y for x, y in train_pairs):
+        return "LEGEND_HOLE_FILL", _legend_enclosed_hole_fill
+
     # 3E. Divider-Split Panel Boolean Algebra (AND / OR / XOR / XNOR / NOR)
     def _split_divider_panels(g: Grid) -> Optional[List[Grid]]:
         h, w = _dims(g)

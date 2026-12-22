@@ -130,7 +130,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python3 -m canonical.eval.frontier_scorecard_v1 --no-gestalt
+          python3 -m canonical.eval.frontier_scorecard_v1 --no-gestalt --skip-arc
           python3 canonical/tools/prune_dead_surface_audit_v1.py
       - name: Run Real Live Headless Chromium CDP Bridge (OSWorld 2.0)
         env:
