@@ -30996,6 +30996,54 @@ def _attach_final_unification_bridges() -> None:
         UnifiedZeroWeightCoreV1.decide_osworld_overlay = _decide_osworld_overlay
 
     if not hasattr(UnifiedZeroWeightCoreV1, "solve_coact_computer_terminal"):
+        def _extract_rgb_ui_boxes(rgb_frame: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+            """Zero-weight structural CV UI region extractor from an RGB/pixel screen array."""
+            h = len(rgb_frame)
+            w = len(rgb_frame[0]) if h else 0
+            if not h or not w:
+                return []
+            # Quantize background color from screen corners/most-common border pixel
+            border_cols: Dict[Tuple[int, ...], int] = {}
+            for r in (0, h - 1):
+                for c in range(w):
+                    px = tuple(rgb_frame[r][c]) if isinstance(rgb_frame[r][c], (list, tuple)) else (int(rgb_frame[r][c]),)
+                    border_cols[px] = border_cols.get(px, 0) + 1
+            bg_px = max(border_cols, key=lambda k: border_cols[k])
+            vis = [[False] * w for _ in range(h)]
+            boxes: List[Dict[str, Any]] = []
+            for r in range(h):
+                for c in range(w):
+                    px = tuple(rgb_frame[r][c]) if isinstance(rgb_frame[r][c], (list, tuple)) else (int(rgb_frame[r][c]),)
+                    if px == bg_px or vis[r][c]:
+                        continue
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    r0 = r1 = r
+                    c0 = c1 = c
+                    qi = 0
+                    while qi < len(q):
+                        rr, cc = q[qi]
+                        qi += 1
+                        r0, r1 = min(r0, rr), max(r1, rr)
+                        c0, c1 = min(c0, cc), max(c1, cc)
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = rr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc]:
+                                npx = tuple(rgb_frame[nr][nc]) if isinstance(rgb_frame[nr][nc], (list, tuple)) else (int(rgb_frame[nr][nc]),)
+                                if npx != bg_px:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    area = len(q)
+                    if area >= 2:
+                        boxes.append({
+                            "id": f"cv_box_{len(boxes)}",
+                            "role": "button" if (c1 - c0 + 1) >= (r1 - r0 + 1) else "widget",
+                            "name": f"ui_region_{len(boxes)}",
+                            "bbox": [c0, r0, c1 + 1, r1 + 1],
+                            "area": area,
+                        })
+            return boxes
+
         def _solve_coact_computer_terminal(
             self,
             goal_text: str,
@@ -31004,12 +31052,14 @@ def _attach_final_unification_bridges() -> None:
             argv: Optional[Sequence[str]] = None,
             env_overrides: Optional[Dict[str, str]] = None,
             a11y_nodes: Optional[Sequence[Dict[str, Any]]] = None,
+            rgb_frame: Optional[Sequence[Sequence[Any]]] = None,
+            ocr_tokens: Optional[Sequence[Dict[str, Any]]] = None,
             osworld_state: Optional[Mapping[str, Any]] = None,
             max_steps: int = 8,
         ) -> Dict[str, Any]:
             """CoAct-1 dual-channel orchestrator (`0` weights):
             Channel 1 (Shell/JIT-CLI Programmer FIRST): `jit_closed_loop_terminal_execute` / `solve_terminal_agent_unified`.
-            Channel 2 (GUI/A11y Operator SECOND): `osworld_v21_app_policy_overlay_v5` + `ground_ui_unified_horizon`.
+            Channel 2 (GUI/A11y/CV Operator SECOND): `osworld_v21_app_policy_overlay_v5` + `ground_ui_unified_horizon` + RGB CV boxes.
             """
             # Channel 1: Direct CLI / Shell execution with JIT `--help` + env/chmod repair
             if argv:
@@ -31036,6 +31086,33 @@ def _attach_final_unification_bridges() -> None:
                 ui_res = self.ground_ui_unified_horizon(goal_text, list(a11y_nodes))
                 if (ui_res.get("grounded") or {}).get("matched") or ui_res.get("aimed"):
                     return {"channel": "coact_gui_grounding", "solved": True, "ui": ui_res, "weights": 0}
+
+            # Channel 2c: Zero-weight RGB structural CV boxes + OCR token binding when A11y is absent
+            if rgb_frame is not None:
+                cv_nodes = _extract_rgb_ui_boxes(rgb_frame)
+                for tok in (ocr_tokens or ()):
+                    if isinstance(tok, Mapping) and tok.get("text"):
+                        tb = tok.get("bbox")
+                        matched_box = None
+                        if isinstance(tb, (list, tuple)) and len(tb) == 4:
+                            tcx, tcy = (tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0
+                            for bx in cv_nodes:
+                                b = bx["bbox"]
+                                if b[0] <= tcx <= b[2] and b[1] <= tcy <= b[3]:
+                                    bx["name"] = str(tok["text"])
+                                    matched_box = bx
+                                    break
+                        if matched_box is None:
+                            cv_nodes.append({
+                                "id": f"ocr_{len(cv_nodes)}",
+                                "role": "button",
+                                "name": str(tok["text"]),
+                                "bbox": list(tb) if isinstance(tb, (list, tuple)) and len(tb) == 4 else [0, 0, 10, 10],
+                            })
+                if cv_nodes:
+                    ui_cv = self.ground_ui_unified_horizon(goal_text, cv_nodes)
+                    if (ui_cv.get("grounded") or {}).get("matched") or ui_cv.get("aimed"):
+                        return {"channel": "coact_cv_ocr_grounding", "solved": True, "cv_boxes": len(cv_nodes), "ui": ui_cv, "weights": 0}
 
             # Channel 1b: Goal-driven terminal agent fallback (`UniversalComputerAgent` + `RealTerminalEnv`)
             term_res = self.solve_terminal_agent_unified(workspace, goal_text, max_steps=max_steps)

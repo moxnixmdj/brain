@@ -2886,6 +2886,287 @@ def _induce_arcgraph_relational_ilp(train_pairs: Sequence[Tuple[Grid, Grid]]) ->
     return None
 
 
+def _induce_arcgraph_topology_physics(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Wall-partitioned room ring-distance flood topology (zero weights, zero task constants)."""
+    if not train_pairs or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _apply_room_ring_flood(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        counts = Counter(v for row in g for v in row)
+        dom_global = counts.most_common(1)[0][0]
+        for wall_col, cnt in counts.most_common():
+            if wall_col == dom_global or cnt < min(h, w):
+                continue
+            vis = [[False] * w for _ in range(h)]
+            rooms: List[List[Tuple[int, int]]] = []
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] != wall_col and not vis[r][c]:
+                        q = [(r, c)]
+                        vis[r][c] = True
+                        i = 0
+                        while i < len(q):
+                            rr, cc = q[i]
+                            i += 1
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = rr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] != wall_col:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                        rooms.append(q)
+            if len(rooms) < 2:
+                continue
+            out = [list(row) for row in g]
+            changed = False
+            for room in rooms:
+                rset = set(room)
+                rm_counts = Counter(g[rr][cc] for rr, cc in room)
+                room_dom = rm_counts.most_common(1)[0][0]
+                seeds = [(rr, cc, g[rr][cc]) for rr, cc in room if g[rr][cc] != room_dom]
+                if not seeds:
+                    continue
+                dist: Dict[Tuple[int, int], int] = {}
+                dq: deque[Tuple[int, int]] = deque()
+                for rr, cc in room:
+                    is_bnd = rr == 0 or rr == h - 1 or cc == 0 or cc == w - 1
+                    if not is_bnd:
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if (dr or dc) and g[rr + dr][cc + dc] == wall_col:
+                                    is_bnd = True
+                                    break
+                            if is_bnd:
+                                break
+                    if is_bnd:
+                        dist[(rr, cc)] = 0
+                        dq.append((rr, cc))
+                while dq:
+                    rr, cc = dq.popleft()
+                    nd = dist[(rr, cc)] + 1
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nxt = (rr + dr, cc + dc)
+                            if nxt in rset and nxt not in dist:
+                                dist[nxt] = nd
+                                dq.append(nxt)
+                seed_by_d: Dict[int, int] = {}
+                for rr, cc, col in seeds:
+                    seed_by_d[dist.get((rr, cc), 0)] = col
+                if not seed_by_d:
+                    continue
+                max_d = max(seed_by_d)
+                palette = [seed_by_d.get(k, room_dom) for k in range(max_d + 1)]
+                period = len(palette)
+                for rr, cc in room:
+                    out[rr][cc] = palette[dist.get((rr, cc), 0) % period]
+                changed = True
+            if changed:
+                return tuple(tuple(row) for row in out)
+        return g
+
+    if all(_apply_room_ring_flood(x) == y for x, y in pairs):
+        return "arcgraph_room_ring_flood", _apply_room_ring_flood
+
+    def _apply_gravity_basin_fill_for_color(g: Grid, liq_col: int) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        if liq_col == bg:
+            return g
+        reach: set[Tuple[int, int]] = set()
+        dq: deque[Tuple[int, int]] = deque()
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == liq_col:
+                    reach.add((r, c))
+                    dq.append((r, c))
+        if not reach:
+            return g
+        while dq:
+            rr, cc = dq.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = rr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in reach and g[nr][nc] in (bg, liq_col):
+                    reach.add((nr, nc))
+                    dq.append((nr, nc))
+        out = [list(row) for row in g]
+        free_count = 0
+        for r in range(h):
+            c = 0
+            while c < w:
+                if out[r][c] == liq_col:
+                    c0 = c
+                    while c + 1 < w and out[r][c + 1] == liq_col:
+                        c += 1
+                    c1 = c
+                    if (c0 > 0 and g[r][c0 - 1] == bg) or (c1 + 1 < w and g[r][c1 + 1] == bg):
+                        for cc in range(c0, c1 + 1):
+                            out[r][cc] = bg
+                            free_count += 1
+                c += 1
+        if free_count == 0:
+            return g
+        rem = free_count
+        for mode in ("same_wall", "any_wall", "wall_edge"):
+            prog = True
+            while rem > 0 and prog:
+                prog = False
+                for r in range(h - 1, -1, -1):
+                    if rem <= 0:
+                        break
+                    c = 0
+                    while c < w and rem > 0:
+                        if out[r][c] == bg and (r, c) in reach:
+                            c0 = c
+                            while c + 1 < w and out[r][c + 1] == bg and (r, c + 1) in reach:
+                                c += 1
+                            c1 = c
+                            lw = out[r][c0 - 1] if c0 > 0 else None
+                            rw = out[r][c1 + 1] if c1 + 1 < w else None
+                            lw_ok = lw is not None and lw not in (bg, liq_col)
+                            rw_ok = rw is not None and rw not in (bg, liq_col)
+                            supp = (r == h - 1) or all(out[r + 1][cc] != bg for cc in range(c0, c1 + 1))
+                            ok = False
+                            if supp:
+                                if mode == "same_wall":
+                                    ok = lw_ok and rw_ok and lw == rw
+                                elif mode == "any_wall":
+                                    ok = lw_ok and rw_ok
+                                else:
+                                    ok = (lw_ok and rw is None) or (rw_ok and lw is None)
+                            if ok:
+                                for cc in range(c0, c1 + 1):
+                                    if rem <= 0:
+                                        break
+                                    out[r][cc] = liq_col
+                                    rem -= 1
+                                    prog = True
+                        c += 1
+        if rem == 0:
+            return tuple(tuple(row) for row in out)
+        return g
+
+    common_cols: Optional[set[int]] = None
+    for x, _y in pairs:
+        bg_x = _bg_color(x)
+        x_cols = {v for row in x for v in row if v != bg_x}
+        common_cols = x_cols if common_cols is None else (common_cols & x_cols)
+    for cand_liq in sorted(common_cols or ()):
+        fn_liq = lambda g, _lc=cand_liq: _apply_gravity_basin_fill_for_color(g, _lc)
+        if all(fn_liq(x) == y for x, y in pairs):
+            return f"arcgraph_gravity_basin_fill:{cand_liq}", fn_liq
+
+    def _apply_cavity_apex_eject(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 4 or w < 4:
+            return g
+        bg = _bg_color(g)
+        vis = [[False] * w for _ in range(h)]
+        comps: List[Tuple[int, set[Tuple[int, int]]]] = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and not vis[r][c]:
+                    col = g[r][c]
+                    q = [(r, c)]
+                    vis[r][c] = True
+                    i = 0
+                    while i < len(q):
+                        rr, cc = q[i]
+                        i += 1
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                if dr == 0 and dc == 0:
+                                    continue
+                                nr, nc = rr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                                    vis[nr][nc] = True
+                                    q.append((nr, nc))
+                    comps.append((col, set(q)))
+        out = [list(row) for row in g]
+        changed = False
+        for hc, hset in comps:
+            if len(hset) < 4:
+                continue
+            r0 = min(r for r, _ in hset)
+            r1 = max(r for r, _ in hset)
+            c0 = min(c for _, c in hset)
+            c1 = max(c for _, c in hset)
+            trapped: Dict[int, List[Tuple[int, int]]] = {}
+            for r in range(r0, r1 + 1):
+                for c in range(c0, c1 + 1):
+                    v = g[r][c]
+                    if v != bg and v != hc:
+                        trapped.setdefault(v, []).append((r, c))
+            if not trapped:
+                continue
+            best_dir: Optional[Tuple[int, int]] = None
+            best_sc = 0
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                sc = 0
+                for _col, pts in trapped.items():
+                    for rr, cc in pts:
+                        blk = False
+                        r_, c_ = rr + dr, cc + dc
+                        while r0 <= r_ <= r1 and c0 <= c_ <= c1:
+                            if (r_, c_) in hset:
+                                blk = True
+                                break
+                            r_ += dr
+                            c_ += dc
+                        opn = True
+                        r_, c_ = rr - dr, cc - dc
+                        while r0 <= r_ <= r1 and c0 <= c_ <= c1:
+                            if (r_, c_) in hset:
+                                opn = False
+                                break
+                            r_ -= dr
+                            c_ -= dc
+                        if blk and opn:
+                            sc += 1
+                if sc > best_sc:
+                    best_sc = sc
+                    best_dir = (dr, dc)
+            if best_dir is None:
+                continue
+            dr, dc = best_dir
+            if dr == -1:
+                tips = sorted((r, c) for r, c in hset if r == r0)
+            elif dr == 1:
+                tips = sorted((r, c) for r, c in hset if r == r1)
+            elif dc == -1:
+                tips = sorted((r, c) for r, c in hset if c == c0)
+            else:
+                tips = sorted((r, c) for r, c in hset if c == c1)
+            tr_r, tr_c = tips[len(tips) // 2]
+            for scol, pts in trapped.items():
+                for rr, cc in pts:
+                    out[rr][cc] = bg
+                n = len(pts)
+                r_, c_ = tr_r + dr, tr_c + dc
+                k = 0
+                while k < n and 0 <= r_ < h and 0 <= c_ < w:
+                    out[r_][c_] = scol
+                    r_ += dr
+                    c_ += dc
+                    k += 1
+                changed = True
+        return tuple(tuple(row) for row in out) if changed else g
+
+    if all(_apply_cavity_apex_eject(x) == y for x, y in pairs):
+        return "arcgraph_cavity_apex_eject", _apply_cavity_apex_eject
+    return None
+
+
 def _induce_arcgraph_inverse_diff_vsa(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
     """ARC-AGI-2 demand-driven inverse-diff + VSAJoin compositional families:
     1) Enclosed-hole fill (constant or enclosing-border color);
@@ -3426,6 +3707,7 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
+        _induce_arcgraph_topology_physics,
         _induce_arcgraph_relational_ilp,
         _induce_arcgraph_inverse_diff_vsa,
         _induce_arcgraph_object_rank_ops,

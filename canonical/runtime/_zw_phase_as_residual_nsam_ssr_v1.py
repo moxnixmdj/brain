@@ -6934,9 +6934,14 @@ def evaluate_systematic_edit_corpus(
     jit_tot_hits = 0
     jit_tot_shown = 0
     gfix = BipartiteGetafixEditBank() if use_bipartite_getafix else None
+    slotted_eg = None
     if gfix is not None:
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph as _SlottedEG
+        slotted_eg = _SlottedEG()
         for _d, r_s, _f, _ctx, adds, dels in train_recs:
             gfix.observe_hunk(dels, adds, repo=r_s, ctx=_ctx)
+            for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
+                slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n")
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
@@ -7000,6 +7005,26 @@ def evaluate_systematic_edit_corpus(
                     if _gx["stmt"] not in gfix_stmts:
                         gfix_stmts.append(_gx["stmt"])
                         gfix_rules_used.append((_gx["stmt"], _gx["rule"]))
+            # Collect up to 2 context-aware SlottedVersionedEGraph AST morphisms without evicting `gfix_stmts`
+            slotted_stmts: List[str] = []
+            if slotted_eg is not None and slotted_eg.morphisms:
+                import ast as _ast_se
+                _ctoks_se = set(_ay_tokenize_plain(" ".join(ctx + dels)))
+                for _sln in (dels[:8] + ctx[:8]):
+                    try:
+                        _ast_se.parse(_sln)
+                    except SyntaxError:
+                        continue
+                    for _scand, _sdesc, _ssc in slotted_eg.propose_multi_hunk_rewrites(_sln + "\n", ctx_tokens=_ctoks_se, max_candidates=3):
+                        _ss = _scand.strip()
+                        if _ss and _ss != _sln.strip() and _is_parseable(_ss) and _ss not in gfix_stmts and _ss not in slotted_stmts:
+                            slotted_stmts.append(_ss)
+                            if len(slotted_stmts) >= 2:
+                                break
+                    if len(slotted_stmts) >= 2:
+                        break
+        else:
+            slotted_stmts = []
         # Optional Blue-Pencil single-line transform proposals on pre-edit lines (ctx + dels, both precede the commit!)
         bp_stmts: List[str] = []
         if bp is not None and bp._rules:
@@ -7020,7 +7045,7 @@ def evaluate_systematic_edit_corpus(
                                 break
                 if len(bp_stmts) >= 8:
                     break
-        extra_stmts = gfix_stmts + bp_stmts
+        extra_stmts = gfix_stmts + slotted_stmts + bp_stmts
         # Pull a slightly wider pool when causal_online is active so newly-learned templates can promote into top_k
         pool_k = max(top_k * 2, 40) if causal_online else max(1, top_k - len(extra_stmts))
         prop = synth.propose_add_statements(
@@ -7055,9 +7080,9 @@ def evaluate_systematic_edit_corpus(
         kept = raw_cands[: max(1, top_k - len(extra_stmts))]
         c_stmts = {c["stmt"] for c in kept}
         c_alphas = {c["alpha_dump"] for c in kept}
-        if gfix_stmts and gold_stmts and (set(gfix_stmts) & gold_stmts):
+        if (gfix_stmts or slotted_stmts) and gold_stmts and (set(gfix_stmts + slotted_stmts) & gold_stmts):
             gfix_hits += 1
-        for gs_cand in gfix_stmts:
+        for gs_cand in gfix_stmts + slotted_stmts:
             c_stmts.add(gs_cand)
             gnm = synth._norm_cached(gs_cand)
             if gnm is not None:
@@ -7100,6 +7125,9 @@ def evaluate_systematic_edit_corpus(
                 for _gstmt, _grule in gfix_rules_used:
                     gfix.observe_outcome(_grule, _gstmt in gold_stmts)
                 gfix.observe_hunk(dels, adds, repo=r_s, ctx=ctx)
+                if slotted_eg is not None:
+                    for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
+                        slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n")
             if bp is not None and len(bp._rules) < 1024:
                 for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
                     bp.learn_edit_script([(_ds, _as)])

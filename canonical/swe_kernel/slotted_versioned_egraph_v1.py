@@ -286,6 +286,7 @@ class SlottedMorphism:
     rhs_ir: Any
     count: int = 1
     kind: str = "expr"
+    free_rhs_syms: Tuple[str, ...] = ()
 
 
 class SlottedVersionedEGraph:
@@ -338,22 +339,43 @@ class SlottedVersionedEGraph:
 
     def _record_morphism(self, version: int, lhs_node: ast.AST, rhs_node: ast.AST, kind: str) -> int:
         lhs_ir, lmap = _slot_canonical_ir(lhs_node)
-        rhs_ir, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
-        if lhs_ir == rhs_ir:
-            return 0
-        rhs_slots = {x for x in _collect_slots(rhs_ir) if not x.startswith("B:")}
+        # Preserve RHS-introduced names as concrete `B:<name>` literals when absent from LHS
+        rhs_map = dict(lmap)
+        rhs_ir_raw, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
+        rhs_slots = {x for x in _collect_slots(rhs_ir_raw) if not x.startswith("B:")}
         lhs_slots = {x for x in _collect_slots(lhs_ir) if not x.startswith("B:")}
-        if not rhs_slots.issubset(lhs_slots):
+        extra_slots = rhs_slots - lhs_slots
+        free_syms: List[str] = []
+        if extra_slots:
+            if len(extra_slots) > 2:
+                return 0
+            # Map newly-introduced RHS names back to concrete `B:<name>` so they can be context-gated
+            inv_rhs = {v: k for k, v in _slot_canonical_ir(rhs_node, slot_map=dict(lmap))[1].items()}
+            def _freeze_free(ir_node: Any) -> Any:
+                if isinstance(ir_node, tuple):
+                    if len(ir_node) == 2 and ir_node[0] == "Slot" and ir_node[1] in extra_slots:
+                        orig_nm = inv_rhs.get(ir_node[1], "")
+                        if orig_nm:
+                            if orig_nm not in free_syms:
+                                free_syms.append(orig_nm)
+                            return ("Slot", f"B:{orig_nm}")
+                    return tuple(_freeze_free(x) for x in ir_node)
+                return ir_node
+            rhs_ir = _freeze_free(rhs_ir_raw)
+        else:
+            rhs_ir = rhs_ir_raw
+        if lhs_ir == rhs_ir:
             return 0
         id_l, _, _ = self.intern_ast(lhs_node)
         id_r, _, _ = self.intern_ast(rhs_node)
         self.union(version, id_l, id_r)
-        rid = hashlib.blake2b(repr((kind, lhs_ir, rhs_ir)).encode("utf-8"), digest_size=6).hexdigest()
+        fs_tup = tuple(sorted(free_syms))
+        rid = hashlib.blake2b(repr((kind, lhs_ir, rhs_ir, fs_tup)).encode("utf-8"), digest_size=6).hexdigest()
         if rid in self.morphisms:
             prev = self.morphisms[rid]
-            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind)
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind, prev.free_rhs_syms)
         else:
-            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, kind)
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, kind, fs_tup)
         return 1
 
     def learn_pair(self, before_src: str, after_src: str, version: int = 0) -> int:
@@ -408,6 +430,7 @@ class SlottedVersionedEGraph:
         source: str,
         *,
         focus_lines: Optional[Set[int]] = None,
+        ctx_tokens: Optional[Set[str]] = None,
         max_candidates: int = 16,
     ) -> List[Tuple[str, str, float]]:
         """Apply learned slotted expr & stmt morphisms across all matching sites (multi-hunk) and per-site."""
@@ -416,11 +439,14 @@ class SlottedVersionedEGraph:
         except SyntaxError:
             return []
         src_lines = source.splitlines(keepends=True)
-        ranked = sorted(self.morphisms.values(), key=lambda m: -m.count)[:28]
+        ranked = sorted(self.morphisms.values(), key=lambda m: (-m.count, len(m.free_rhs_syms)))
         out: List[Tuple[str, str, float]] = []
         seen: Set[str] = {source}
 
         for m in ranked:
+            if m.free_rhs_syms and m.count < 2:
+                if not ctx_tokens or not all(sym in ctx_tokens for sym in m.free_rhs_syms):
+                    continue
             hits: List[Tuple[int, int, int, int, int, str]] = []  # (lo, hi, c0, c1, count, repl)
             want_stmt = m.kind == "stmt"
             for node in ast.walk(tree):
