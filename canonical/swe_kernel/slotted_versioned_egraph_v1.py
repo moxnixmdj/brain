@@ -379,10 +379,25 @@ class SlottedVersionedEGraph:
                 if (i2 - i1) == (j2 - j1):
                     for bs, as_ in zip(bfn.body[i1:i2], afn.body[j1:j2]):
                         added += self._record_morphism(version, bs, as_, "stmt")
-                        b_exprs = [n for n in ast.walk(bs) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                        a_exprs = [n for n in ast.walk(as_) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                        if b_exprs and a_exprs:
-                            added += self._record_morphism(version, b_exprs[0], a_exprs[0], "expr")
+                        # Also extract minimal differing sub-expressions at matching structural positions
+                        def _walk_diff_exprs(bx: Any, ax: Any, depth: int = 0) -> None:
+                            nonlocal added
+                            if depth > 6:
+                                return
+                            if isinstance(bx, ast.expr) and isinstance(ax, ast.expr) and ast.dump(bx, include_attributes=False) != ast.dump(ax, include_attributes=False):
+                                if not isinstance(bx, (ast.Name, ast.Constant)):
+                                    added += self._record_morphism(version, bx, ax, "expr")
+                            if type(bx) is type(ax):
+                                for fld in getattr(bx, "_fields", ()):
+                                    vx = getattr(bx, fld, None)
+                                    vy = getattr(ax, fld, None)
+                                    if isinstance(vx, ast.AST) and isinstance(vy, ast.AST):
+                                        _walk_diff_exprs(vx, vy, depth + 1)
+                                    elif isinstance(vx, list) and isinstance(vy, list) and len(vx) == len(vy):
+                                        for ivx, ivy in zip(vx[:6], vy[:6]):
+                                            if isinstance(ivx, ast.AST) and isinstance(ivy, ast.AST):
+                                                _walk_diff_exprs(ivx, ivy, depth + 1)
+                        _walk_diff_exprs(bs, as_, 0)
                 elif (i2 - i1) == 1 and 1 <= (j2 - j1) <= 3:
                     # 1-stmt -> small sequence via Module/If or matching head stmt
                     added += self._record_morphism(version, bfn.body[i1], afn.body[j1], "stmt")

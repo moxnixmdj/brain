@@ -2764,6 +2764,128 @@ def _induce_arcgraph_raycast_or_spawn(train_pairs: Sequence[Tuple[Grid, Grid]]) 
     return None
 
 
+def _induce_arcgraph_relational_ilp(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Popper-style LOOCV-gated relational cell & neighborhood decision-list induction (0 weights).
+
+    Learns deterministic rules `(relational_features(g, r, c)) -> out_color` from `train_pairs[:-1]`
+    (zero contradictions) and strictly requires 100% exact pixel generalization on held-out `train_pairs[-1]`.
+    """
+    if len(train_pairs) < 2 or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+
+    def _extract_feats(g: Grid, proj_id: int) -> List[List[Tuple[Any, ...]]]:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        # Precompute 3-run centers/ends & row/col alignment flags (purely topological, color-agnostic)
+        is_h3_mid = [[False] * w for _ in range(h)]
+        is_h3_end = [[False] * w for _ in range(h)]
+        is_v3_mid = [[False] * w for _ in range(h)]
+        is_v3_end = [[False] * w for _ in range(h)]
+        col_has_h3_mid = [False] * w
+        row_has_v3_mid = [False] * h
+        for r in range(h):
+            for c in range(w):
+                v = g[r][c]
+                if v == bg:
+                    continue
+                if 0 < c < w - 1 and g[r][c - 1] == v and g[r][c + 1] == v:
+                    is_h3_mid[r][c] = True
+                    col_has_h3_mid[c] = True
+                    is_h3_end[r][c - 1] = True
+                    is_h3_end[r][c + 1] = True
+                if 0 < r < h - 1 and g[r - 1][c] == v and g[r + 1][c] == v:
+                    is_v3_mid[r][c] = True
+                    row_has_v3_mid[r] = True
+                    is_v3_end[r - 1][c] = True
+                    is_v3_end[r + 1][c] = True
+
+        feats: List[List[Tuple[Any, ...]]] = [[() for _ in range(w)] for _ in range(h)]
+        for r in range(h):
+            for c in range(w):
+                v = g[r][c]
+                on_b = r == 0 or r == h - 1 or c == 0 or c == w - 1
+                if proj_id == 0:
+                    feats[r][c] = (
+                        v,
+                        is_h3_mid[r][c],
+                        is_h3_end[r][c],
+                        is_v3_mid[r][c],
+                        is_v3_end[r][c],
+                        col_has_h3_mid[c],
+                        row_has_v3_mid[r],
+                    )
+                elif proj_id == 1:
+                    n_s4 = 0
+                    n_nb4 = 0
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < h and 0 <= nc < w:
+                            nv = g[nr][nc]
+                            if nv != bg:
+                                n_nb4 += 1
+                            if nv == v:
+                                n_s4 += 1
+                    feats[r][c] = (v, n_s4, n_nb4, on_b)
+                else:
+                    n_s4 = 0
+                    n_nb8 = 0
+                    nbr_cols = []
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nr, nc = r + dr, c + dc
+                            if 0 <= nr < h and 0 <= nc < w:
+                                nv = g[nr][nc]
+                                if nv != bg:
+                                    n_nb8 += 1
+                                    if abs(dr) + abs(dc) == 1:
+                                        nbr_cols.append(nv)
+                                if abs(dr) + abs(dc) == 1 and nv == v:
+                                    n_s4 += 1
+                    feats[r][c] = (v, n_s4, n_nb8, tuple(sorted(set(nbr_cols))))
+        return feats
+
+    for proj_id in (0, 1, 2):
+        rule: Dict[Tuple[Any, ...], int] = {}
+        ok = True
+        for x, y in pairs[:-1]:
+            h, w = _dims(x)
+            fx = _extract_feats(x, proj_id)
+            for r in range(h):
+                for c in range(w):
+                    k = fx[r][c]
+                    tv = y[r][c]
+                    prev = rule.get(k)
+                    if prev is not None and prev != tv:
+                        ok = False
+                        break
+                    rule[k] = tv
+                if not ok:
+                    break
+            if not ok:
+                break
+        if not ok or not rule:
+            continue
+
+        def _make_ilp(_pid: int = proj_id, _rule: Dict[Tuple[Any, ...], int] = dict(rule)) -> GridOp:
+            def _fn(g: Grid) -> Grid:
+                h, w = _dims(g)
+                fx = _extract_feats(g, _pid)
+                return tuple(tuple(_rule.get(fx[r][c], g[r][c]) for c in range(w)) for r in range(h))
+            return _fn
+
+        fn_ilp = _make_ilp()
+        # Strict LOOCV verification: must match held-out last pair AND all pairs!
+        if fn_ilp(pairs[-1][0]) == pairs[-1][1] and all(fn_ilp(x) == y for x, y in pairs):
+            return f"arcgraph_relational_ilp:p{proj_id}", fn_ilp
+    return None
+
+
 def _induce_arcgraph_inverse_diff_vsa(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
     """ARC-AGI-2 demand-driven inverse-diff + VSAJoin compositional families:
     1) Enclosed-hole fill (constant or enclosing-border color);
@@ -3304,6 +3426,7 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
+        _induce_arcgraph_relational_ilp,
         _induce_arcgraph_inverse_diff_vsa,
         _induce_arcgraph_object_rank_ops,
         _induce_arcgraph_vsa_object_recolor_map,

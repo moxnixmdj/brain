@@ -20,6 +20,10 @@ from typing import Any, Mapping, Sequence
 
 from canonical.swe_kernel import container_exec_bridge_v1 as _ce_bridge
 from canonical.swe_kernel import minimal_subtree_transfer_v1 as _mst
+from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+    SlottedVersionedEGraph as _SlottedVersionedEGraph,
+    non_vacuity_mutation_check as _non_vacuity_mutation_check,
+)
 
 _CACHED_TRANSFER_STORE: _mst.MinimalSubtreeTransferStore | None = None
 
@@ -682,12 +686,17 @@ def solve_python_with_container_bridge(
     best_fail = _count_pytest_failures(tb_text)
     committed_overlays: dict[str, str] = {}
     committed_descs: list[str] = []
+    slotted_eg = _SlottedVersionedEGraph()
 
     for rel_file, ln in sites[:5]:
         if time.monotonic() - t0 > timeout_s or tried >= max_candidates:
             break
         orig_src = committed_overlays.get(rel_file) or (ws / rel_file).read_text(encoding="utf-8", errors="replace")
         cands = _generate_python_candidates_at_site(orig_src, ln, exc_type, tb_text)
+        if slotted_eg.morphisms:
+            for s_src, s_desc, _ in slotted_eg.propose_multi_hunk_rewrites(orig_src, focus_lines={ln}, max_candidates=6):
+                if s_src != orig_src:
+                    cands.insert(0, (s_desc, s_src))
         # Prioritize exception-specific operators before generic corpus transfer rules; cap per site!
         per_site_budget = max(6, max_candidates // max(1, min(len(sites), 5)))
         for desc, patched_src in cands[:per_site_budget]:
@@ -700,6 +709,20 @@ def solve_python_with_container_bridge(
             rc, out_c, err_c = bridge.run_cmd(test_cmd, overlays=ov, timeout_s=min(20.0, max(8.0, timeout_s - (time.monotonic() - t0))))
             comb_c = (out_c or "") + "\n" + (err_c or "")
             if rc == 0 and "no tests ran" not in comb_c.lower():
+                # Rattle / Coax #21 non-vacuity soundness gate (with remaining time guard)
+                if (timeout_s - (time.monotonic() - t0)) > 6.0:
+                    def _nv_ok(cand_src: str) -> bool:
+                        if cand_src == patched_src:
+                            return True
+                        ov_m = dict(base_overlays)
+                        ov_m.update(committed_overlays)
+                        ov_m[rel_file] = cand_src
+                        rc_m, out_m, err_m = bridge.run_cmd(test_cmd, overlays=ov_m, timeout_s=6.0)
+                        return rc_m == 0 and "no tests ran" not in ((out_m or "") + "\n" + (err_m or "")).lower()
+
+                    nv = _non_vacuity_mutation_check(orig_src, patched_src, _nv_ok)
+                    if not nv.get("non_vacuous", True):
+                        continue
                 all_patched = dict(committed_overlays)
                 all_patched[rel_file] = patched_src
                 full_desc = " + ".join(committed_descs + [desc])
@@ -717,10 +740,11 @@ def solve_python_with_container_bridge(
                         "extra_patches": {k: v for k, v in all_patched.items() if k != rel_file},
                     },
                 }
-            # Monotonic progress? Keep the partial patch and move to the next fault site!
+            # Monotonic progress? Keep the partial patch, learn its Slotted AST morphism, and move on!
             n_fail = _count_pytest_failures(comb_c)
             if best_fail is not None and n_fail is not None and 0 < n_fail < best_fail:
                 best_fail = n_fail
+                slotted_eg.learn_pair(orig_src, patched_src)
                 committed_overlays[rel_file] = patched_src
                 committed_descs.append(desc)
                 break
