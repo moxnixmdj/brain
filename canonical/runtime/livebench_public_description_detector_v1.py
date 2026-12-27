@@ -605,17 +605,17 @@ PUBLIC_DESCRIPTION_PATTERNS = {
 
 
 def _literal_regex(text: str) -> str:
-    pieces = re.split(r"(\\s+)", text)
-    return "".join(r"\\s+" if p and p.isspace() else re.escape(p) for p in pieces if p)
+    pieces = re.split(r"(\s+)", text)
+    return "".join(r"\s+" if p and p.isspace() else re.escape(p) for p in pieces if p)
 
 
 def pattern_to_regex(pattern: str) -> re.Pattern[str]:
-    pieces = re.split(r"(\\{[^{}]+\\})", pattern)
+    pieces = re.split(r"(\{[^{}]+\})", pattern)
     body = []
     for piece in pieces:
         if not piece:
             continue
-        if re.fullmatch(r"\\{[^{}]+\\}", piece):
+        if re.fullmatch(r"\{[^{}]+\}", piece):
             body.append(r".*?")
         else:
             body.append(_literal_regex(piece))
@@ -651,7 +651,7 @@ def detect_public_descriptions(prompt: str) -> list[dict[str, Any]]:
 
 
 def synthetic_render(pattern: str, token: str = "X") -> str:
-    return re.sub(r"\\{[^{}]+\\}", token, pattern)
+    return re.sub(r"\{[^{}]+\}", token, pattern)
 
 
 def verify_registry_self_coverage() -> dict[str, Any]:

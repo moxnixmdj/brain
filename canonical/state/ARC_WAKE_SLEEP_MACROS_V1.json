@@ -1,0 +1,116 @@
+{
+  "schema": "ARC_WAKE_SLEEP_MACROS_V1",
+  "weights": 0,
+  "training_tasks_scanned": 1400,
+  "astar_multistep_chains": 36,
+  "structural_solved": 165,
+  "estitch_node_compression_ratio": 1.752,
+  "estitch_macros_learned": 8,
+  "macros": [
+    {
+      "name": "ws_outline_fg_d4_rot180",
+      "chain": [
+        "outline_fg",
+        "d4_rot180"
+      ],
+      "support": 4
+    },
+    {
+      "name": "ws_hollow_fill_mirror_v",
+      "chain": [
+        "hollow_fill",
+        "mirror_v"
+      ],
+      "support": 4
+    },
+    {
+      "name": "ws_hollow_fill_mirror_quad_h",
+      "chain": [
+        "hollow_fill",
+        "mirror_quad_h"
+      ],
+      "support": 4
+    },
+    {
+      "name": "ws_outline_fg_grav_d",
+      "chain": [
+        "outline_fg",
+        "grav_d"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_half_split_or_half_split_xor",
+      "chain": [
+        "half_split_or",
+        "half_split_xor"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_outline_fg_drop_singletons",
+      "chain": [
+        "outline_fg",
+        "drop_singletons"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_keep_smallest_drop_singletons",
+      "chain": [
+        "keep_smallest",
+        "drop_singletons"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_hollow_fill_downscale_3x",
+      "chain": [
+        "hollow_fill",
+        "downscale_3x"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_crop_nz_d4_flipLR",
+      "chain": [
+        "crop_nz",
+        "d4_flipLR"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_outline_fg_d4_trans",
+      "chain": [
+        "outline_fg",
+        "d4_trans"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_drop_smallest_keep_largest",
+      "chain": [
+        "drop_smallest",
+        "keep_largest"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_crop_nz_invert_bf",
+      "chain": [
+        "crop_nz",
+        "invert_bf"
+      ],
+      "support": 2
+    },
+    {
+      "name": "ws_d4_trans_d4_flipUD",
+      "chain": [
+        "d4_trans",
+        "d4_flipUD"
+      ],
+      "support": 2
+    }
+  ],
+  "elapsed_s": 128.74
+}

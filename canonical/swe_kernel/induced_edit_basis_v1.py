@@ -146,21 +146,43 @@ def _leaf_name(value: Any) -> Any:
     return value
 
 
-def _strip_docstrings(tree: ast.AST) -> ast.AST:
-    """Remove inert string statements before comparing.
+_BLOCK_STMT_TYPES = (
+    ast.Module,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.ExceptHandler,
+)
 
-    QuixBugs' published "correct" programs append the DEFECTIVE source inside a trailing string
-    literal (they document the bug that way), and its defective programs carry a descriptive
-    docstring the fix omits. A bare string statement is semantically inert wherever it appears, so
-    dropping all of them is behaviour-preserving -- and without it, induction reads documentation as
-    edits, which is exactly the garbage the first run of this file produced.
-    """
-    for node in ast.walk(tree):
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(node, field, None)
-            if not isinstance(block, list):
-                continue
-            setattr(node, field, [statement for statement in block if not _is_inert_string(statement)])
+
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    """Remove inert string statements before comparing."""
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _BLOCK_STMT_TYPES):
+            for field in ("body", "orelse", "finalbody"):
+                block = getattr(node, field, None)
+                if isinstance(block, list):
+                    cleaned = [statement for statement in block if not _is_inert_string(statement)]
+                    setattr(node, field, cleaned)
+                    for ch in cleaned:
+                        if isinstance(ch, _BLOCK_STMT_TYPES):
+                            stack.append(ch)
+        elif hasattr(node, "handlers"):
+            for h in getattr(node, "handlers", ()) or ():
+                if isinstance(h, _BLOCK_STMT_TYPES):
+                    stack.append(h)
+        if isinstance(node, ast.Try) and node.handlers:
+            for h in node.handlers:
+                stack.append(h)
     return tree
 
 

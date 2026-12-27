@@ -277,3 +277,195 @@ def localize_functions_bm25(
         for sc, doc_id in ranked
         if doc_id in fn_meta
     ]
+
+
+def build_repo_heterogeneous_graph(
+    repo_root: pathlib.Path,
+    *,
+    language: str = "python",
+    max_files: int = 600,
+) -> dict[str, Any]:
+    """Build a lightweight LocAgent/CoSIL heterogeneous graph over files, imports, definitions, and calls (0 weights)."""
+    root = pathlib.Path(repo_root)
+    src_docs, _ = _walk_repo_files(root, language, max_files=max_files)
+    mod_to_rel: dict[str, str] = {}
+    defs_by_name: dict[str, list[str]] = {}
+    file_texts: dict[str, str] = {}
+    for rel, txt in src_docs:
+        file_texts[rel] = txt
+        stem = rel[:-3] if rel.endswith(".py") else rel.rsplit(".", 1)[0]
+        dotted = stem.replace("/", ".")
+        mod_to_rel[dotted] = rel
+        if dotted.endswith(".__init__"):
+            mod_to_rel[dotted[:-9]] = rel
+        parts = dotted.split(".")
+        if len(parts) >= 2 and parts[0] in ("src", "lib"):
+            mod_to_rel[".".join(parts[1:])] = rel
+        for _, fn_nm, _, _ in _extract_functions_from_file(rel, txt, language):
+            if len(fn_nm) >= 3:
+                defs_by_name.setdefault(fn_nm, []).append(rel)
+
+    edges: dict[str, set[str]] = {rel: set() for rel in file_texts}
+    for rel, txt in file_texts.items():
+        if language == "python":
+            try:
+                tree = ast.parse(txt)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for al in node.names:
+                        tgt = mod_to_rel.get(al.name)
+                        if tgt and tgt != rel:
+                            edges[rel].add(tgt)
+                            edges[tgt].add(rel)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    tgt = mod_to_rel.get(node.module)
+                    if tgt and tgt != rel:
+                        edges[rel].add(tgt)
+                        edges[tgt].add(rel)
+                elif isinstance(node, ast.Call):
+                    cnm = node.func.id if isinstance(node.func, ast.Name) else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                    if cnm and cnm in defs_by_name:
+                        for tgt in defs_by_name[cnm][:4]:
+                            if tgt != rel:
+                                edges[rel].add(tgt)
+                                edges[tgt].add(rel)
+    return {"files": file_texts, "edges": edges, "defs": defs_by_name}
+
+
+def localize_graph_ppr(
+    repo_root: pathlib.Path,
+    issue_text: str,
+    *,
+    language: str = "python",
+    top_k: int = 8,
+    hops: int = 2,
+    damping: float = 0.85,
+) -> list[RankedFile]:
+    """LocAgent/CoSIL two-stage BM25 seed + Personalized PageRank over heterogeneous call/import edges."""
+    root = pathlib.Path(repo_root)
+    graph = build_repo_heterogeneous_graph(root, language=language)
+    file_texts: dict[str, str] = graph["files"]
+    edges: dict[str, set[str]] = graph["edges"]
+    if not file_texts:
+        return []
+    bm25_hits = bm25_rank_documents(issue_text, list(file_texts.items()), top_k=max(12, top_k * 2))
+    if not bm25_hits:
+        return []
+    seed_sum = sum(sc for sc, _ in bm25_hits) or 1.0
+    seed = {rel: sc / seed_sum for sc, rel in bm25_hits}
+    rank = dict(seed)
+    for _ in range(max(1, hops)):
+        nxt = {k: (1.0 - damping) * seed.get(k, 0.0) for k in file_texts}
+        for u, mass in rank.items():
+            if mass <= 0.0:
+                continue
+            nbrs = edges.get(u)
+            if not nbrs:
+                nxt[u] = nxt.get(u, 0.0) + damping * mass
+            else:
+                share = (damping * mass) / len(nbrs)
+                for v in nbrs:
+                    nxt[v] = nxt.get(v, 0.0) + share
+        rank = nxt
+    ranked = sorted(rank.items(), key=lambda kv: -kv[1])[:top_k]
+    return [RankedFile(rel_path=rel, score=round(sc, 6), is_test=_is_test_file(rel, language)) for rel, sc in ranked if sc > 0.0]
+
+
+def rattle_extract_open_goal_facts(
+    source_code: str,
+    error_text: str,
+    *,
+    sig_cache: dict[str, dict] | None = None,
+) -> dict[str, object]:
+    """Rattle/AnTT-style open-goal + local-fact AST scope extraction with declaration signature caching."""
+    import hashlib
+    import re
+
+    m_line = re.search(r"line\s+(\d+)", error_text or "", re.IGNORECASE)
+    err_line = int(m_line.group(1)) if m_line else 1
+    try:
+        tree = ast.parse(source_code)
+    except SyntaxError as exc:
+        return {
+            "ok": False,
+            "open_goal": f"SyntaxError@{exc.lineno}:{exc.msg}",
+            "target_fn": None,
+            "local_facts": [],
+            "imports": [],
+            "callee_sigs": {},
+            "weights": 0,
+        }
+    imports: list[str] = []
+    callee_sigs: dict[str, list[str]] = {}
+    target_node: ast.AST | None = None
+    best_span = 10**9
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.extend(al.asname or al.name.split(".")[0] for al in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.extend(al.asname or al.name for al in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            s_ln = getattr(node, "lineno", 1)
+            e_ln = getattr(node, "end_lineno", s_ln)
+            body_src = ast.get_source_segment(source_code, node) or node.name
+            sig_hash = hashlib.blake2b(body_src.encode("utf-8", "ignore"), digest_size=8).hexdigest()
+            if sig_cache is not None and node.name in sig_cache and sig_cache[node.name].get("hash") == sig_hash:
+                callee_sigs[node.name] = list(sig_cache[node.name]["args"])
+            else:
+                args = [a.arg for a in node.args.args]
+                callee_sigs[node.name] = args
+                if sig_cache is not None:
+                    sig_cache[node.name] = {"hash": sig_hash, "args": list(args)}
+            if s_ln <= err_line <= e_ln and (e_ln - s_ln) < best_span:
+                best_span = e_ln - s_ln
+                target_node = node
+
+    local_facts: list[str] = []
+    target_fn = None
+    if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        target_fn = target_node.name
+        local_facts.extend(f"param:{a.arg}" for a in target_node.args.args)
+        for sub in ast.walk(target_node):
+            if getattr(sub, "lineno", 10**9) <= err_line:
+                if isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        if isinstance(t, ast.Name):
+                            local_facts.append(f"local:{t.id}")
+                elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
+                    local_facts.append(f"local:{sub.target.id}")
+    err_head = (error_text or "").strip().splitlines()[-1] if (error_text or "").strip() else "AssertionError"
+    return {
+        "ok": True,
+        "open_goal": f"{target_fn or '<module>'}@L{err_line}: {err_head[:160]}",
+        "target_fn": target_fn,
+        "err_line": err_line,
+        "local_facts": sorted(set(local_facts)),
+        "imports": sorted(set(imports)),
+        "callee_sigs": callee_sigs,
+        "weights": 0,
+    }
+
+
+def check_patch_non_weakening(before_src: str, after_src: str) -> dict[str, object]:
+    """Rattle anti-weakening invariant: candidate repair must not drop asserts/contracts."""
+    try:
+        t_b = ast.parse(before_src)
+        t_a = ast.parse(after_src)
+    except SyntaxError as exc:
+        return {"ok": False, "reason": f"syntax_error:{exc.msg}"}
+    b_asserts = sum(1 for n in ast.walk(t_b) if isinstance(n, ast.Assert))
+    a_asserts = sum(1 for n in ast.walk(t_a) if isinstance(n, ast.Assert))
+    b_raises = sum(1 for n in ast.walk(t_b) if isinstance(n, ast.Raise))
+    a_raises = sum(1 for n in ast.walk(t_a) if isinstance(n, ast.Raise))
+    if a_asserts < b_asserts and a_raises <= b_raises:
+        return {"ok": False, "reason": f"weakened_asserts:{a_asserts}<{b_asserts}"}
+    return {
+        "ok": True,
+        "asserts_before": b_asserts,
+        "asserts_after": a_asserts,
+        "raises_before": b_raises,
+        "raises_after": a_raises,
+    }
+

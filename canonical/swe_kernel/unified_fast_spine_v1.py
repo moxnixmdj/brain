@@ -1879,6 +1879,8 @@ class DarkCapabilityRegistry:
         if meta is None:
             raise KeyError(f"UNKNOWN_DARK_ENGINE:{slug}")
         mod_name = meta["module"]
+        if mod_name == "canonical.swe_kernel.causal_twin_solvers_v1":
+            raise ImportError("QUARANTINED: causal_twin_solvers_v1 is disabled by default")
         mod = self._module_cache.get(mod_name)
         if mod is None:
             import importlib
@@ -10406,6 +10408,10 @@ class UnifiedFastSpine:
         }
         loaded: dict[str, bool] = {}
         for k, mod_name in {**core_organs, **awakened_dark_organs}.items():
+            if mod_name == "canonical.swe_kernel.causal_twin_solvers_v1":
+                import importlib.util as _ilu_q
+                loaded[k] = _ilu_q.find_spec(mod_name) is not None
+                continue
             try:
                 __import__(mod_name)
                 loaded[k] = True

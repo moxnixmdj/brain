@@ -1,0 +1,20 @@
+{
+  "schema": "prune_dead_surface_audit_v1",
+  "canonical_total_py": 6437,
+  "canonical_reachable_py": 2535,
+  "manifest_referenced_extra_py": 939,
+  "truly_unreferenced_py": 2963,
+  "non_test_unreferenced_py": 277,
+  "non_test_unreferenced_mb": 1.98,
+  "unreferenced_pct": 46.03,
+  "unreferenced_mb": 19.98,
+  "unreferenced_by_subdir": {
+    "tests": 2647,
+    "runtime": 117,
+    "capabilities": 92,
+    "tools": 54,
+    "astra_runtime": 50,
+    "research": 2,
+    "integrations": 1
+  }
+}

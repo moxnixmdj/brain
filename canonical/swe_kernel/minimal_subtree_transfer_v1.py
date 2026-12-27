@@ -976,19 +976,23 @@ class MinimalSubtreeTransferStore:
         *,
         focus_lines: set[int] | None = None,
         max_candidates: int = 60,
+        pre_tree: ast.AST | None = None,
     ) -> list[dict[str, Any]]:
         """ORIGINATING whole-source patch generator: splice learned minimal-subtree rules directly
         into matching AST expression sites inside `source` (using ONLY in-scope symbols/attrs)."""
         if not self._rules:
             return []
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return []
+        if pre_tree is not None:
+            tree = pre_tree
+        else:
+            try:
+                tree = ast.parse(source)
+            except SyntaxError:
+                return []
 
         file_attrs = collect_file_attrs(tree)
         src_lines = source.splitlines(keepends=True)
-        use_splice = len(src_lines) > 120
+        use_splice = len(src_lines) > 40
         top_by_fn: dict[int, ast.stmt] = {}
         for top_st in tree.body:
             if isinstance(top_st, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1001,28 +1005,36 @@ class MinimalSubtreeTransferStore:
         # Collect (priority, fn_scope, expr_node_path) for expression sites inside functions
         candidates: list[dict[str, Any]] = []
         seen_src: set[str] = {source}
+        f_min = min(focus_lines) if focus_lines else 0
+        f_max = max(focus_lines) if focus_lines else (len(src_lines) + 1)
 
         def walk_fn(fn_node: ast.AST, scope: list[str], attrs: list[str], top_stmt: ast.stmt | None = None) -> None:
-            # Find parent->(field, idx, expr) sites inside fn_node
+            # Find parent->(field, idx, expr) sites inside fn_node (span-pruned when focus_lines is set)
             sites: list[tuple[int, int, ast.AST, str, int | None, ast.expr]] = []
 
             def collect(node: ast.AST) -> None:
+                if focus_lines:
+                    n_lo = getattr(node, "lineno", None)
+                    n_hi = getattr(node, "end_lineno", n_lo)
+                    if n_lo is not None and (n_hi < f_min or n_lo > f_max):
+                        return
                 for field, val in ast.iter_fields(node):
                     if isinstance(val, ast.expr):
                         ln = int(getattr(val, "lineno", 0) or 0)
                         on_focus = 0 if (focus_lines and ln in focus_lines) else 1
-                        # Prefer non-leaf expressions first (higher precision), then leaf Names
-                        is_leaf = 1 if isinstance(val, (ast.Name, ast.Constant)) else 0
-                        sites.append((on_focus, is_leaf, node, field, None, val))
-                        collect(val)
+                        if not focus_lines or on_focus == 0 or (int(getattr(val, "end_lineno", ln) or ln) >= f_min and ln <= f_max):
+                            is_leaf = 1 if isinstance(val, (ast.Name, ast.Constant)) else 0
+                            sites.append((on_focus, is_leaf, node, field, None, val))
+                            collect(val)
                     elif isinstance(val, list):
                         for idx, elem in enumerate(val):
                             if isinstance(elem, ast.expr):
                                 ln = int(getattr(elem, "lineno", 0) or 0)
                                 on_focus = 0 if (focus_lines and ln in focus_lines) else 1
-                                is_leaf = 1 if isinstance(elem, (ast.Name, ast.Constant)) else 0
-                                sites.append((on_focus, is_leaf, node, field, idx, elem))
-                                collect(elem)
+                                if not focus_lines or on_focus == 0 or (int(getattr(elem, "end_lineno", ln) or ln) >= f_min and ln <= f_max):
+                                    is_leaf = 1 if isinstance(elem, (ast.Name, ast.Constant)) else 0
+                                    sites.append((on_focus, is_leaf, node, field, idx, elem))
+                                    collect(elem)
                             elif isinstance(elem, ast.AST):
                                 collect(elem)
                     elif isinstance(val, ast.AST):
@@ -1030,6 +1042,17 @@ class MinimalSubtreeTransferStore:
 
             collect(fn_node)
             sites.sort(key=lambda s: (s[0], s[1]))
+            f_lo = getattr(fn_node, "lineno", None)
+            f_hi = getattr(fn_node, "end_lineno", None)
+            f_col = int(getattr(fn_node, "col_offset", 0) or 0)
+            can_splice_fn = (
+                use_splice
+                and f_lo is not None
+                and f_hi is not None
+                and not getattr(fn_node, "decorator_list", ())
+                and 1 <= f_lo <= f_hi <= len(src_lines)
+                and src_lines[f_lo - 1].startswith(" " * f_col)
+            )
             t_lo = getattr(top_stmt, "lineno", None) if top_stmt is not None else None
             t_hi = getattr(top_stmt, "end_lineno", None) if top_stmt is not None else None
             can_splice = (
@@ -1067,7 +1090,12 @@ class MinimalSubtreeTransferStore:
                             setattr(parent, field, new_expr)
                         else:
                             old_val[idx] = new_expr
-                        if can_splice:
+                        if can_splice_fn:
+                            _ind_f = " " * f_col
+                            _fn_lines = ast.unparse(fn_node).splitlines()
+                            seg = "\n".join((f"{_ind_f}{_fl}" if _fl else "") for _fl in _fn_lines) + "\n"
+                            new_src = "".join(src_lines[: f_lo - 1] + [seg] + src_lines[f_hi:])
+                        elif can_splice:
                             seg = ast.unparse(top_stmt) + "\n"
                             new_src = "".join(src_lines[: t_lo - 1] + [seg] + src_lines[t_hi:])
                         else:
@@ -1093,14 +1121,13 @@ class MinimalSubtreeTransferStore:
 
         fn_items = list(_collect_functions(tree).items())
         if focus_lines:
-            fn_items.sort(
-                key=lambda kv: 0
+            fn_items = [
+                kv for kv in fn_items
                 if any(
                     getattr(kv[1], "lineno", 0) <= fl <= (getattr(kv[1], "end_lineno", None) or getattr(kv[1], "lineno", 0))
                     for fl in focus_lines
                 )
-                else 1
-            )
+            ]
         for fn_nm, fn in fn_items:
             if len(candidates) >= max_candidates:
                 break
@@ -1113,6 +1140,13 @@ class MinimalSubtreeTransferStore:
             top_stmts = [
                 st for st in tree.body
                 if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and (
+                    not focus_lines
+                    or any(
+                        getattr(st, "lineno", 0) <= fl <= (getattr(st, "end_lineno", None) or getattr(st, "lineno", 0))
+                        for fl in focus_lines
+                    )
+                )
             ]
             if top_stmts:
                 mod_scope = collect_function_scope(tree)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 
@@ -376,6 +377,7 @@ def _split_coeff(e: SExpr) -> Tuple[Fraction, SExpr]:
     return Fraction(1), e
 
 
+@lru_cache(maxsize=4096)
 def sym_simplify(e: SExpr) -> SExpr:
     if isinstance(e, (SNum, SVar)):
         return e
@@ -515,6 +517,7 @@ def sym_simplify(e: SExpr) -> SExpr:
 # 4. Exact Structural Symbolic Differentiation (Product, Quotient, Chain, Power)
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=4096)
 def sym_diff(e: SExpr, var: str = "x") -> SExpr:
     """Exact structural differentiation with full chain rule."""
     if _is_const(e, var):
@@ -3963,6 +3966,10 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
                         st = st[_ci + len(_conn) :].strip()
                         _eq_i = st.find("=")
                         _lhs_part = st[:_eq_i]
+                if ":" in _lhs_part:
+                    st = st.split(":", 1)[1].strip()
+                    _eq_i = st.find("=")
+                    _lhs_part = st[:_eq_i]
                 for _lp in ("if ", "given ", "where ", "suppose "):
                     if st.lower().startswith(_lp):
                         st = st[len(_lp) :].strip()
@@ -5046,18 +5053,23 @@ def solve_math_prose_v2(text: str) -> Any:
         except Exception:
             pass
 
-    # 4. Dormant zero-weight HLE exact CAS solver organ
+    # 4. Dormant zero-weight HLE exact CAS solver organ (guarded against mutual recursion with hle_exact_cas_solver_v1)
     try:
-        from canonical.runtime.hle_exact_cas_solver_v1 import propose as hle_propose
+        from canonical.runtime import hle_exact_cas_solver_v1 as _hle_mod
 
-        hp = hle_propose(task_id="zw_inline", question=text)
-        if isinstance(hp, dict) and hp.get("status") == "solved" and hp.get("answer") not in (None, ""):
-            from canonical.runtime._zw_accel import is_signed_int
+        if not getattr(_hle_mod, "_IN_PROPOSE_EXTENDED", False):
+            hp = _hle_mod.propose(task_id="zw_inline", question=text)
+            if isinstance(hp, dict) and hp.get("candidate_answer_authority") and hp.get("candidate_answer") not in (None, ""):
+                from canonical.runtime._zw_accel import is_signed_int
 
-            ans = str(hp["answer"]).strip()
-            if is_signed_int(ans):
-                return int(ans)
-            return ans
+                ans = str(hp["candidate_answer"]).strip()
+                if is_signed_int(ans):
+                    return int(ans)
+                if "/" in ans and ans.count("/") == 1:
+                    _n_s, _d_s = ans.split("/", 1)
+                    if is_signed_int(_n_s.strip()) and is_signed_int(_d_s.strip()) and int(_d_s.strip()) != 0:
+                        return Fraction(int(_n_s.strip()), int(_d_s.strip()))
+                return ans
     except Exception:
         pass
 
@@ -6273,6 +6285,240 @@ def _solve_extended_algebra_limits_q(text: str) -> Any:
     eq_sol = _solve_chem_equilibrium_q(s)
     if eq_sol is not None:
         return eq_sol
+
+    # 14. Exact complex contour integrals (Cauchy Residue Theorem), definite integrals & Taylor coefficients
+    calc_sol = _solve_complex_contour_and_calculus_q(s)
+    if calc_sol is not None:
+        return calc_sol
+
+    return None
+
+
+def _solve_complex_contour_and_calculus_q(text: str) -> Any:
+    """Exact Cauchy Residue Theorem contour integrals, definite integrals, and Taylor coefficients."""
+    import ast as _ast_c
+    import cmath as _cm
+    import math as _mc
+    import re as _rc
+
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+
+    def _norm_tex(expr: str) -> str:
+        out = expr.strip()
+        # Iteratively unwrap \frac{A}{B}
+        for _ in range(6):
+            idx = out.find("\\frac{")
+            if idx < 0:
+                break
+            def _grab_br(txt: str, start: int) -> Tuple[str, int]:
+                d = 0
+                for j in range(start, len(txt)):
+                    if txt[j] == "{":
+                        d += 1
+                    elif txt[j] == "}":
+                        d -= 1
+                        if d == 0:
+                            return txt[start + 1 : j], j + 1
+                return txt[start + 1 :], len(txt)
+            num_s, p1 = _grab_br(out, idx + 5)
+            if p1 < len(out) and out[p1] == "{":
+                den_s, p2 = _grab_br(out, p1)
+                out = out[:idx] + f"(({num_s})/({den_s}))" + out[p2:]
+            else:
+                break
+        out = out.replace("\\cdot", "*").replace("\\times", "*").replace("\\pi", "pi")
+        for fn in ("exp", "sin", "cos", "tan", "log", "ln", "sqrt"):
+            out = out.replace("\\" + fn, fn)
+        out = _rc.sub(r"e\^\{([^{}]+)\}", r"exp(\1)", out)
+        out = _rc.sub(r"e\^([A-Za-z0-9_]+)", r"exp(\1)", out)
+        out = out.replace("{", "(").replace("}", ")").replace("^", "**")
+        out = _rc.sub(r"(?<=[0-9A-Za-z_\)])\s+(?=[A-Za-z_\(])", "*", out)
+        out = _rc.sub(r"(?<=[0-9\)])(?=[A-Za-z_\(])", "*", out)
+        return out.strip()
+
+    # A. Complex contour integral around circle |z - z0| = R
+    if any(k in low for k in ("\\oint", "oint", "contour integral", "residue")):
+        m_rad = _rc.search(r"\|\s*z(?:\s*([+-])\s*([^|=]+?))?\s*\|\s*=\s*([0-9]+(?:\.[0-9]+)?(?:/[0-9]+)?)", s)
+        if m_rad:
+            sgn = -1.0 if (m_rad.group(1) == "-") else 1.0
+            c_raw = (m_rad.group(2) or "0").strip().replace("i", "j")
+            try:
+                z0 = sgn * complex(eval(_norm_tex(c_raw), {"__builtins__": {}}, {"j": 1j})) if m_rad.group(2) else 0j
+                R = float(Fraction(m_rad.group(3)))
+            except Exception:
+                z0, R = 0j, -1.0
+            if R > 0:
+                # Extract integrand between contour spec and dz
+                after = s[m_rad.end() :].lstrip(" ,)}]")
+                dz_m = _rc.search(r"\bd\s*z\b", after)
+                integ_raw = after[: dz_m.start()].strip() if dz_m else after.strip()
+                if not integ_raw and " of " in low:
+                    _of_i = low.find(" of ") + 4
+                    _ar_i = low.find(" around ", _of_i)
+                    if _ar_i > _of_i:
+                        integ_raw = s[_of_i:_ar_i].strip()
+                integ_py = _norm_tex(integ_raw)
+                # Split top-level A / B if single fraction
+                try:
+                    tree = _ast_c.parse(integ_py, mode="eval").body
+                except Exception:
+                    tree = None
+                if isinstance(tree, _ast_c.BinOp) and isinstance(tree.op, _ast_c.Div):
+                    num_py = _ast_c.unparse(tree.left)
+                    den_node = tree.right
+                    # Extract poles (root_complex, multiplicity, linear_scale) from factored denominator AST
+                    poles: Dict[complex, int] = {}
+                    scale_den = 1.0
+
+                    def _collect_poles(nd: _ast_c.AST, mult: int) -> bool:
+                        nonlocal scale_den
+                        if isinstance(nd, _ast_c.BinOp) and isinstance(nd.op, _ast_c.Mult):
+                            return _collect_poles(nd.left, mult) and _collect_poles(nd.right, mult)
+                        if isinstance(nd, _ast_c.BinOp) and isinstance(nd.op, _ast_c.Pow) and isinstance(nd.right, _ast_c.Constant) and isinstance(nd.right.value, int) and nd.right.value >= 1:
+                            return _collect_poles(nd.left, mult * int(nd.right.value))
+                        if isinstance(nd, _ast_c.Name) and nd.id == "z":
+                            poles[0j] = poles.get(0j, 0) + mult
+                            return True
+                        if isinstance(nd, _ast_c.Constant) and isinstance(nd.value, (int, float)):
+                            scale_den *= float(nd.value) ** mult
+                            return True
+                        # Linear or quadratic polynomial in z: evaluate at 3 points to recover a*z^2 + b*z + c
+                        try:
+                            fn_d = eval(f"lambda z: {_ast_c.unparse(nd)}", {"__builtins__": {}}, {})
+                            c0 = complex(fn_d(0))
+                            cp = complex(fn_d(1))
+                            cm = complex(fn_d(-1))
+                            a2 = 0.5 * (cp + cm - 2 * c0)
+                            b1 = 0.5 * (cp - cm)
+                            if abs(a2) < 1e-12 and abs(b1) > 1e-12:
+                                r0 = -c0 / b1
+                                poles[complex(round(r0.real, 12), round(r0.imag, 12))] = poles.get(complex(round(r0.real, 12), round(r0.imag, 12)), 0) + mult
+                                scale_den *= complex(b1) ** mult
+                                return True
+                            if abs(a2) >= 1e-12:
+                                disc = _cm.sqrt(b1 * b1 - 4 * a2 * c0)
+                                r1 = (-b1 + disc) / (2 * a2)
+                                r2 = (-b1 - disc) / (2 * a2)
+                                scale_den *= complex(a2) ** mult
+                                for rr in (r1, r2):
+                                    rk = complex(round(rr.real, 12), round(rr.imag, 12))
+                                    poles[rk] = poles.get(rk, 0) + mult
+                                return True
+                        except Exception:
+                            return False
+                        return False
+
+                    if _collect_poles(den_node, 1) and poles:
+                        # Ensure no pole lies on contour boundary
+                        if any(abs(abs(zk - z0) - R) < 1e-9 for zk in poles):
+                            return None
+                        inside = [(zk, mk) for zk, mk in poles.items() if abs(zk - z0) < R]
+                        if not inside:
+                            return "0"
+                        # Exact symbolic residue when all poles are rational reals
+                        all_real_q = all(abs(zk.imag) < 1e-11 for zk, _ in poles.items()) and abs(scale_den.imag) < 1e-11
+                        res_sum_num = 0j
+                        # High-accuracy numerical cross-check via 128-point contour quadrature
+                        fn_full = eval(
+                            f"lambda z: ({integ_py})",
+                            {"__builtins__": {}, "exp": _cm.exp, "sin": _cm.sin, "cos": _cm.cos, "tan": _cm.tan, "log": _cm.log, "pi": _mc.pi, "e": _mc.e, "i": 1j, "j": 1j},
+                        )
+                        n_pts = 128
+                        dth = 2.0 * _mc.pi / n_pts
+                        quad = sum(fn_full(z0 + R * _cm.exp(1j * k * dth)) * (1j * R * _cm.exp(1j * k * dth)) * dth for k in range(n_pts))
+
+                        if all_real_q:
+                            try:
+                                num_sx = sym_parse(num_py.replace("**", "^").replace("z", "x"))
+                                sym_terms: List[Tuple[Fraction, Fraction, Fraction]] = []  # (rat_coeff, exp_arg_q, unused)
+                                # Compute exact symbolic residue at each interior pole via SExpr differentiation
+                                total_res_sexpr: SExpr = ZERO
+                                for zk, mk in inside:
+                                    zq = Fraction(zk.real).limit_denominator(10**6)
+                                    # Build g(x) = N(x) / (scale_den * prod_{j != k} (x - z_j)^{m_j})
+                                    den_parts: List[SExpr] = []
+                                    sc_q = Fraction(scale_den.real).limit_denominator(10**6)
+                                    if sc_q != 1:
+                                        den_parts.append(SNum(sc_q))
+                                    for zj, mj in poles.items():
+                                        if abs(zj - zk) < 1e-11:
+                                            continue
+                                        zjq = Fraction(zj.real).limit_denominator(10**6)
+                                        fac = SVar("x") if zjq == 0 else SAdd((SVar("x"), SNum(-zjq)))
+                                        den_parts.append(fac if mj == 1 else SPow(fac, SNum(Fraction(mj))))
+                                    g_sx = num_sx if not den_parts else SMul((num_sx, SPow(SMul(tuple(den_parts)) if len(den_parts) > 1 else den_parts[0], SNum(Fraction(-1)))))
+                                    cur_g = sym_simplify(g_sx)
+                                    for _ in range(mk - 1):
+                                        cur_g = sym_diff(cur_g, "x")
+                                    res_k = sym_simplify(SMul((SNum(Fraction(1, _mc.factorial(mk - 1))), sym_subst(cur_g, "x", SNum(zq)))))
+                                    total_res_sexpr = sym_simplify(SAdd((total_res_sexpr, res_k)))
+
+                                # Cross-check symbolic residue * 2*pi*i against 128-point quadrature!
+                                res_val = sym_eval_float(total_res_sexpr, {}) if not _free_vars_sexpr(total_res_sexpr) else None
+                                if res_val is not None and abs((2j * _mc.pi * res_val) - quad) <= 1e-4 * max(1.0, abs(quad)):
+                                    if abs(res_val) < 1e-13:
+                                        return "0"
+                                    res_str = sym_format(total_res_sexpr).replace("exp(1)", "e")
+                                    # Clean up `exp(1)` formatting & `2*pi*i*(...)`
+                                    if res_str == "1":
+                                        return "2*pi*i"
+                                    if res_str == "-1":
+                                        return "-2*pi*i"
+                                    return f"2*pi*i*({res_str})"
+                            except Exception:
+                                pass
+
+                        # Exact integer/rational multiple of pi*i verified by contour quadrature
+                        ratio_q = quad / (2j * _mc.pi)
+                        if abs(ratio_q.imag) < 1e-6:
+                            fr = Fraction(ratio_q.real).limit_denominator(10**4)
+                            if abs(float(fr) - ratio_q.real) < 1e-6:
+                                if fr == 0:
+                                    return "0"
+                                if fr == 1:
+                                    return "2*pi*i"
+                                return f"{_fmt_frac_native(2 * fr)}*pi*i"
+                        return f"{quad.real:.6g} + {quad.imag:.6g}j" if abs(quad.real) > 1e-7 else f"{quad.imag:.6g}*i"
+
+    # B. Exact Taylor / Maclaurin coefficient ("coefficient of x^k in ...")
+    m_tay = _rc.search(r"coefficient\s+of\s+([a-zA-Z])\s*\^\s*(\d+)\s+in\s+(.+)$", s, _rc.IGNORECASE)
+    if m_tay:
+        var_t, deg_t, expr_t = m_tay.group(1), int(m_tay.group(2)), _norm_tex(m_tay.group(3)).replace("**", "^")
+        if 0 <= deg_t <= 10:
+            try:
+                cur = sym_simplify(sym_parse(expr_t))
+                for _ in range(deg_t):
+                    cur = sym_diff(cur, var_t)
+                c_at0 = sym_simplify(SMul((SNum(Fraction(1, _mc.factorial(deg_t))), sym_subst(cur, var_t, ZERO))))
+                return sym_format(c_at0).replace("exp(1)", "e")
+            except Exception:
+                pass
+
+    # C. Definite real integral ("integrate ... from a to b" or "\int_a^b ... dx")
+    m_def = _rc.search(r"(?:definite\s+integral\s+of|integrate)\s+(.+?)\s+from\s+([^\s]+)\s+to\s+([^\s]+)", s, _rc.IGNORECASE)
+    if m_def:
+        expr_d = _norm_tex(m_def.group(1))
+        var_d = "x"
+        for cand_v in ("x", "t", "u", "y"):
+            if _rc.search(rf"\b{cand_v}\b", expr_d):
+                var_d = cand_v
+                break
+        try:
+            a_q = _eval_sexpr_exact_q(sym_parse(_norm_tex(m_def.group(2)).replace("**", "^")), {})
+            b_q = _eval_sexpr_exact_q(sym_parse(_norm_tex(m_def.group(3)).replace("**", "^")), {})
+            if a_q is not None and b_q is not None:
+                f_sx = sym_parse(expr_d.replace("**", "^"))
+                anti = sym_integrate(f_sx, var_d)
+                if anti is not None:
+                    fa = _eval_sexpr_exact_q(sym_subst(anti, var_d, SNum(a_q)), {})
+                    fb = _eval_sexpr_exact_q(sym_subst(anti, var_d, SNum(b_q)), {})
+                    if fa is not None and fb is not None:
+                        return _fmt_frac_native(fb - fa)
+                    val_d = sym_eval_float(anti, {var_d: float(b_q)}) - sym_eval_float(anti, {var_d: float(a_q)})
+                    return f"{val_d:.10g}"
+        except Exception:
+            pass
 
     return None
 

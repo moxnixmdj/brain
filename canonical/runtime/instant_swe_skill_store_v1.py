@@ -91,6 +91,10 @@ def load_store(path: str | Path | None = None) -> dict[str, Any]:
     out["skills"] = {
         str(k): dict(v) for k, v in skills.items() if isinstance(v, Mapping)
     }
+    if isinstance(raw.get("micro_ops"), Mapping):
+        out["micro_ops"] = {
+            str(k): dict(v) for k, v in raw["micro_ops"].items() if isinstance(v, Mapping)
+        }
     out["updated_at"] = raw.get("updated_at")
     return out
 
@@ -1000,6 +1004,30 @@ def induce_skill_from_verified_fix(
     return record
 
 
+_AST_PATTERN_CACHE: dict[tuple[str, str], ast.AST] = {}
+
+
+def _cached_parse_fragment(src: str, mode: str) -> ast.AST:
+    key = (mode, src)
+    cached = _AST_PATTERN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    node = _parse_fragment(src, mode)
+    if len(_AST_PATTERN_CACHE) < 8192:
+        _AST_PATTERN_CACHE[key] = node
+    return node
+
+
+def _skill_root_tag(pattern: str, mode: str) -> str:
+    try:
+        node = _cached_parse_fragment(pattern, mode)
+    except (SyntaxError, SkillStoreError):
+        return "*"
+    if isinstance(node, ast.Name) and node.id.startswith("_H"):
+        return "*"
+    return type(node).__name__
+
+
 def propose_from_skills(
     store: Mapping[str, Any],
     target_node: ast.AST,
@@ -1010,14 +1038,15 @@ def propose_from_skills(
 ) -> list[dict[str, Any]]:
     """Match stored skills against a target AST node and live runtime traits.
 
-    Returns instantiated candidate AST nodes with skill metadata, ordered by
-    support count and specificity. Quarantined skills are never proposed.
+    Uses an L0/L1 root-AST-type + cached AST fragment index for O(1) bucket
+    filtering before L2 AST unification and trait verification.
     """
     skills = store.get("skills") or {}
     if not skills:
         return []
 
     target_mode = "expr" if isinstance(target_node, ast.expr) else "stmt"
+    target_root = type(target_node).__name__
     proposals: list[dict[str, Any]] = []
     seen_code: set[str] = set()
 
@@ -1025,7 +1054,7 @@ def propose_from_skills(
         skills.values(),
         key=lambda s: (
             s.get("status") == STATUS_NARROWED,
-            int(s.get("support_count", 0)),
+            float(int(s.get("support_count", 0))) / (1.0 + float(int(s.get("refutation_count", 0)))),
             len(s.get("required_hole_traits") or {}),
         ),
         reverse=True,
@@ -1046,9 +1075,14 @@ def propose_from_skills(
             if exc_hint != "AssertionError":
                 continue
 
+        # L0/L1 root-AST-type trigger prefilter before full AST unification
+        root_tag = _skill_root_tag(skill["before_pattern"], target_mode)
+        if root_tag != "*" and root_tag != target_root:
+            continue
+
         try:
-            b_pat = _parse_fragment(skill["before_pattern"], target_mode)
-            a_pat = _parse_fragment(skill["after_pattern"], target_mode)
+            b_pat = _cached_parse_fragment(skill["before_pattern"], target_mode)
+            a_pat = _cached_parse_fragment(skill["after_pattern"], target_mode)
         except (SyntaxError, SkillStoreError):
             continue
 
@@ -1755,6 +1789,63 @@ def sleep_consolidate_skills(
         "mdl_chars_saved": mdl_chars_saved,
         "quarantined_pruned": quarantined_pruned,
         "total_skills": len(skills_dict),
+        "weights": 0,
+    }
+
+
+def govern_skill_library_drift(
+    store: dict[str, Any],
+    *,
+    max_active_skills: int = 240,
+    max_refutations_per_skill: int = 8,
+) -> dict[str, Any]:
+    """Enforce Library-Drift governance (arXiv:2605.19576) over the active skill bank.
+
+    Prevents unbounded retrieval degradation by:
+      1. Retiring `QUARANTINED` skills or skills exceeding `max_refutations_per_skill`;
+      2. Scoring remaining skills by `(support_count, lgg_bonus, -refutations, -ast_len)`
+         and enforcing a bounded active-cap `max_active_skills`.
+    """
+    skills_dict = store.setdefault("skills", {})
+    before_count = len(skills_dict)
+    retired_quarantined = 0
+    retired_high_fp = 0
+    for sid in list(skills_dict.keys()):
+        rec = skills_dict[sid]
+        if rec.get("status") == STATUS_QUARANTINED:
+            del skills_dict[sid]
+            retired_quarantined += 1
+        elif len(rec.get("refutations") or ()) >= max_refutations_per_skill:
+            del skills_dict[sid]
+            retired_high_fp += 1
+
+    retired_cap = 0
+    if len(skills_dict) > max_active_skills:
+        ranked = sorted(
+            skills_dict.items(),
+            key=lambda kv: (
+                int(kv[1].get("support_count", 1)),
+                1 if kv[1].get("lgg_parents") else 0,
+                1 if kv[1].get("status") == STATUS_NARROWED else 0,
+                -len(kv[1].get("refutations") or ()),
+                -len(str(kv[1].get("before_pattern") or "")),
+            ),
+            reverse=True,
+        )
+        keep_ids = {sid for sid, _ in ranked[:max_active_skills]}
+        for sid in list(skills_dict.keys()):
+            if sid not in keep_ids:
+                del skills_dict[sid]
+                retired_cap += 1
+
+    return {
+        "schema": "BRAIN_LIBRARY_DRIFT_GOVERNANCE_V1",
+        "before_count": before_count,
+        "after_count": len(skills_dict),
+        "retired_quarantined": retired_quarantined,
+        "retired_high_fp": retired_high_fp,
+        "retired_cap": retired_cap,
+        "max_active_skills": max_active_skills,
         "weights": 0,
     }
 
@@ -2531,6 +2622,72 @@ def distill_micro_op_bank(
         "digest": digest,
         "weights": 0,
     }
+
+
+def mine_and_admit_commit_skills(
+    fix_pairs: Sequence[Mapping[str, Any]],
+    *,
+    store: dict[str, Any] | None = None,
+    store_path: pathlib.Path | str | None = None,
+    save: bool = True,
+) -> dict[str, Any]:
+    """HSE / Socratic-SWE trace-to-skill continual learning pipeline (0 weights).
+
+    Takes verified `(before_source, after_source, exception_type, repair_mode, repo)` records,
+    distills alpha-canonical skills via `induce_skill_from_verified_fix` (which enforces
+    round-trip AST unification + instantiation), records cross-repo delta micro-ops,
+    and optionally persists the updated skill store.
+    """
+    st = store if store is not None else load_store(store_path)
+    admitted = 0
+    reinforced = 0
+    rejected = 0
+    for idx, rec in enumerate(fix_pairs):
+        before_src = str(rec.get("before_source") or rec.get("buggy_code") or rec.get("before") or "")
+        after_src = str(rec.get("after_source") or rec.get("fixed_code") or rec.get("after") or "")
+        if not before_src or not after_src or before_src == after_src:
+            rejected += 1
+            continue
+        prev_n = len(st.get("skills") or {})
+        sk = induce_skill_from_verified_fix(
+            st,
+            before_source=before_src,
+            after_source=after_src,
+            failure_context={
+                "exception_type": str(rec.get("exception_type") or ""),
+                "repair_mode": str(rec.get("repair_mode") or "verified_trace"),
+                "ast_position": str(rec.get("ast_position") or ""),
+            },
+            provenance={"repo": str(rec.get("repo") or ""), "idx": idx},
+        )
+        if sk is None:
+            rejected += 1
+        else:
+            if len(st.get("skills") or {}) > prev_n:
+                admitted += 1
+            else:
+                reinforced += 1
+            record_delta_micro_ops(
+                st,
+                before_src,
+                after_src,
+                repo=str(rec.get("repo") or "trace"),
+                reward=0.85,
+            )
+    if save and (admitted or reinforced):
+        try:
+            save_store(st, store_path)
+        except Exception:
+            pass
+    return {
+        "admitted": admitted,
+        "reinforced": reinforced,
+        "rejected": rejected,
+        "total_skills": len(st.get("skills") or {}),
+        "micro_ops": len(st.get("micro_ops") or {}),
+        "weights": 0,
+    }
+
 
 
 

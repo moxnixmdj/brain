@@ -1,0 +1,1847 @@
+{
+  "schema": "ARC_SOAR_SKELETONS_V1",
+  "weights": 0,
+  "skeletons": [
+    {
+      "name": "soar_upscale_3x_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_keep_smallest",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_drop_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_drop_smallest",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "drop_smallest"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_outline_fg",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "outline_fg"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_mirror_h",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "mirror_h"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_mirror_v",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_upscale_3x_grav_d",
+      "sig": [
+        0,
+        30,
+        30,
+        1,
+        1
+      ],
+      "chain": [
+        "upscale_3x",
+        "grav_d"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_crop_nz",
+      "sig": [
+        0,
+        30,
+        23,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_hollow_fill_crop_nz",
+      "sig": [
+        0,
+        30,
+        23,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "hollow_fill",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_hollow_fill_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "hollow_fill",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_mirror_v_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "mirror_v",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_invert_bf_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "invert_bf",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_smallest",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_hollow_fill_keep_smallest",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "hollow_fill",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest_grav_d",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest",
+        "grav_d"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest_grav_u",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest",
+        "grav_u"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest_grav_l",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest",
+        "grav_l"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest_grav_r",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest",
+        "grav_r"
+      ]
+    },
+    {
+      "name": "soar_tile_3x3_keep_largest_rigid_grav_d",
+      "sig": [
+        0,
+        30,
+        30,
+        -1,
+        1
+      ],
+      "chain": [
+        "tile_3x3",
+        "keep_largest",
+        "rigid_grav_d"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_keep_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_keep_smallest",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_drop_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_drop_smallest",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "drop_smallest"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_drop_singletons",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "drop_singletons"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_mirror_h",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "mirror_h"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_mirror_v",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_grav_d",
+      "sig": [
+        1,
+        10,
+        10,
+        1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "grav_d"
+      ]
+    },
+    {
+      "name": "soar_hollow_fill_downscale_3x",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "hollow_fill",
+        "downscale_3x"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_downscale_3x",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "downscale_3x"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x_drop_largest",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x_keep_unique_color_obj",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x",
+        "keep_unique_color_obj"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x_outline_fg",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x",
+        "outline_fg"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x_grav_d",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x",
+        "grav_d"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_downscale_2x_grav_r",
+      "sig": [
+        0,
+        3,
+        3,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "downscale_2x",
+        "grav_r"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_keep_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_drop_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_drop_smallest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "drop_smallest"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_drop_singletons",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "drop_singletons"
+      ]
+    },
+    {
+      "name": "soar_drop_smallest_keep_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_smallest",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_drop_smallest_keep_smallest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_smallest",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_drop_singletons_drop_largest",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_singletons",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_drop_singletons_hollow_fill",
+      "sig": [
+        1,
+        10,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_singletons",
+        "hollow_fill"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_grav_d",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "grav_d"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_grav_u",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "grav_u"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_grav_l",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "grav_l"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_grav_r",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "grav_r"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_rigid_grav_d",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "rigid_grav_d"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_rigid_grav_u",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "rigid_grav_u"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_rigid_grav_l",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "rigid_grav_l"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_rigid_grav_r",
+      "sig": [
+        1,
+        10,
+        10,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "rigid_grav_r"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_keep_largest",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_drop_largest",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_drop_singletons",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "drop_singletons"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_mirror_h",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "mirror_h"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_mirror_v",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_grav_l",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "grav_l"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_grav_r",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "grav_r"
+      ]
+    },
+    {
+      "name": "soar_half_split_and_d4_rot90",
+      "sig": [
+        0,
+        10,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "half_split_and",
+        "d4_rot90"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_keep_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest_keep_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_d4_rot180_keep_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "d4_rot180",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_keep_largest_d4_rot180",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "keep_largest",
+        "d4_rot180"
+      ]
+    },
+    {
+      "name": "soar_keep_largest_mirror_quad_hv",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "keep_largest",
+        "mirror_quad_hv"
+      ]
+    },
+    {
+      "name": "soar_keep_largest_upscale_2x",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "keep_largest",
+        "upscale_2x"
+      ]
+    },
+    {
+      "name": "soar_keep_largest_tile_2x2",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "keep_largest",
+        "tile_2x2"
+      ]
+    },
+    {
+      "name": "soar_mirror_quad_hv_keep_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        0,
+        1
+      ],
+      "chain": [
+        "mirror_quad_hv",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_mirror_h",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "mirror_h"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_mirror_v",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_d4_rot180",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "d4_rot180"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest_drop_largest",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest_mirror_h",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest",
+        "mirror_h"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest_mirror_v",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_tile_2x2_drop_largest_d4_rot180",
+      "sig": [
+        0,
+        20,
+        20,
+        1,
+        1
+      ],
+      "chain": [
+        "tile_2x2",
+        "drop_largest",
+        "d4_rot180"
+      ]
+    },
+    {
+      "name": "soar_keep_unique_color_obj_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        0,
+        1
+      ],
+      "chain": [
+        "keep_unique_color_obj",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_outline_fg_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        0,
+        1
+      ],
+      "chain": [
+        "outline_fg",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_mirror_v_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        1,
+        1
+      ],
+      "chain": [
+        "mirror_v",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_outline_fg_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "outline_fg",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_rigid_grav_r_crop_nz",
+      "sig": [
+        0,
+        10,
+        6,
+        -1,
+        1
+      ],
+      "chain": [
+        "rigid_grav_r",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_smallest_crop_nz",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_smallest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_crop_nz",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_drop_largest_crop_nz",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "drop_largest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_crop_nz_keep_largest",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "crop_nz",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_crop_nz_drop_singletons",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "crop_nz",
+        "drop_singletons"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_d4_rot90",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "d4_rot90"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_d4_trans",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "d4_trans"
+      ]
+    },
+    {
+      "name": "soar_keep_unique_color_obj_d4_rot90",
+      "sig": [
+        0,
+        10,
+        9,
+        -1,
+        1
+      ],
+      "chain": [
+        "keep_unique_color_obj",
+        "d4_rot90"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_grav_u",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "grav_u"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_grav_l",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "grav_l"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_grav_r",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "grav_r"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_rigid_grav_l",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "rigid_grav_l"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_rigid_grav_r",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "rigid_grav_r"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_d4_rot180",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "d4_rot180"
+      ]
+    },
+    {
+      "name": "soar_crop_interior_1px_half_split_xor",
+      "sig": [
+        0,
+        3,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_interior_1px",
+        "half_split_xor"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_crop_nz",
+      "sig": [
+        0,
+        2,
+        7,
+        0,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_keep_largest",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "keep_largest"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_keep_smallest",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "keep_smallest"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_drop_largest",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "drop_largest"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_drop_smallest",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "drop_smallest"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_drop_singletons",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "drop_singletons"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_keep_largest_mirror_quad_h",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "keep_largest",
+        "mirror_quad_h"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_keep_smallest_mirror_quad_h",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "keep_smallest",
+        "mirror_quad_h"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_drop_largest_mirror_quad_h",
+      "sig": [
+        0,
+        3,
+        7,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "drop_largest",
+        "mirror_quad_h"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_mirror_v",
+      "sig": [
+        0,
+        3,
+        7,
+        1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_quad_h_connect_same_color_hv",
+      "sig": [
+        0,
+        3,
+        7,
+        1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_quad_h",
+        "connect_same_color_hv"
+      ]
+    },
+    {
+      "name": "soar_crop_interior_1px_half_split_or_mirror_v",
+      "sig": [
+        0,
+        3,
+        7,
+        1,
+        1
+      ],
+      "chain": [
+        "crop_interior_1px",
+        "half_split_or",
+        "mirror_v"
+      ]
+    },
+    {
+      "name": "soar_crop_interior_1px_half_split_or_connect_same_color_hv",
+      "sig": [
+        0,
+        3,
+        7,
+        1,
+        1
+      ],
+      "chain": [
+        "crop_interior_1px",
+        "half_split_or",
+        "connect_same_color_hv"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_mirror_h_mirror_quad_h",
+      "sig": [
+        0,
+        3,
+        7,
+        1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "mirror_h",
+        "mirror_quad_h"
+      ]
+    },
+    {
+      "name": "soar_connect_same_color_hv_crop_nz",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "connect_same_color_hv",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_singletons_half_split_xor",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_singletons",
+        "half_split_xor"
+      ]
+    },
+    {
+      "name": "soar_drop_singletons_half_split_and",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_singletons",
+        "half_split_and"
+      ]
+    },
+    {
+      "name": "soar_connect_same_color_hv_half_split_and",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "connect_same_color_hv",
+        "half_split_and"
+      ]
+    },
+    {
+      "name": "soar_keep_largest_half_split_xor",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "keep_largest",
+        "half_split_xor"
+      ]
+    },
+    {
+      "name": "soar_keep_largest_half_split_and",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "keep_largest",
+        "half_split_and"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_half_split_xor",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "half_split_xor"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_half_split_and",
+      "sig": [
+        0,
+        5,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "half_split_and"
+      ]
+    },
+    {
+      "name": "soar_drop_smallest_crop_nz",
+      "sig": [
+        0,
+        8,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_smallest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_drop_largest_crop_nz",
+      "sig": [
+        0,
+        8,
+        10,
+        -1,
+        1
+      ],
+      "chain": [
+        "drop_largest",
+        "crop_nz"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_crop_interior_1px",
+      "sig": [
+        0,
+        4,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "crop_interior_1px"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_crop_interior_1px_outline_fg",
+      "sig": [
+        0,
+        4,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "crop_interior_1px",
+        "outline_fg"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_keep_largest_crop_interior_1px",
+      "sig": [
+        0,
+        4,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "keep_largest",
+        "crop_interior_1px"
+      ]
+    },
+    {
+      "name": "soar_crop_nz_keep_smallest_crop_interior_1px",
+      "sig": [
+        0,
+        4,
+        4,
+        -1,
+        1
+      ],
+      "chain": [
+        "crop_nz",
+        "keep_smallest",
+        "crop_interior_1px"
+      ]
+    }
+  ]
+}

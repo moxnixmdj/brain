@@ -23,7 +23,9 @@ zero neural weights, ~2 ms per action:
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter, deque
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 try:
@@ -1229,11 +1231,13 @@ class MinimalArc3Agent:
         *,
         allow_known_game_twins: bool = False,
         world_core: Any | None = None,
+        ledger_path: str | Path | None = None,
     ) -> None:
         self.prior = GamePrior()
         self.world_model = ObjectWorldModel()
         self.allow_known_game_twins = bool(allow_known_game_twins)
         self.world_core = world_core
+        self.hypothesis_ledger = ARC3PersistentHypothesisLedger(ledger_path)
 
     def _offered_actions(
         self,
@@ -1332,6 +1336,8 @@ class MinimalArc3Agent:
             ),
         )
         inv_last = p.inv_action.get(last_action or "")
+        ledger = getattr(self, "hypothesis_ledger", None)
+        active_rules = ledger.active_rules() if ledger is not None else {}
 
         for a in ordered:
             act = a["action"]
@@ -1446,6 +1452,14 @@ class MinimalArc3Agent:
                     if vnorm > 0.3 and tnorm > 1.0:
                         cos_sim = (vx * tx + vy * ty) / (vnorm * tnorm)
                         sc += 0.45 * cos_sim
+            if ledger is not None:
+                _hid_cls = f"cls:{cls}"
+                if ledger.is_falsified(_hid_cls):
+                    sc -= 1.1
+                elif _hid_cls in active_rules:
+                    sc += 0.35 * min(3, int(active_rules[_hid_cls].get("support", 1)))
+                if ccls and f"hazard:{ccls}" in active_rules:
+                    sc -= 1.4
             scored.append((sc, a))
         scored.sort(key=lambda x: (-x[0], x[1]["action"]))
         return [a for _, a in scored]
@@ -2218,11 +2232,45 @@ class MinimalArc3Agent:
                             break
 
                 if chosen is None:
+                    # Local symbolic Moore-machine transition emulator lookahead (Tufa/OPINE pattern)
+                    sim_untried = untried_here
+                    if untried_here and self.hypothesis_ledger is not None:
+                        non_blocked = []
+                        for ua in untried_here:
+                            ua_name = str(ua.get("action") or "")
+                            sim = self.hypothesis_ledger.simulate_local_transition(
+                                level_id=str(lvl),
+                                action=ua_name,
+                                pre_sig=str(cur_key),
+                                hypothesis_id=f"{lvl}:{ua_name}:{cur_key}",
+                            )
+                            if sim.get("blocked"):
+                                continue
+                            non_blocked.append(ua)
+                            if (
+                                ram_pref is None
+                                and sim.get("predicted")
+                                and float(sim.get("confidence", 0.0)) >= 0.75
+                                and sim.get("predicted_post_sig") != str(cur_key)
+                            ):
+                                ram_pref = ua_name
+                        if non_blocked:
+                            sim_untried = non_blocked
+                        if ram_pref is None and sim_untried:
+                            _la_path = self.hypothesis_ledger.simulate_multi_step_lookahead(
+                                level_id=str(lvl),
+                                start_sig=str(cur_key),
+                                candidate_actions=[str(ua.get("action") or "") for ua in sim_untried],
+                                visited_sigs=set(action_specs.keys()),
+                                max_depth=3,
+                            )
+                            if _la_path:
+                                ram_pref = _la_path[0]
                     bsym_mask = None
-                    if not has_move_lvl and untried_here:
+                    if not has_move_lvl and sim_untried:
                         _, bsym_mask = _detect_broken_symmetry_mask(frame, self.prior.hud_mask)
                     ranked = self._rank_untried(
-                        untried_here,
+                        sim_untried,
                         last_action,
                         last_diff_center,
                         visited_click_coords,
@@ -2442,6 +2490,16 @@ class MinimalArc3Agent:
                         haz_cols = [c for c in dest_cols_before if c != self.world_model.bg_color and c != self.world_model.avatar_color]
                         if haz_cols:
                             self.prior.record_hazard_colors(haz_cols, lethal=True)
+                            for _hc in haz_cols[:3]:
+                                self.hypothesis_ledger.record_transition(
+                                    level_id=str(lvl),
+                                    action=act_name,
+                                    pre_sig=prev_key[:12],
+                                    post_sig=next_key[:12],
+                                    delta_desc="fatal_hazard",
+                                    hypothesis_id=f"hazard:C:{_hc}",
+                                    confirmed=True,
+                                )
                 else:
                     tried.setdefault(prev_key, set()).discard(act_name)
                 planned_path.clear()
@@ -2504,6 +2562,16 @@ class MinimalArc3Agent:
                 act_name, chosen["cls"], chosen["color_cls"], world_px,
                 shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"), ctx_cls=chosen.get("ctx_cls"),
             )
+            if world_px >= 4:
+                self.hypothesis_ledger.record_transition(
+                    level_id=str(lvl),
+                    action=act_name,
+                    pre_sig=prev_key[:12],
+                    post_sig=next_key[:12],
+                    delta_desc=f"world_px={world_px}",
+                    hypothesis_id=f"cls:{chosen['cls']}",
+                    confirmed=True,
+                )
             if not chosen["is_click"] and act_name in ("A1", "A2", "A3", "A4"):
                 self.world_model.observe_move(
                     act_name, prev_key, next_key, prev_frame, frame, self.prior.hud_mask, True
@@ -3103,5 +3171,199 @@ class TransitionDiffWorldEmulator:
                     break
                 cur = nxt
         return best_path
+
+
+class ARC3PersistentHypothesisLedger:
+    """ARC-Forge + OpenAI4S file-backed persistent causal hypothesis & verified rule ledger (0 weights)."""
+
+    def __init__(self, ledger_path: str | Path | None = None) -> None:
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else None
+        self.confirmed_rules: dict[str, dict[str, Any]] = {}
+        self.falsified_hypotheses: set[str] = set()
+        self.ontology_splits: list[dict[str, Any]] = []
+        self.action_log: list[dict[str, Any]] = []
+        if self.ledger_path is not None and self.ledger_path.is_file():
+            self._load()
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(self.ledger_path.read_text(encoding="utf-8", errors="replace"))
+            self.confirmed_rules = dict(raw.get("confirmed_rules", {}))
+            self.falsified_hypotheses = set(raw.get("falsified_hypotheses", ()))
+            self.ontology_splits = list(raw.get("ontology_splits", ()))[-128:]
+            self.action_log = list(raw.get("action_log", ()))[-256:]
+        except Exception:
+            pass
+
+    def save(self) -> None:
+        if self.ledger_path is None:
+            return
+        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "ARC3_PERSISTENT_HYPOTHESIS_LEDGER_V1",
+            "confirmed_rules": self.confirmed_rules,
+            "falsified_hypotheses": sorted(self.falsified_hypotheses),
+            "ontology_splits": self.ontology_splits[-128:],
+            "action_log": self.action_log[-256:],
+            "weights": 0,
+        }
+        self.ledger_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+    def record_transition(
+        self,
+        *,
+        level_id: str,
+        action: str,
+        pre_sig: str,
+        post_sig: str,
+        delta_desc: str,
+        hypothesis_id: str = "",
+        confirmed: bool | None = None,
+    ) -> dict[str, Any]:
+        # OPINE ontology-split on unexpected pixel/state deltas: detect contradiction against prior observation
+        ontology_split = None
+        for prev in reversed(self.action_log):
+            if (
+                prev.get("level_id") == str(level_id)
+                and prev.get("action") == str(action)
+                and prev.get("pre_sig") == str(pre_sig)
+                and prev.get("confirmed") is not False
+            ):
+                if prev.get("post_sig") != str(post_sig) or (
+                    prev.get("delta_desc") and delta_desc and prev.get("delta_desc") != str(delta_desc)
+                ):
+                    ontology_split = {
+                        "hypothesis_id": str(hypothesis_id),
+                        "level_id": str(level_id),
+                        "action": str(action),
+                        "pre_sig": str(pre_sig),
+                        "expected_post_sig": prev.get("post_sig", ""),
+                        "observed_post_sig": str(post_sig),
+                        "expected_delta": prev.get("delta_desc", ""),
+                        "observed_delta": str(delta_desc),
+                    }
+                    self.ontology_splits.append(ontology_split)
+                break
+        entry = {
+            "level_id": str(level_id),
+            "action": str(action),
+            "pre_sig": str(pre_sig),
+            "post_sig": str(post_sig),
+            "delta_desc": str(delta_desc),
+            "hypothesis_id": str(hypothesis_id),
+            "confirmed": confirmed,
+            **({"ontology_split": True} if ontology_split is not None else {}),
+        }
+        self.action_log.append(entry)
+        if hypothesis_id:
+            if confirmed is True:
+                self.confirmed_rules[hypothesis_id] = {
+                    "level_id": str(level_id),
+                    "action": str(action),
+                    "delta_desc": str(delta_desc),
+                    "support": int(self.confirmed_rules.get(hypothesis_id, {}).get("support", 0)) + 1,
+                }
+                self.falsified_hypotheses.discard(hypothesis_id)
+            elif confirmed is False:
+                self.falsified_hypotheses.add(hypothesis_id)
+                self.confirmed_rules.pop(hypothesis_id, None)
+        self.save()
+        return entry
+
+    def is_falsified(self, hypothesis_id: str) -> bool:
+        return str(hypothesis_id) in self.falsified_hypotheses
+
+    def active_rules(self) -> dict[str, dict[str, Any]]:
+        return dict(self.confirmed_rules)
+
+    def action_boost(self, hypothesis_id: str) -> float:
+        hid = str(hypothesis_id)
+        if hid in self.falsified_hypotheses:
+            return -1.1
+        if hid in self.confirmed_rules:
+            return 0.35 * min(3, int(self.confirmed_rules[hid].get("support", 1)))
+        return 0.0
+
+    def simulate_local_transition(
+        self,
+        *,
+        level_id: str,
+        action: str,
+        pre_sig: str,
+        hypothesis_id: str = "",
+    ) -> dict[str, Any]:
+        """Local zero-weight transition emulator lookahead before spending a step."""
+        hid = str(hypothesis_id)
+        if hid and hid in self.falsified_hypotheses:
+            return {"predicted": False, "blocked": True, "reason": "falsified_hypothesis", "confidence": 0.0}
+        # Exact observed (level_id, action, pre_sig) replay from confirmed transitions
+        for entry in reversed(self.action_log):
+            if (
+                entry.get("level_id") == str(level_id)
+                and entry.get("action") == str(action)
+                and entry.get("pre_sig") == str(pre_sig)
+                and entry.get("confirmed") is not False
+            ):
+                return {
+                    "predicted": True,
+                    "blocked": False,
+                    "predicted_post_sig": entry.get("post_sig", pre_sig),
+                    "delta_desc": entry.get("delta_desc", ""),
+                    "confidence": 1.0 if entry.get("confirmed") is True else 0.75,
+                }
+        if hid and hid in self.confirmed_rules:
+            rule = self.confirmed_rules[hid]
+            return {
+                "predicted": True,
+                "blocked": False,
+                "predicted_post_sig": pre_sig,
+                "delta_desc": rule.get("delta_desc", ""),
+                "confidence": min(0.95, 0.5 + 0.15 * int(rule.get("support", 1))),
+            }
+        return {"predicted": False, "blocked": False, "predicted_post_sig": pre_sig, "confidence": 0.25}
+
+    def simulate_multi_step_lookahead(
+        self,
+        *,
+        level_id: str,
+        start_sig: str,
+        candidate_actions: Sequence[str],
+        visited_sigs: set[str] | None = None,
+        max_depth: int = 3,
+    ) -> list[str]:
+        """Bounded BFS over observed transitions to find shortest multi-step path to an unvisited state."""
+        seen_obs = visited_sigs or set()
+        adj: dict[str, list[tuple[str, str]]] = {}
+        for entry in self.action_log:
+            if entry.get("level_id") != str(level_id) or entry.get("confirmed") is False:
+                continue
+            ps = str(entry.get("pre_sig") or "")
+            ns = str(entry.get("post_sig") or "")
+            act = str(entry.get("action") or "")
+            if ps and ns and act and ns != ps:
+                adj.setdefault(ps, []).append((act, ns))
+        if not adj or str(start_sig) not in adj:
+            return []
+        cand_set = {str(a) for a in candidate_actions}
+        q: deque[tuple[str, list[str]]] = deque([(str(start_sig), [])])
+        visited = {str(start_sig)}
+        while q:
+            cur_s, path = q.popleft()
+            if len(path) >= max_depth:
+                continue
+            for act, nxt_s in adj.get(cur_s, ()):
+                if not path and cand_set and act not in cand_set:
+                    continue
+                hid = f"{level_id}:{act}:{cur_s}"
+                if hid in self.falsified_hypotheses:
+                    continue
+                new_path = path + [act]
+                if nxt_s not in seen_obs and nxt_s not in visited:
+                    return new_path
+                if nxt_s not in visited:
+                    visited.add(nxt_s)
+                    q.append((nxt_s, new_path))
+        return []
+
 
 

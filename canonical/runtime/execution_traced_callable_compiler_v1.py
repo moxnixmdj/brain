@@ -156,7 +156,7 @@ def freeze_value(
     depth: int = 0,
 ) -> tuple[str, Any] | None:
     """Freeze a live Python argument into a portable JSON-serializable spec, or `None` if unportable."""
-    if depth > 6:
+    if depth > 14:
         return None
     scratch_posix = scratch_root.resolve().as_posix()
     if val is None or isinstance(val, (bool, int, float)):
@@ -338,27 +338,102 @@ def _exercise_test_module(tmod: Any, scratch_root: pathlib.Path, should_stop: An
                 if should_stop():
                     return ran
 
-        # Plain pytest-style `test_*` functions (including `tmp_path` fixtures)
+        # Collect `@pytest.fixture` functions defined in `tmod`
+        fixtures: dict[str, Any] = {}
+        for _fn_nm, _fn_obj in inspect.getmembers(tmod, inspect.isfunction):
+            if getattr(_fn_obj, "_is_pytest_fixture", False):
+                fixtures[_fn_nm] = _fn_obj
+
+        def _resolve_call_kwargs(fn: Any, idx: int, label: str, depth: int = 0) -> tuple[bool, dict[str, Any], list[Any]]:
+            if depth > 6:
+                return False, {}, []
+            sig = inspect.signature(fn)
+            ck: dict[str, Any] = {}
+            cleanups: list[Any] = []
+            for p in sig.parameters.values():
+                if p.name in ("tmp_path", "tmpdir"):
+                    sub = scratch_root / f"tp_{idx}_{label}_{p.name}"
+                    sub.mkdir(parents=True, exist_ok=True)
+                    ck[p.name] = sub
+                elif p.name in fixtures:
+                    ok_f, fkw, fcl = _resolve_call_kwargs(fixtures[p.name], idx, f"{label}_{p.name}", depth + 1)
+                    if not ok_f:
+                        return False, {}, []
+                    res_f = fixtures[p.name](**fkw)
+                    if inspect.isgenerator(res_f):
+                        val_f = next(res_f)
+                        cleanups.append(res_f)
+                    else:
+                        val_f = res_f
+                    cleanups.extend(fcl)
+                    ck[p.name] = val_f
+                elif p.default is not inspect.Parameter.empty:
+                    continue
+                else:
+                    return False, {}, []
+            return True, ck, cleanups
+
+        def _invoke_with_params(fn: Any, idx: int, label: str) -> bool:
+            param_sets = getattr(fn, "_pytest_parametrize", None)
+            if not param_sets:
+                ok, ck, cl = _resolve_call_kwargs(fn, idx, label)
+                if not ok:
+                    return False
+                try:
+                    fn(**ck)
+                finally:
+                    for gen in cl:
+                        try:
+                            next(gen, None)
+                        except Exception:
+                            pass
+                return True
+            # Cartesian product over declared parametrize decorators (capped to keep trace fast)
+            import itertools as _it
+            sig_names = [p.name for p in inspect.signature(fn).parameters.values()]
+            combos: list[dict[str, Any]] = [{}]
+            for argnames, argvalues in param_sets:
+                keys = [k.strip() for k in argnames.split(",")] if isinstance(argnames, str) else list(argnames)
+                next_combos: list[dict[str, Any]] = []
+                for base_kw in combos[:8]:
+                    for vals in list(argvalues)[:8]:
+                        row = dict(base_kw)
+                        if len(keys) == 1:
+                            row[keys[0]] = vals
+                        elif isinstance(vals, (tuple, list)) and len(vals) == len(keys):
+                            for k, v in zip(keys, vals):
+                                row[k] = v
+                        next_combos.append(row)
+                combos = next_combos
+            ran_any = False
+            for c_idx, p_kw in enumerate(combos[:16]):
+                ok, ck, cl = _resolve_call_kwargs(fn, idx, f"{label}_p{c_idx}")
+                # Allow parametrized keys to satisfy required parameters
+                missing = [n for n in sig_names if n not in ck and n not in p_kw and inspect.signature(fn).parameters[n].default is inspect.Parameter.empty]
+                if missing:
+                    continue
+                merged = {**ck, **{k: v for k, v in p_kw.items() if k in sig_names}}
+                try:
+                    fn(**merged)
+                    ran_any = True
+                except BaseException:
+                    pass
+                finally:
+                    for gen in cl:
+                        try:
+                            next(gen, None)
+                        except Exception:
+                            pass
+                if should_stop():
+                    return ran_any
+            return ran_any
+
+        # Plain pytest-style `test_*` functions (including `tmp_path`, local `@pytest.fixture`, and `@pytest.mark.parametrize`)
         for idx, (tname, tf) in enumerate(inspect.getmembers(tmod, inspect.isfunction)):
             if not tname.startswith("test_"):
                 continue
             try:
-                sig = inspect.signature(tf)
-                params = list(sig.parameters.values())
-                call_kwargs: dict[str, Any] = {}
-                ok = True
-                for p in params:
-                    if p.name in ("tmp_path", "tmpdir"):
-                        sub = scratch_root / f"tp_{idx}_{tname}"
-                        sub.mkdir(parents=True, exist_ok=True)
-                        call_kwargs[p.name] = sub
-                    elif p.default is not inspect.Parameter.empty:
-                        continue
-                    else:
-                        ok = False
-                        break
-                if ok:
-                    tf(**call_kwargs)
+                if _invoke_with_params(tf, idx, tname):
                     ran += 1
             except BaseException:
                 pass
@@ -377,21 +452,7 @@ def _exercise_test_module(tmod: Any, scratch_root: pathlib.Path, should_stop: An
                 if not mname.startswith("test_"):
                     continue
                 try:
-                    sig = inspect.signature(mf)
-                    call_kwargs = {}
-                    ok = True
-                    for p in sig.parameters.values():
-                        if p.name in ("tmp_path", "tmpdir"):
-                            sub = scratch_root / f"tc_{idx}_{mname}"
-                            sub.mkdir(parents=True, exist_ok=True)
-                            call_kwargs[p.name] = sub
-                        elif p.default is not inspect.Parameter.empty:
-                            continue
-                        else:
-                            ok = False
-                            break
-                    if ok:
-                        mf(**call_kwargs)
+                    if _invoke_with_params(mf, idx, f"{cname}_{mname}"):
                         ran += 1
                 except BaseException:
                     pass
@@ -427,6 +488,56 @@ def derive_verified_module_adapter(
     root_str = str(root)
     is_sandbox_root = root != ROOT
     saved_mods = dict(sys.modules) if is_sandbox_root else None
+    if "pytest" not in sys.modules:
+        import importlib.util as _ilu_pt
+        if _ilu_pt.find_spec("pytest") is None:
+            import types as _types_pt
+            import contextlib as _cl_pt
+
+            _pt = _types_pt.ModuleType("pytest")
+
+            @_cl_pt.contextmanager
+            def _pt_raises(exc_type: Any, match: str | None = None):
+                try:
+                    yield
+                except exc_type as exc:
+                    if match is not None:
+                        import re as _re_pt
+                        if not _re_pt.search(match, str(exc)):
+                            raise AssertionError(f"{str(exc)!r} does not match {match!r}")
+                    return
+                raise AssertionError(f"DID NOT RAISE {exc_type}")
+
+            class _MarkProxy:
+                def parametrize(self, argnames: Any, argvalues: Any, **_kw: Any):
+                    def _dec(fn: Any) -> Any:
+                        lst = list(getattr(fn, "_pytest_parametrize", ()))
+                        lst.append((argnames, list(argvalues)))
+                        setattr(fn, "_pytest_parametrize", lst)
+                        return fn
+                    return _dec
+
+                def __getattr__(self, _name: str):
+                    def _dec(*_a, **_kw):
+                        return lambda fn: fn
+                    return _dec
+
+            def _pt_fixture(*a: Any, **kw: Any):
+                def _mark_fx(fn: Any) -> Any:
+                    setattr(fn, "_is_pytest_fixture", True)
+                    return fn
+                if a and callable(a[0]):
+                    return _mark_fx(a[0])
+                return _mark_fx
+
+            _pt.raises = _pt_raises  # type: ignore[attr-defined]
+            _pt.approx = lambda x, rel=1e-6, abs=1e-12: x  # type: ignore[attr-defined]
+            _pt.fixture = _pt_fixture  # type: ignore[attr-defined]
+            _pt.mark = _MarkProxy()  # type: ignore[attr-defined]
+            _pt.param = lambda *a, **kw: a[0] if len(a) == 1 else a  # type: ignore[attr-defined]
+            _pt.skip = lambda msg="": (_ for _ in ()).throw(RuntimeError(f"SKIP:{msg}"))  # type: ignore[attr-defined]
+            _pt.fail = lambda msg="": (_ for _ in ()).throw(AssertionError(msg))  # type: ignore[attr-defined]
+            sys.modules["pytest"] = _pt
     added_paths: list[str] = []
     for p_str in (mod_parent_str, root_str):
         if p_str not in sys.path:
@@ -796,10 +907,13 @@ def compile_source_only_batch_subprocess_guarded(
     root: pathlib.Path = ROOT,
     limit: int | None = 120,
     per_module_timeout_s: float = 6.0,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Evaluate `SOURCE_ONLY` modules with `canonical/tests/test_<stem>.py` from
     `PROMOTION_LEDGER_20261127_V1.json`, isolating each module with a strict timeout
     so hanging/slow subprocess tests cannot stall the census."""
+    import hashlib as _hl
+
     root = pathlib.Path(root).resolve()
     ledger_path = root / "canonical" / "verification" / "PROMOTION_LEDGER_20261127_V1.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
@@ -821,6 +935,17 @@ def compile_source_only_batch_subprocess_guarded(
     else:
         selected = list(candidates)
 
+    compiler_sha = _hl.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()[:16]
+    cache_path = pathlib.Path("/tmp/etcc_sha256_cache.json")
+    cache_data: dict[str, Any] = {}
+    if use_cache and cache_path.is_file():
+        try:
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if loaded.get("compiler_sha") == compiler_sha:
+                cache_data = dict(loaded.get("entries") or {})
+        except Exception:
+            cache_data = {}
+
     worker_snippet = (
         "import json, pathlib, sys\n"
         "from canonical.runtime.execution_traced_callable_compiler_v1 import derive_verified_module_adapter\n"
@@ -837,8 +962,18 @@ def compile_source_only_batch_subprocess_guarded(
     failed_reasons: dict[str, int] = {}
     latencies_ms: list[float] = []
 
-    def _eval_one(row: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    def _pair_key(row: Mapping[str, Any]) -> str:
+        mod_p = root / str(row["path"])
+        tst_p = root / "canonical" / "tests" / f"test_{row['stem']}.py"
+        ms = _hl.sha256(mod_p.read_bytes()).hexdigest()[:16] if mod_p.is_file() else "0"
+        ts = _hl.sha256(tst_p.read_bytes()).hexdigest()[:16] if tst_p.is_file() else "0"
+        return f"{row['path']}|{ms}|{ts}"
+
+    def _eval_one(row: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any], str]:
         rel = str(row["path"])
+        ckey = _pair_key(row)
+        if use_cache and ckey in cache_data:
+            return row, dict(cache_data[ckey]), ckey
         try:
             proc = subprocess.run(
                 [sys.executable, "-c", worker_snippet, str(root), rel],
@@ -859,13 +994,14 @@ def compile_source_only_batch_subprocess_guarded(
                 verdict = {"pass": False, "module": rel, "reason": f"SUBPROCESS_EXIT_{proc.returncode}"}
         except subprocess.TimeoutExpired:
             verdict = {"pass": False, "module": rel, "reason": "MODULE_TEST_TIMEOUT"}
-        return row, verdict
+        return row, verdict, ckey
 
     max_workers = min(8, max(1, os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         outcomes = list(pool.map(_eval_one, selected))
 
-    for row, verdict in outcomes:
+    for row, verdict, ckey in outcomes:
+        cache_data[ckey] = dict(verdict)
         if verdict.get("pass"):
             verdict["domains"] = list(row.get("domains") or [])
             passed_rows.append(verdict)
@@ -873,6 +1009,11 @@ def compile_source_only_batch_subprocess_guarded(
         else:
             r = str(verdict.get("reason") or "UNKNOWN")
             failed_reasons[r] = failed_reasons.get(r, 0) + 1
+    if use_cache:
+        try:
+            cache_path.write_text(json.dumps({"compiler_sha": compiler_sha, "entries": cache_data}), encoding="utf-8")
+        except Exception:
+            pass
 
     total_attempted = len(selected)
     survived_count = len(passed_rows)

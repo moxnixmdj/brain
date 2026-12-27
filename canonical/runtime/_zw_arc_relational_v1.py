@@ -2622,6 +2622,23 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
     def _local_d4_occlude_patch(g: Grid) -> Grid:
         h, w = _dims(g)
         counts = Counter(v for row in g for v in row)
+        def _map_pt(dr: int, dc: int, th: int, tw: int, op: int) -> tuple[int, int]:
+            if op == 0:
+                return dr, dc
+            if op == 1:
+                return dr, tw - 1 - dc
+            if op == 2:
+                return th - 1 - dr, dc
+            if op == 3:
+                return th - 1 - dr, tw - 1 - dc
+            if op == 4:
+                return dc, dr
+            if op == 5:
+                return dc, tw - 1 - dr
+            if op == 6:
+                return th - 1 - dc, dr
+            return th - 1 - dc, tw - 1 - dr
+
         for occ_c, cnt in counts.most_common():
             if cnt < 4 or cnt == h * w:
                 continue
@@ -2631,7 +2648,6 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
             bh, bw = r1 - r0 + 1, c1 - c0 + 1
             if bh * bw != cnt or (bh == h and bw == w):
                 continue
-            # Build 1-cell border-ring signature around the occluder bbox
             ring: list[tuple[int, int, int]] = []
             for dr in range(-1, bh + 1):
                 for dc in range(-1, bw + 1):
@@ -2643,54 +2659,50 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
             if len(ring) < 4:
                 continue
             ring_sample = ring[:24]
+            n_rs = len(ring_sample)
             best_score = -1
-            best_patch: Optional[Grid] = None
-            # Search every candidate window in g under D4 symmetries (id, flip_h, flip_v, rot180, rot90, rot270, tr, atr)
-            def _map_pt(dr: int, dc: int, th: int, tw: int, op: int) -> tuple[int, int]:
-                if op == 0:
-                    return dr, dc
-                if op == 1:
-                    return dr, tw - 1 - dc
-                if op == 2:
-                    return th - 1 - dr, dc
-                if op == 3:
-                    return th - 1 - dr, tw - 1 - dc
-                if op == 4:
-                    return dc, dr
-                if op == 5:
-                    return dc, tw - 1 - dr
-                if op == 6:
-                    return th - 1 - dc, dr
-                return th - 1 - dc, tw - 1 - dr
-
+            best_cfg: Optional[tuple[int, int, int]] = None
             for op in range(8):
                 th, tw = (bh, bw) if op < 4 else (bw, bh)
+                mapped = [(*_map_pt(dr, dc, bh, bw, op), val) for dr, dc, val in ring_sample]
+                m0r, m0c, m0v = mapped[0]
                 for sr0 in range(0, h - th + 1):
                     for sc0 in range(0, w - tw + 1):
+                        g0r, g0c = sr0 + m0r, sc0 + m0c
+                        if 0 <= g0r < h and 0 <= g0c < w and g[g0r][g0c] != m0v:
+                            continue
                         if any(g[sr0 + rr][sc0 + cc] == occ_c for rr in range(th) for cc in range(tw)):
                             continue
                         sc_hit = 0
-                        for dr, dc, val in ring_sample:
-                            mr, mc = _map_pt(dr, dc, bh, bw, op)
+                        for mr, mc, val in mapped:
                             gr, gc = sr0 + mr, sc0 + mc
                             if 0 <= gr < h and 0 <= gc < w and g[gr][gc] == val:
                                 sc_hit += 1
                         if sc_hit > best_score:
                             best_score = sc_hit
-                            patch_rows: list[tuple[int, ...]] = []
-                            for dr in range(bh):
-                                pr_row: list[int] = []
-                                for dc in range(bw):
-                                    mr, mc = _map_pt(dr, dc, bh, bw, op)
-                                    pr_row.append(g[sr0 + mr][sc0 + mc])
-                                patch_rows.append(tuple(pr_row))
-                            best_patch = tuple(patch_rows)
-            if best_patch is not None and best_score >= max(4, int(0.6 * len(ring_sample))):
-                return best_patch
+                            best_cfg = (op, sr0, sc0)
+                            if best_score == n_rs:
+                                break
+                if best_score == n_rs:
+                    break
+            if best_cfg is not None and best_score >= max(4, int(0.6 * n_rs)):
+                op, sr0, sc0 = best_cfg
+                return tuple(
+                    tuple(g[sr0 + mr][sc0 + mc] for dc in range(bw) for mr, mc in (_map_pt(dr, dc, bh, bw, op),))
+                    for dr in range(bh)
+                )
         return g
 
-    if all(_dims(x) != _dims(y) and _local_d4_occlude_patch(x) == y for x, y in train_pairs):
-        return _local_d4_occlude_patch
+    if all(_dims(x) != _dims(y) for x, y in train_pairs):
+        def _has_solid_rect_matching_out(x: Grid, y: Grid) -> bool:
+            th, tw = len(y), len(y[0])
+            need = th * tw
+            counts = Counter(v for row in x for v in row)
+            if not any(cnt == need for cnt in counts.values()):
+                return False
+            return True
+        if all(_has_solid_rect_matching_out(x, y) for x, y in train_pairs) and all(_local_d4_occlude_patch(x) == y for x, y in train_pairs):
+            return _local_d4_occlude_patch
 
     # U8. Separated Colored Rectangle Matrix Downsample (R x C block cluster compression, noise-tolerant)
     if all(len(y) < len(x) and len(y[0]) < len(x[0]) for x, y in train_pairs):
@@ -3151,7 +3163,7 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
                     return _cover_2x2_vs_bar
 
     # U17. Uniform-Row / Uniform-Column Monochromatic Highlight Mask
-    if same_dims_all:
+    if same_dims_all and all(len({v for row in y for v in row}) <= 2 for _, y in train_pairs):
         y_cols_u = sorted({v for _, y in train_pairs for row in y for v in row if v != _bg(y)})
         out_bg_u = _bg(train_pairs[0][1])
         for axis in ("rows", "cols"):

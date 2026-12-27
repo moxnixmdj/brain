@@ -2,8 +2,16 @@
  "cells": {
   "archive.tar_gz.create_from_manifest|verified": {
    "first_seen": 1792312443.2875447,
-   "last_seen": 1795630931.0900393,
+   "last_seen": 1798288361.2174582,
    "observations": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
     1,
     1,
     1,
@@ -166,8 +174,10 @@
   },
   "archive.verify.tar_gz.gnu|archive.tar_gz.available": {
    "first_seen": 1794959702.7242112,
-   "last_seen": 1795630930.5997493,
+   "last_seen": 1798288360.631858,
    "observations": [
+    -1,
+    -1,
     -1,
     -1,
     -1,
@@ -202,8 +212,10 @@
   },
   "archive.verify.tar_gz.gnu|verified": {
    "first_seen": 1792316179.6037304,
-   "last_seen": 1795630278.47048,
+   "last_seen": 1798179313.7463567,
    "observations": [
+    1,
+    1,
     1,
     1,
     1,
@@ -309,8 +321,14 @@
   },
   "docx.document.verify.intent_ooxml|verified": {
    "first_seen": 1792312443.1245909,
-   "last_seen": 1795630930.9836771,
+   "last_seen": 1798288361.057802,
    "observations": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
     1,
     1,
     1,
@@ -972,7 +990,7 @@
    ],
    "first_taught": 1794959702.7257326,
    "goal": "create a tar.gz archive from the manifest",
-   "last_taught": 1795630931.090967,
+   "last_taught": 1798288361.2191384,
    "signature": "archive+create+gz+manifest+tar",
    "uses": 0
   },
@@ -983,7 +1001,7 @@
    ],
    "first_taught": 1794959702.6850703,
    "goal": "verify the docx canonical/astra_runtime/tmp/DOCX_INTENT_VERIFY.docx",
-   "last_taught": 1795630930.9846895,
+   "last_taught": 1798288361.0589814,
    "signature": "docx+verify",
    "uses": 0
   }

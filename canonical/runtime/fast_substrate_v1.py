@@ -179,6 +179,24 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.osworld_patch_edge_topk.restype = ctypes.c_int32
+        lib.canon_py_tokens_hash64.argtypes = [ctypes.c_char_p, ctypes.c_int32]
+        lib.canon_py_tokens_hash64.restype = ctypes.c_uint64
+        lib.batch_canon_py_dedup.argtypes = [
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.batch_canon_py_dedup.restype = ctypes.c_int32
+        lib.batch_ast_subtree_canon_dedup.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.batch_ast_subtree_canon_dedup.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -1802,6 +1820,83 @@ def osworld_match_icon_regions(
                 })
     hits.sort(key=lambda d: -d["score"])
     return hits[: max(1, int(top_k))]
+
+
+def canon_py_tokens_hash64(src: str) -> int:
+    """C11 single-pass Python lexical-canonical hash (strips comments, whitespace, trailing commas)."""
+    if not src:
+        return 0
+    raw = src.encode("utf-8", errors="ignore")
+    lib = get_fast_c_lib()
+    if lib is not None and hasattr(lib, "canon_py_tokens_hash64"):
+        return int(lib.canon_py_tokens_hash64(raw, len(raw)))
+    norm = re.sub(r"#[^\n]*", "", src)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return int.from_bytes(hashlib.blake2b(norm.encode("utf-8"), digest_size=8).digest(), "little")
+
+
+def batch_canon_py_dedup(sources: Sequence[str]) -> Tuple[List[int], List[int]]:
+    """Deduplicate Python candidate sources via C11 canonical token hashing.
+
+    Returns `(keep_indices, hashes)`.
+    """
+    n = len(sources)
+    if n == 0:
+        return [], []
+    lib = get_fast_c_lib()
+    if lib is not None and hasattr(lib, "batch_canon_py_dedup"):
+        parts = [s.encode("utf-8", errors="ignore") for s in sources]
+        concat = b"".join(parts)
+        offs = (ctypes.c_int32 * n)()
+        lens = (ctypes.c_int32 * n)()
+        cur = 0
+        for i, b in enumerate(parts):
+            offs[i] = cur
+            lens[i] = len(b)
+            cur += len(b)
+        hashes_buf = (ctypes.c_uint64 * n)()
+        keep_buf = (ctypes.c_int32 * n)()
+        k = int(lib.batch_canon_py_dedup(concat, offs, lens, n, hashes_buf, keep_buf))
+        return [int(keep_buf[i]) for i in range(k)], [int(hashes_buf[i]) for i in range(n)]
+    hashes = [canon_py_tokens_hash64(s) for s in sources]
+    seen: set[int] = set()
+    keep: List[int] = []
+    for i, h in enumerate(hashes):
+        if h not in seen:
+            seen.add(h)
+            keep.append(i)
+    return keep, hashes
+
+
+def batch_ast_subtree_canon_dedup(
+    subtree_hashes: Sequence[int],
+    spans: Optional[Sequence[Tuple[int, int]]] = None,
+) -> List[int]:
+    """Deduplicate canonicalized AST subtree hashes (with optional spans) in C11."""
+    n = len(subtree_hashes)
+    if n == 0:
+        return []
+    lib = get_fast_c_lib()
+    if lib is not None and hasattr(lib, "batch_ast_subtree_canon_dedup"):
+        h_arr = (ctypes.c_uint64 * n)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in subtree_hashes))
+        sp_arr = None
+        if spans is not None and len(spans) == n:
+            sp_arr = (ctypes.c_int32 * (n * 2))()
+            for i, (lo, hi) in enumerate(spans):
+                sp_arr[2 * i] = int(lo)
+                sp_arr[2 * i + 1] = int(hi)
+        keep_buf = (ctypes.c_int32 * n)()
+        k = int(lib.batch_ast_subtree_canon_dedup(h_arr, sp_arr, n, keep_buf))
+        return [int(keep_buf[i]) for i in range(k)]
+    seen: set[Tuple[int, Optional[Tuple[int, int]]]] = set()
+    keep: List[int] = []
+    for i, h in enumerate(subtree_hashes):
+        key = (int(h), tuple(spans[i]) if spans is not None else None)
+        if key not in seen:
+            seen.add(key)
+            keep.append(i)
+    return keep
+
 
 
 
