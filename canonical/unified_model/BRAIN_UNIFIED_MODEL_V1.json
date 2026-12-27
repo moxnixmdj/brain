@@ -31864,7 +31864,7 @@
   "promotion_callable": 31,
   "promotion_candidates": 849,
   "receipt_backed_capabilities": 291,
-  "research_index_records": 7472,
+  "research_index_records": 7462,
   "routing_tokens": 4293,
   "skills": 18,
   "source_index_entry_points": 614,
@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2a871f0f1ff1b7d5cec50e2c59225d6a9ce946b95bef41c45181eb87c6f95ae5"
+  "value": "743e6c640ba4f9f9d78599e5d2ab278813f2282a8c091d8d9f055f9210e30229"
  },
  "engines": [
   {
@@ -314740,205 +314740,6 @@
     "long": 1,
     "run": 1,
     "v1": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
-   "sha256": "789998a15539097b8b024058e6f7cfcc35060781bb229bea799bc41599da19e5",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "parameterized": 1,
-    "repair": 1,
-    "swe.apply": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect_verify.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_full_effect_verify.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
-   "sha256": "e7b985d57f548fa443575b51f48e0ffa1ded9277b6df9bbbc3ad9d675747a213",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "parameterized": 1,
-    "repair": 1,
-    "swe.apply": 1,
-    "verify": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
-   "sha256": "789998a15539097b8b024058e6f7cfcc35060781bb229bea799bc41599da19e5",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "parameterized": 1,
-    "repair": 1,
-    "restricted": 1,
-    "swe.apply": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect_verify.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.apply_parameterized_repair_restricted_effect_verify.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
-   "sha256": "e7b985d57f548fa443575b51f48e0ffa1ded9277b6df9bbbc3ad9d675747a213",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "parameterized": 1,
-    "repair": 1,
-    "restricted": 1,
-    "swe.apply": 1,
-    "verify": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
-   "sha256": "38fd208de2a342b0523a7bd7f5b2be4fdc4ddbac5c0b87d41afaa17217f08299",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "lint": 1,
-    "noop": 1,
-    "swe.distractor": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect_verify.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.distractor_noop_lint_full_effect_verify.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
-   "sha256": "7927f83c3b0eccfe3d748781f2d3587c6eff9f999b6bb2517a235da066b2f0a6",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "lint": 1,
-    "noop": 1,
-    "swe.distractor": 1,
-    "verify": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
-   "sha256": "2fe39f575c1b0594cb53d2a6714181b6c62545808a9576298095823e6397e718",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "scoped": 1,
-    "suite": 1,
-    "swe.verify": 1,
-    "test": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect_verify.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_full_effect_verify.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
-   "sha256": "d7c51ea7789e27108afb30c6a3489345614a027d2b466641ed4fae406b51d756",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "full": 1,
-    "scoped": 1,
-    "suite": 1,
-    "swe.verify": 1,
-    "test": 1,
-    "verify": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_BINDING_V1",
-   "sha256": "2fe39f575c1b0594cb53d2a6714181b6c62545808a9576298095823e6397e718",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "restricted": 1,
-    "scoped": 1,
-    "suite": 1,
-    "swe.verify": 1,
-    "test": 1
-   }
-  },
-  {
-   "action_id": "",
-   "capability": false,
-   "date": "",
-   "id": "research:canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect_verify.json",
-   "kind": "RESEARCH_RECORD",
-   "path": "canonical/verification/swe_bridge/ep_0_swe.verify_scoped_test_suite_restricted_effect_verify.json",
-   "schema": "PROJECT_BRAIN_CAPABILITY_EFFECT_SEMANTICS_INDEPENDENT_VERIFICATION_V1",
-   "sha256": "d7c51ea7789e27108afb30c6a3489345614a027d2b466641ed4fae406b51d756",
-   "status": "",
-   "terms": {
-    "effect": 1,
-    "ep": 1,
-    "restricted": 1,
-    "scoped": 1,
-    "suite": 1,
-    "swe.verify": 1,
-    "test": 1,
-    "verify": 1
    }
   },
   {
