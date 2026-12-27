@@ -229,11 +229,67 @@ def build_external_manifest(
     }
 
 
+def emit_harness_bundle(
+    out_dir: str | Path,
+    *,
+    suites: Optional[Sequence[str]] = None,
+    root: Path = REPO_ROOT,
+) -> Dict[str, Any]:
+    """Emit a reproducible Dockerfile + runner script + manifest for all 7 external benchmarks."""
+    dest = Path(out_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    manifest = build_external_manifest(suites, root=root)
+    (dest / "harness_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    dockerfile = "\n".join([
+        "FROM python:3.11-slim",
+        "RUN apt-get update && apt-get install -y --no-install-recommends \\",
+        "    gcc g++ git curl ca-certificates tesseract-ocr && rm -rf /var/lib/apt/lists/*",
+        "WORKDIR /workspace/brain",
+        "COPY . /workspace/brain",
+        "RUN pip install --no-cache-dir playwright pillow numpy || true",
+        "ENV PYTHONPATH=/workspace/brain",
+        "CMD [\"bash\", \"run_all_harnesses.sh\"]",
+        "",
+    ])
+    (dest / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        "mkdir -p results",
+        "PYTHONPATH=. python3 canonical/eval/frontier_scorecard_v1.py --out results/frontier_scorecard_live.json",
+        "PYTHONPATH=. python3 canonical/eval/external_frontier_harness_runner_v1.py --out results/harness_manifest_live.json",
+    ]
+    for s in manifest["suites"]:
+        ev = s["env_dataset_var"]
+        lines.append(f'if [ -n "${{{ev}:-}}" ]; then')
+        lines.append(f'  echo "[RUN] {s["suite"]} ({s["label"]})"')
+        lines.append(f'  {s["run_command"]}')
+        lines.append("else")
+        lines.append(f'  echo "[SKIP] {s["suite"]}: set {ev} to run ({s["official_denominator"]} tasks)"')
+        lines.append("fi")
+    runner = dest / "run_all_harnesses.sh"
+    runner.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    runner.chmod(0o755)
+    return {
+        "bundle_dir": str(dest),
+        "files": ["Dockerfile", "run_all_harnesses.sh", "harness_manifest.json"],
+        "total_suites": manifest["total_suites"],
+        "weights": 0,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Preflight & launch external frontier benchmark harnesses.")
     ap.add_argument("--suite", action="append", help="Specific suite id (repeatable); default: all.")
     ap.add_argument("--out", type=str, default="", help="Optional JSON output path.")
+    ap.add_argument("--emit-bundle", type=str, default="", help="Emit Dockerfile + run_all_harnesses.sh bundle dir.")
     args = ap.parse_args(argv)
+    if args.emit_bundle:
+        res = emit_harness_bundle(args.emit_bundle, suites=args.suite)
+        print(json.dumps(res, indent=2))
+        return 0
     manifest = build_external_manifest(args.suite)
     txt = json.dumps(manifest, indent=2)
     if args.out:

@@ -309,7 +309,7 @@ STRUCTURED_KNOWLEDGE_PATHS = (
     "canonical/governance/CURRENT_TERMINAL_AUTHORITY.json",
     "canonical/verification/HONEST_SUITE_BASELINE_20261014_V1.json",
 )
-STRUCTURED_KNOWLEDGE_GLOBS = ("canonical/capabilities/frontier/*.json",)
+STRUCTURED_KNOWLEDGE_GLOBS = ("canonical/capabilities/frontier/*.json", "canonical/knowledge/*.jsonl")
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_+.-]*")
@@ -1126,7 +1126,7 @@ def _knowledge_rows(
     for path in unique:
         rel = path.relative_to(root).as_posix()
         st_k: os.stat_result | None = None
-        if cache is not None and cache.enabled:
+        if cache is not None and cache.enabled and not rel.endswith(".jsonl"):
             try:
                 st_k = snapshot.stat_by_rel.get(rel) if snapshot is not None else None
                 if st_k is None:
@@ -1144,7 +1144,34 @@ def _knowledge_rows(
             except OSError:
                 pass
         raw = path.read_bytes()
-        if rel.endswith(".json"):
+        if rel.endswith(".jsonl"):
+            lines_j = [ln.strip() for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+            for idx_j, ln in enumerate(lines_j):
+                try:
+                    obj_j = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(obj_j, Mapping):
+                    continue
+                eid_j = str(obj_j.get("id") or f"row_{idx_j}")
+                title_j = str(obj_j.get("title") or eid_j)
+                dom_j = str(obj_j.get("domain") or "")
+                txt_j = str(obj_j.get("text") or obj_j.get("answer") or ln)
+                comb_j = f"{title_j} {dom_j} {txt_j}"
+                rows.append({
+                    "path": f"{rel}#{eid_j}",
+                    "kind": "STRUCTURED_KB_JSONL_ENTRY",
+                    "title": title_j[:240],
+                    "title_terms": sorted(set(tokenize(title_j))),
+                    "headings": [dom_j] if dom_j else [],
+                    "summary": txt_j[:1200],
+                    "bytes": len(ln.encode("utf-8")),
+                    "sha256": digest_bytes(ln.encode("utf-8")),
+                    "terms": _term_counts(comb_j),
+                    "authority": authority.get(rel, "NOT_A_LAW"),
+                })
+            continue
+        elif rel.endswith(".json"):
             try:
                 doc = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -1430,6 +1457,21 @@ def _engine_rows(root: Path) -> list[dict[str, Any]]:
 
 
 _IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_][\w.]*)", re.M)
+_FROM_ITEMS_RE = re.compile(r"^\s*from\s+[A-Za-z_][\w.]*\s+import\s+([^\n#;]+)", re.M)
+
+
+def _imported_module_stems(text: str) -> tuple[str, ...]:
+    stems: set[str] = set()
+    for m in _IMPORT_RE.findall(text):
+        parts = m.split(".")
+        stems.add(parts[0])
+        stems.add(parts[-1])
+    for items in _FROM_ITEMS_RE.findall(text):
+        for tok in items.split(","):
+            nm = tok.strip().split()[0] if tok.strip() else ""
+            if nm and nm.isidentifier():
+                stems.add(nm)
+    return tuple(sorted(stems))
 
 
 # Roots whose Python is real project source an operator may need to find.
@@ -1637,7 +1679,7 @@ def _source_index_rows(
                     text = fh.read()
             except OSError:
                 continue
-            mods = tuple({m.split(".")[0] for m in _IMPORT_RE.findall(text)})
+            mods = _imported_module_stems(text)
             if cache is not None and cache.enabled:
                 cache.put("imports", rel_imp, st_imp, mods)
         for mod_root in mods:
@@ -2125,6 +2167,39 @@ def _promotion_block(root: Path) -> dict[str, Any]:
         }
     ledger = json.loads(path.read_text(encoding="utf-8"))
     totals = ledger.get("totals") or {}
+    play_b_info: dict[str, Any] = {}
+    try:
+        from canonical.runtime.play_b_call_frame_bridge_v1 import audit_domain_callability
+
+        pb = audit_domain_callability(root)
+        play_b_info = {
+            "play_b_callable_total": pb.get("play_b_callable_total"),
+            "play_b_callable_share": pb.get("play_b_callable_share"),
+            "source_only_unlocked": pb.get("source_only_unlocked"),
+        }
+    except Exception:
+        pass
+    census_path = root / "canonical" / "verification" / "EXECUTION_TRACED_CALLABLE_CENSUS_20261126_V1.json"
+    if census_path.is_file():
+        try:
+            cen = json.loads(census_path.read_text(encoding="utf-8"))
+            play_b_info["traced_callable_total"] = cen.get("survived_two_run_and_sha256_guard_count")
+            play_b_info["traced_survival_rate"] = cen.get("survival_rate")
+        except Exception:
+            pass
+    auto_adapter_info: dict[str, Any] = {}
+    aa_path = root / "canonical" / "state" / "AUTO_ADAPTER_REGISTRY_V1.json"
+    if aa_path.is_file():
+        try:
+            aad = json.loads(aa_path.read_text(encoding="utf-8"))
+            auto_adapter_info = {
+                "auto_adapted_callable_total": int(aad.get("total_adapters") or 0),
+                "auto_adapter_source_only_covered": int(aad.get("source_only_covered") or 0),
+                "auto_adapter_harvested_covered": int(aad.get("harvested_covered") or 0),
+                "auto_adapter_registry_path": "canonical/state/AUTO_ADAPTER_REGISTRY_V1.json",
+            }
+        except Exception:
+            pass
     return {
         "schema": "BRAIN_MODEL_PROMOTION_V1",
         "source": LEDGER_PATH,
@@ -2133,6 +2208,8 @@ def _promotion_block(root: Path) -> dict[str, Any]:
         "candidates": ledger.get("candidates"),
         "callable_now": ledger.get("callable_now"),
         "callable_share": ledger.get("callable_share"),
+        **play_b_info,
+        **auto_adapter_info,
         "by_missing_attribute": totals,
         "promotable_without_new_code": int(totals.get("RECEIPTED_UNBOUND") or 0) + int(
             totals.get("ADAPTER_UNRECEIPTED") or 0
@@ -2538,7 +2615,7 @@ def delta_compile_model(
                     txt = p.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                mods = tuple(sorted({m.split(".")[0] for m in _IMPORT_RE.findall(txt)}))
+                mods = _imported_module_stems(txt)
             new_imp_cache[p_key] = (st.st_size, st.st_mtime_ns, mods)
             for m0 in mods:
                 importers.setdefault(m0, set()).add(p_key)

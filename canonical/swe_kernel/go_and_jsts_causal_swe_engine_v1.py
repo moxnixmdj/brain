@@ -685,7 +685,7 @@ def clone_go_package_tests(
     so receiver methods get 0-false-positive qualified Go reproducers without guessing constructors!
     """
     cues = parse_prose_cues(issue_text)
-    if not re.search(r"\b(panic|crash|nil\s+pointer|dereference|out\s+of\s+range|runtime\s+error|segfault)\b", issue_text, re.IGNORECASE):
+    if not re.search(r"\b(panics?|crashes?|crashed|nil\s+pointer|dereference|out\s+of\s+range|runtime\s+error|segfault)\b", issue_text, re.IGNORECASE):
         return []
     if not (cues.wants_null_input or cues.wants_empty_input or cues.wants_whitespace_input or cues.wants_zero_or_neg_input):
         return []

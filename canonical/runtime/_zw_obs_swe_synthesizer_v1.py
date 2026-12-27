@@ -282,6 +282,15 @@ def generate_compositional_ast_candidates(
     repo_idents: Counter[str] = getattr(repo, "all_idents", Counter()) if repo is not None else Counter()
     _file_ctx = _collect_file_scope_ctx(tree)
     inv_cache: Dict[int, Dict[str, Any]] = {}
+    _scope_cache: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    _fn_spans_inv = [
+        (int(getattr(nd, "lineno", 0)), int(getattr(nd, "end_lineno", getattr(nd, "lineno", 0))), nd)
+        for nd in _file_ctx["fn_nodes"]
+    ]
+    _cls_spans_inv = [
+        (int(getattr(nd, "lineno", 0)), int(getattr(nd, "end_lineno", getattr(nd, "lineno", 0))), nd)
+        for nd in _file_ctx["cls_nodes"]
+    ]
 
     # Pre-index file-wide signatures, local exceptions, and receiver attributes ONCE before line loop
     _fn_sigs: Dict[str, List[str]] = {}
@@ -317,6 +326,8 @@ def generate_compositional_ast_candidates(
         _catch_excs_base.append("ValueError")
 
     for ln in sorted(line_set):
+        if len(out) >= max_candidates:
+            break
         if not (1 <= ln <= len(lines)):
             continue
         orig_ln = lines[ln - 1]
@@ -326,7 +337,23 @@ def generate_compositional_ast_candidates(
         indent = orig_ln[: len(orig_ln) - len(orig_ln.lstrip())]
         inv = inv_cache.get(ln)
         if inv is None:
-            inv = extract_scope_inventory(before_src, ln, tree=tree, _file_ctx=_file_ctx)
+            _enc_fn_id = 0
+            _best_fn_sp = 10**9
+            for _st_f, _en_f, _nd_f in _fn_spans_inv:
+                if _st_f <= ln <= _en_f and (_en_f - _st_f) <= _best_fn_sp:
+                    _best_fn_sp = _en_f - _st_f
+                    _enc_fn_id = id(_nd_f)
+            _enc_cls_id = 0
+            _best_cl_sp = 10**9
+            for _st_c, _en_c, _nd_c in _cls_spans_inv:
+                if _st_c <= ln <= _en_c and (_en_c - _st_c) < _best_cl_sp:
+                    _best_cl_sp = _en_c - _st_c
+                    _enc_cls_id = id(_nd_c)
+            _skey = (_enc_fn_id, _enc_cls_id)
+            inv = _scope_cache.get(_skey)
+            if inv is None:
+                inv = extract_scope_inventory(before_src, ln, tree=tree, _file_ctx=_file_ctx)
+                _scope_cache[_skey] = inv
             inv_cache[ln] = inv
         r1_all = inv["r1_params"] + inv["r1_locals"] + inv["r1_self_attrs"]
         r1_set = set(inv["r1_params"] + inv["r1_locals"])
@@ -640,7 +667,7 @@ def generate_compositional_ast_candidates(
                     common_names[nd.id] += 1
         for nm, cnt in common_names.most_common(4):
             if cnt >= 2:
-                inv_mh = inv_cache.get(t_sorted[0]) or extract_scope_inventory(before_src, t_sorted[0], tree=tree)
+                inv_mh = inv_cache.get(t_sorted[0]) or extract_scope_inventory(before_src, t_sorted[0], tree=tree, _file_ctx=_file_ctx)
                 for rp in dict.fromkeys(inv_mh["r1_params"] + inv_mh["r1_locals"]):
                     if rp != nm:
                         nls = list(lines)

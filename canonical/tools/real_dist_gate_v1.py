@@ -995,8 +995,15 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
     }
 
 
-def run_all() -> Dict[str, Any]:
+def run_all(*, no_cache: bool = False) -> Dict[str, Any]:
     t_total = time.perf_counter()
+    if no_cache:
+        for _cf in (Path("/tmp/brain_openviking_l0l1l2.sqlite"), Path("/tmp/etcc_sha256_cache.json")):
+            if _cf.exists():
+                try:
+                    _cf.unlink()
+                except OSError:
+                    pass
     trace_dir = Path("/tmp/brain_real_dist_traces")
     trace_dir.mkdir(parents=True, exist_ok=True)
     trace_file = trace_dir / f"trace_{int(time.time())}.jsonl"
@@ -1006,6 +1013,7 @@ def run_all() -> Dict[str, Any]:
     report = {
         "schema": "real_dist_gate_v1",
         "neural_weights": 0,
+        "cache_bypassed": bool(no_cache),
         "trace_file": str(trace_file),
         "substrate_and_mdl": _eval_substrate_and_mdl(),
         "gap1_nl_and_math": _eval_gap1_nl_and_math(core, ledger),
@@ -1014,8 +1022,30 @@ def run_all() -> Dict[str, Any]:
         "gap4_gui_and_arc3": _eval_gap4_gui_and_arc3(core, ledger),
     }
     report["total_elapsed_ms"] = round((time.perf_counter() - t_total) * 1000, 2)
+    try:
+        from canonical.tools.soundness_ledger_v1 import emit_verdict_axioms, summarize_soundness_ledger
+
+        _mpath = REPO_ROOT / "canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json"
+        _mdig = hashlib.sha256(_mpath.read_bytes()).hexdigest() if _mpath.is_file() else None
+        _ax_path = emit_verdict_axioms(
+            "real_dist_gate_v1",
+            trace_dir,
+            repo_root=REPO_ROOT,
+            cache_bypassed=no_cache,
+            model_digest=_mdig,
+            extra={"trace_file": str(trace_file), "total_elapsed_ms": report["total_elapsed_ms"]},
+        )
+        report["verdict_axioms_path"] = str(_ax_path)
+        report["soundness_ledger"] = summarize_soundness_ledger()
+    except Exception:
+        pass
     return report
 
 
 if __name__ == "__main__":
-    print(json.dumps(run_all(), indent=2, default=str))
+    import argparse as _ap
+
+    _p = _ap.ArgumentParser()
+    _p.add_argument("--no-cache", action="store_true", help="Bypass warm caches for clean-cache verdict of record")
+    _args = _p.parse_args()
+    print(json.dumps(run_all(no_cache=bool(_args.no_cache)), indent=2, default=str))

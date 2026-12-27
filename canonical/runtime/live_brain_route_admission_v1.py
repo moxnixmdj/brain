@@ -8372,3 +8372,18 @@ def awake_pulse(
         channels=channels,
     )
 
+
+def admit_via_unified_core(
+    method: str,
+    payload: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Direct zero-weight front-door delegation from `live_brain_route_admission_v1` into `UnifiedZeroWeightCoreV1`."""
+    from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+    core = UnifiedZeroWeightCoreV1()
+    fn = getattr(core, method, None)
+    if fn is None:
+        return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
+    res = fn(**dict(payload or {}))
+    return res if isinstance(res, dict) else {"status": "OK", "method": method, "result": res, "weights": 0}
+

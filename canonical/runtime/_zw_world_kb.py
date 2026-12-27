@@ -610,7 +610,174 @@ class StructuredWorldKB:
                 if ov_s >= 1 and cov >= 0.65 and cov > best_score:
                     best_score = cov
                     best_val = obj
-        return best_val
+        if best_val is not None:
+            return best_val
+        # 3. SQLite FTS5 BM25 fallback (context-mode / OpenAI4S inverted full-text retrieval)
+        fts_hits = self.search_fts5(query, limit=1)
+        if fts_hits:
+            return fts_hits[0]["obj"]
+        return None
+
+    def get_fts5_conn(self) -> Any:
+        """Lazily build and cache an in-memory SQLite FTS5 BM25 index over all triples."""
+        import sqlite3
+
+        cached_conn = getattr(self, "_fts5_conn", None)
+        if cached_conn is not None and getattr(self, "_fts5_count", -1) == self.count:
+            return cached_conn
+        if cached_conn is not None:
+            try:
+                cached_conn.close()
+            except Exception:
+                pass
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.execute(
+            "CREATE VIRTUAL TABLE kb_fts USING fts5(subj, pred, obj, tokenize='porter unicode61')"
+        )
+        rows = [
+            (s.replace("_", " "), p.replace("_", " "), str(o))
+            for (s, p), objs in self.triples.items()
+            for o in objs
+        ]
+        conn.executemany("INSERT INTO kb_fts(subj, pred, obj) VALUES (?, ?, ?)", rows)
+        self._fts5_conn = conn
+        self._fts5_count = self.count
+        return conn
+
+    def search_fts5(self, query: str, *, limit: int = 5) -> List[Dict[str, Any]]:
+        """BM25 full-text search over all triples via SQLite FTS5 (`0` weights)."""
+        import re as _re_kb
+
+        stop = {
+            "what", "which", "who", "where", "when", "why", "how", "is", "are",
+            "was", "were", "the", "of", "in", "on", "to", "a", "an", "for",
+            "with", "that", "does", "do", "value", "find", "calculate", "compute",
+        }
+        toks = [t for t in _re_kb.findall(r"[A-Za-z0-9]+", str(query or "").lower()) if len(t) >= 2 and t not in stop]
+        if not toks:
+            return []
+        fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
+        conn = self.get_fts5_conn()
+        try:
+            cur = conn.execute(
+                "SELECT subj, pred, obj, bm25(kb_fts) AS rank FROM kb_fts WHERE kb_fts MATCH ? ORDER BY rank LIMIT ?",
+                (fts_q, int(max(1, limit))),
+            )
+            return [
+                {"subj": r[0], "pred": r[1], "obj": r[2], "bm25": float(r[3])}
+                for r in cur.fetchall()
+            ]
+        except Exception:
+            return []
+
+
+def compute_scientific_law(law: str, **params: float) -> Dict[str, Any]:
+    """OpenAI4S-style deterministic verifiable scientific formula evaluator (0 weights, exact CODATA)."""
+    import math as _m
+
+    k = str(law or "").strip().lower()
+    R_GAS = 8.314462618
+    H_PLANCK = 6.62607015e-34
+    C_LIGHT = 299792458.0
+    G_NEWTON = 6.67430e-11
+    K_BOLTZMANN = 1.380649e-23
+    FARADAY = 96485.33212
+    SIGMA_SB = 5.670374419e-8
+    if k == "gibbs_free_energy":
+        # dG = dH - T * dS (kJ/mol if dH in kJ/mol, dS in kJ/(mol*K))
+        dg = float(params["delta_h"]) - float(params["temperature_k"]) * float(params["delta_s"])
+        return {"ok": True, "law": k, "delta_g": dg, "spontaneous": dg < 0.0, "weights": 0}
+    if k == "ph_strong_acid":
+        h_conc = float(params["h_molar"])
+        if h_conc <= 0:
+            return {"ok": False, "error": "CONC_POSITIVE", "weights": 0}
+        return {"ok": True, "law": k, "ph": -_m.log10(h_conc), "weights": 0}
+    if k == "henderson_hasselbalch":
+        base_c = float(params["base_molar"])
+        acid_c = float(params["acid_molar"])
+        if base_c <= 0 or acid_c <= 0:
+            return {"ok": False, "error": "CONC_POSITIVE", "weights": 0}
+        return {"ok": True, "law": k, "ph": float(params["pka"]) + _m.log10(base_c / acid_c), "weights": 0}
+    if k == "nernst_potential_298k":
+        n_e = float(params["n_electrons"])
+        q_rxn = float(params["q_reaction"])
+        if n_e <= 0 or q_rxn <= 0:
+            return {"ok": False, "error": "INVALID_NERNST_ARGS", "weights": 0}
+        t_k = float(params.get("temperature_k", 298.15))
+        e_cell = float(params["e0_v"]) - ((R_GAS * t_k) / (n_e * FARADAY)) * _m.log(q_rxn)
+        return {"ok": True, "law": k, "e_cell_v": e_cell, "weights": 0}
+    if k == "arrhenius_rate":
+        t_k = float(params["temperature_k"])
+        if t_k <= 0:
+            return {"ok": False, "error": "TEMP_POSITIVE", "weights": 0}
+        rate = float(params["a_preexp"]) * _m.exp(-float(params["ea_j_mol"]) / (R_GAS * t_k))
+        return {"ok": True, "law": k, "rate_constant": rate, "weights": 0}
+    if k == "ideal_gas_pressure":
+        # P = nRT / V (Pa)
+        p = float(params["n_mol"]) * R_GAS * float(params["temperature_k"]) / float(params["volume_m3"])
+        return {"ok": True, "law": k, "pressure_pa": p, "weights": 0}
+    if k == "photon_energy_wavelength":
+        lam = float(params["wavelength_m"])
+        if lam <= 0:
+            return {"ok": False, "error": "WAVELENGTH_POSITIVE", "weights": 0}
+        return {"ok": True, "law": k, "energy_j": (H_PLANCK * C_LIGHT) / lam, "weights": 0}
+    if k == "de_broglie_wavelength":
+        mv = float(params["mass_kg"]) * float(params["velocity_m_s"])
+        if mv <= 0:
+            return {"ok": False, "error": "MOMENTUM_POSITIVE", "weights": 0}
+        return {"ok": True, "law": k, "wavelength_m": H_PLANCK / mv, "weights": 0}
+    if k == "half_life_remaining":
+        n0 = float(params["n0"])
+        t = float(params["time"])
+        th = float(params["half_life"])
+        return {"ok": True, "law": k, "remaining": n0 * (0.5 ** (t / th)), "weights": 0}
+    if k == "escape_velocity":
+        v = _m.sqrt(2.0 * G_NEWTON * float(params["mass_kg"]) / float(params["radius_m"]))
+        return {"ok": True, "law": k, "escape_velocity_m_s": v, "weights": 0}
+    if k == "schwarzschild_radius":
+        rs = (2.0 * G_NEWTON * float(params["mass_kg"])) / (C_LIGHT * C_LIGHT)
+        return {"ok": True, "law": k, "radius_m": rs, "weights": 0}
+    if k == "lorentz_gamma":
+        beta = float(params.get("beta", float(params.get("velocity_m_s", 0.0)) / C_LIGHT))
+        if abs(beta) >= 1.0:
+            return {"ok": False, "error": "SUPERLUMINAL_BETA", "weights": 0}
+        return {"ok": True, "law": k, "gamma": 1.0 / _m.sqrt(1.0 - beta * beta), "weights": 0}
+    if k == "stefan_boltzmann_power":
+        eps = float(params.get("emissivity", 1.0))
+        pwr = eps * SIGMA_SB * float(params["area_m2"]) * (float(params["temperature_k"]) ** 4)
+        return {"ok": True, "law": k, "power_w": pwr, "weights": 0}
+    if k == "kinetic_energy":
+        ke = 0.5 * float(params["mass_kg"]) * (float(params["velocity_m_s"]) ** 2)
+        return {"ok": True, "law": k, "energy_j": ke, "weights": 0}
+    if k == "gravitational_potential_energy":
+        r = float(params["radius_m"])
+        if r <= 0:
+            return {"ok": False, "error": "RADIUS_POSITIVE", "weights": 0}
+        u = -G_NEWTON * float(params["m1_kg"]) * float(params["m2_kg"]) / r
+        return {"ok": True, "law": k, "energy_j": u, "weights": 0}
+    if k == "boltzmann_factor":
+        t_k = float(params["temperature_k"])
+        if t_k <= 0:
+            return {"ok": False, "error": "TEMP_POSITIVE", "weights": 0}
+        ratio = _m.exp(-float(params["delta_e_j"]) / (K_BOLTZMANN * t_k))
+        return {"ok": True, "law": k, "ratio": ratio, "weights": 0}
+    if k == "shannon_binary_entropy":
+        p = float(params["p"])
+        if not (0.0 <= p <= 1.0):
+            return {"ok": False, "error": "PROB_RANGE", "weights": 0}
+        h_bits = 0.0 if (p == 0.0 or p == 1.0) else -(p * _m.log2(p) + (1.0 - p) * _m.log2(1.0 - p))
+        return {"ok": True, "law": k, "entropy_bits": h_bits, "weights": 0}
+    if k == "beer_lambert_absorbance":
+        a_val = float(params["epsilon"]) * float(params["path_cm"]) * float(params["conc_m"])
+        return {"ok": True, "law": k, "absorbance": a_val, "transmittance": 10.0 ** (-a_val), "weights": 0}
+    if k == "michaelis_menten_rate":
+        s_c = float(params["substrate_m"])
+        km = float(params["km_m"])
+        if s_c < 0 or km <= 0:
+            return {"ok": False, "error": "INVALID_MM_ARGS", "weights": 0}
+        rate = (float(params["vmax"]) * s_c) / (km + s_c)
+        return {"ok": True, "law": k, "rate": rate, "weights": 0}
+    return {"ok": False, "error": f"UNKNOWN_LAW:{k}", "weights": 0}
 
 
 def electron_configuration_for_z(z: int) -> str:
@@ -694,3 +861,145 @@ def get_default_world_kb() -> StructuredWorldKB:
                 if raw_p.strip():
                     mount_kb_pack(raw_p.strip(), kb=_DEFAULT_KB)
     return _DEFAULT_KB
+
+
+_UNIT_TABLE: Dict[str, tuple[str, float, float]] = {
+    # unit: (dimension_tag, scale_to_SI, offset_to_SI)
+    "m": ("L", 1.0, 0.0), "km": ("L", 1e3, 0.0), "cm": ("L", 1e-2, 0.0), "mm": ("L", 1e-3, 0.0),
+    "um": ("L", 1e-6, 0.0), "nm": ("L", 1e-9, 0.0), "pm": ("L", 1e-12, 0.0), "angstrom": ("L", 1e-10, 0.0),
+    "au": ("L", 1.495978707e11, 0.0), "ly": ("L", 9.4607304725808e15, 0.0),
+    "kg": ("M", 1.0, 0.0), "g": ("M", 1e-3, 0.0), "mg": ("M", 1e-6, 0.0), "ug": ("M", 1e-9, 0.0),
+    "amu": ("M", 1.66053906660e-27, 0.0), "u": ("M", 1.66053906660e-27, 0.0),
+    "s": ("T", 1.0, 0.0), "ms": ("T", 1e-3, 0.0), "us": ("T", 1e-6, 0.0), "ns": ("T", 1e-9, 0.0),
+    "min": ("T", 60.0, 0.0), "h": ("T", 3600.0, 0.0), "hr": ("T", 3600.0, 0.0), "d": ("T", 86400.0, 0.0), "yr": ("T", 31557600.0, 0.0),
+    "hz": ("F", 1.0, 0.0), "khz": ("F", 1e3, 0.0), "mhz": ("F", 1e6, 0.0), "ghz": ("F", 1e9, 0.0), "thz": ("F", 1e12, 0.0),
+    "j": ("E", 1.0, 0.0), "kj": ("E", 1e3, 0.0), "mj": ("E", 1e6, 0.0), "ev": ("E", 1.602176634e-19, 0.0),
+    "kev": ("E", 1.602176634e-16, 0.0), "mev": ("E", 1.602176634e-13, 0.0), "gev": ("E", 1.602176634e-10, 0.0),
+    "cal": ("E", 4.184, 0.0), "kcal": ("E", 4184.0, 0.0), "wh": ("E", 3600.0, 0.0), "kwh": ("E", 3.6e6, 0.0),
+    "pa": ("P", 1.0, 0.0), "kpa": ("P", 1e3, 0.0), "mpa": ("P", 1e6, 0.0), "gpa": ("P", 1e9, 0.0),
+    "atm": ("P", 101325.0, 0.0), "bar": ("P", 1e5, 0.0), "torr": ("P", 101325.0 / 760.0, 0.0), "mmhg": ("P", 101325.0 / 760.0, 0.0),
+    "n": ("FORCE", 1.0, 0.0), "kn": ("FORCE", 1e3, 0.0), "dyn": ("FORCE", 1e-5, 0.0), "lbf": ("FORCE", 4.4482216152605, 0.0),
+    "w": ("PWR", 1.0, 0.0), "kw": ("PWR", 1e3, 0.0), "mw": ("PWR", 1e6, 0.0), "hp": ("PWR", 745.6998715822702, 0.0),
+    "coul": ("Q", 1.0, 0.0), "mc": ("Q", 1e-3, 0.0), "uc": ("Q", 1e-6, 0.0),
+    "v": ("VLT", 1.0, 0.0), "mv": ("VLT", 1e-3, 0.0), "kv": ("VLT", 1e3, 0.0),
+    "a": ("CUR", 1.0, 0.0), "ma": ("CUR", 1e-3, 0.0), "ua": ("CUR", 1e-6, 0.0),
+    "ohm": ("RES", 1.0, 0.0), "kohm": ("RES", 1e3, 0.0), "mohm": ("RES", 1e6, 0.0),
+    "f_cap": ("CAP", 1.0, 0.0), "uf": ("CAP", 1e-6, 0.0), "nf": ("CAP", 1e-9, 0.0), "pf": ("CAP", 1e-12, 0.0),
+    "t": ("B", 1.0, 0.0), "gauss": ("B", 1e-4, 0.0),
+    "bq": ("ACT", 1.0, 0.0), "ci": ("ACT", 3.7e10, 0.0),
+    "m/s": ("VEL", 1.0, 0.0), "km/h": ("VEL", 1.0 / 3.6, 0.0), "mph": ("VEL", 0.44704, 0.0),
+    "k": ("TH", 1.0, 0.0), "c": ("TH", 1.0, 273.15), "degc": ("TH", 1.0, 273.15), "f": ("TH", 5.0 / 9.0, 273.15 - 32.0 * 5.0 / 9.0),
+}
+
+
+def solve_dimensional_quantity(value: float, from_unit: str, to_unit: str) -> Dict[str, Any]:
+    """Deterministic CODATA/SI dimensional-analysis unit converter (0 weights)."""
+    fu = str(from_unit).strip().lower().replace("°", "")
+    tu = str(to_unit).strip().lower().replace("°", "")
+    if fu not in _UNIT_TABLE or tu not in _UNIT_TABLE:
+        return {"ok": False, "error": "unknown_unit", "from_unit": from_unit, "to_unit": to_unit, "weights": 0}
+    d1, s1, o1 = _UNIT_TABLE[fu]
+    d2, s2, o2 = _UNIT_TABLE[tu]
+    if d1 != d2:
+        return {"ok": False, "error": f"dimension_mismatch:{d1}!={d2}", "weights": 0}
+    si_val = float(value) * s1 + o1
+    out_val = (si_val - o2) / s2
+    return {"ok": True, "value": out_val, "si_value": si_val, "dimension": d1, "from_unit": from_unit, "to_unit": to_unit, "weights": 0}
+
+
+class OpenAI4SScienceLedger:
+    """Append-only deterministic scientific derivation & KB query session ledger (0 weights)."""
+
+    def __init__(self) -> None:
+        self.steps: List[Dict[str, Any]] = []
+        self._cache: Dict[str, Any] = {}
+
+    def record(self, key: str, op: str, result: Any) -> Any:
+        self._cache[key] = result
+        self.steps.append({"step": len(self.steps) + 1, "key": key, "op": op, "result": result})
+        return result
+
+    def get(self, key: str) -> Any:
+        return self._cache.get(key)
+
+    def query_steps(self, *, op: str | None = None, key_contains: str = "") -> List[Dict[str, Any]]:
+        """PRO-LONG programmatic search over scientific derivation steps."""
+        out: List[Dict[str, Any]] = []
+        for row in self.steps:
+            if op is not None and row["op"] != op:
+                continue
+            if key_contains and key_contains not in row["key"]:
+                continue
+            out.append(row)
+        return out
+
+
+def solve_science_prose(question: str) -> Optional[Dict[str, Any]]:
+    """Fail-closed key-value & natural-prose scientific evaluator backed by exact CODATA laws (0 weights)."""
+    import re as _re_sp
+
+    q = str(question or "").strip()
+    low = q.lower()
+    kv_pairs: Dict[str, float] = {}
+    for m in _re_sp.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
+        kv_pairs[m.group(1).lower()] = float(m.group(2))
+
+    # Extract natural-prose quantities: `<param> [of|is|=] <number> [<unit>]`
+    prose_specs = (
+        ("mass_kg", ("mass",), {"kg": 1.0, "g": 1e-3, "mg": 1e-6}),
+        ("radius_m", ("radius",), {"m": 1.0, "km": 1e3, "cm": 1e-2}),
+        ("velocity_m_s", ("velocity", "speed"), {"m/s": 1.0, "km/s": 1e3, "km/h": 1.0 / 3.6, "c": 299792458.0}),
+        ("temperature_k", ("temperature", "temp"), {"k": 1.0}),
+        ("volume_m3", ("volume",), {"m^3": 1.0, "m3": 1.0, "l": 1e-3}),
+        ("half_life", ("half-life", "half life", "half_life"), {"s": 1.0, "min": 60.0, "h": 3600.0, "d": 86400.0, "yr": 31557600.0}),
+        ("time", ("time", "elapsed"), {"s": 1.0, "min": 60.0, "h": 3600.0, "d": 86400.0, "yr": 31557600.0}),
+        ("n_mol", ("moles", "mol"), {"mol": 1.0}),
+        ("n0", ("initial", "n0"), {}),
+        ("p", ("probability", "prob"), {}),
+        ("beta", ("beta",), {}),
+    )
+    for dst_key, aliases, unit_scales in prose_specs:
+        if dst_key in kv_pairs:
+            continue
+        pat_alias = "|".join(_re_sp.escape(a) for a in aliases)
+        m_p = _re_sp.search(
+            rf"\b(?:{pat_alias})\b(?:\s+(?:of|is|equals|at))?\s+(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*([A-Za-z0-9/^]+))?",
+            low,
+        )
+        if m_p:
+            val = float(m_p.group(1))
+            unit = (m_p.group(2) or "").rstrip(".,;?!").lower()
+            if unit in unit_scales:
+                val *= unit_scales[unit]
+            kv_pairs[dst_key] = val
+
+    if not kv_pairs:
+        return None
+    law_map = (
+        (("kinetic energy", "kinetic_energy"), "kinetic_energy", {"mass_kg": ("mass_kg", "mass", "m"), "velocity_m_s": ("velocity_m_s", "velocity", "v")}),
+        (("escape velocity", "escape_velocity"), "escape_velocity", {"mass_kg": ("mass_kg", "mass", "m"), "radius_m": ("radius_m", "radius", "r")}),
+        (("schwarzschild",), "schwarzschild_radius", {"mass_kg": ("mass_kg", "mass", "m")}),
+        (("lorentz",), "lorentz_gamma", {"beta": ("beta",), "velocity_m_s": ("velocity_m_s", "velocity", "v")}),
+        (("ideal gas", "ideal_gas_pressure"), "ideal_gas_pressure", {"n_mol": ("n_mol", "n"), "temperature_k": ("temperature_k", "t"), "volume_m3": ("volume_m3", "v")}),
+        (("half-life", "half life", "half_life"), "half_life_remaining", {"n0": ("n0",), "time": ("time", "t"), "half_life": ("half_life", "t_half")}),
+        (("shannon", "binary entropy"), "shannon_binary_entropy", {"p": ("p",)}),
+        (("gibbs",), "gibbs_free_energy", {"delta_h": ("delta_h", "dh"), "temperature_k": ("temperature_k", "t"), "delta_s": ("delta_s", "ds")}),
+        (("henderson",), "henderson_hasselbalch", {"pka": ("pka",), "base_molar": ("base_molar", "base"), "acid_molar": ("acid_molar", "acid")}),
+    )
+    for kws, law_name, arg_aliases in law_map:
+        if any(kw in low for kw in kws):
+            call_kw: Dict[str, float] = {}
+            for dst_k, aliases in arg_aliases.items():
+                for al in aliases:
+                    if al in kv_pairs:
+                        call_kw[dst_k] = kv_pairs[al]
+                        break
+            if law_name == "lorentz_gamma" and not call_kw:
+                return None
+            if law_name != "lorentz_gamma" and len(call_kw) < len(arg_aliases):
+                return None
+            res = compute_scientific_law(law_name, **call_kw)
+            if res.get("ok"):
+                return res
+    return None
+

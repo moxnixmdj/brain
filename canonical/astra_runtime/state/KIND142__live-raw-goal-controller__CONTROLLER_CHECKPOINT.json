@@ -50,7 +50,7 @@
         },
         "output_bytes": 5310,
         "output_path": "canonical/astra_runtime/tmp/typed_swe_reports/12f8c37663b0_typed_swe_report.json",
-        "output_sha256": "e1e66e7e1d42962776824c728199307094e4a7fe5dafbc7d16db86c62a5be9e6",
+        "output_sha256": "0cf4e5fdaf48cf7eb3890cfb8df297d6cf175bb9ca3520c49b532a3f1ed5de02",
         "output_verified": true,
         "row_count": 1,
         "status_value": "PASS"
@@ -82,11 +82,11 @@
   "mission_id": "KIND142",
   "next_action_index": 2,
   "plan_sha256": "884cf86fefb721ed972164063411d3bbf149e3d22cd728cc6550b508907c8b0b",
-  "resume_count": 2,
-  "rewind_count": 2,
+  "resume_count": 3,
+  "rewind_count": 3,
   "schema": "PROJECT_BRAIN_CONTROLLER_CHECKPOINT_V1",
   "status": "COMPLETE",
   "step_id": "live-raw-goal-controller",
   "test_interrupt_injected": false,
-  "updated_at_utc": "2026-11-25T17:10:05.595971+00:00"
+  "updated_at_utc": "2026-12-25T05:25:48.451164+00:00"
 }

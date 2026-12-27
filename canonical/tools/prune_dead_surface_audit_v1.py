@@ -80,10 +80,13 @@ def _extract_local_imports(py_path: pathlib.Path) -> list[pathlib.Path]:
                 p = _resolve_module_to_path(val)
                 if p is not None:
                     out.append(p)
-            elif val.endswith(".py") and "/" in val:
+            elif val.endswith(".py") and "/" in val and not pathlib.Path(val).is_absolute():
                 fp = (ROOT / val)
-                if fp.is_file():
-                    out.append(fp)
+                try:
+                    if fp.is_file():
+                        out.append(fp)
+                except OSError:
+                    pass
     return out
 
 

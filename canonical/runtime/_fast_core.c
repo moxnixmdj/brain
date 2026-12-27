@@ -572,3 +572,150 @@ int32_t osworld_patch_edge_topk(
     return found;
 }
 
+/* 10. C11 Fast Python Lexical-Canonical Hash + Batch AST/Subtree Deduplication */
+uint64_t canon_py_tokens_hash64(const char *src, int32_t len) {
+    if (!src || len <= 0) return 0ULL;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    int prev_alnum = 0;
+    int32_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)src[i];
+        /* Skip whitespace */
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
+            i++;
+            continue;
+        }
+        /* Skip # line comment */
+        if (c == '#') {
+            while (i < len && src[i] != '\n') i++;
+            continue;
+        }
+        /* Handle string literals (normalize ' vs " when simple single-line) */
+        if (c == '\'' || c == '"') {
+            unsigned char q = c;
+            int is_triple = (i + 2 < len && (unsigned char)src[i + 1] == q && (unsigned char)src[i + 2] == q);
+            if (is_triple) {
+                if (prev_alnum) {
+                    h = (h ^ (uint64_t)' ') * 0x100000001b3ULL;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    h = (h ^ (uint64_t)q) * 0x100000001b3ULL;
+                    i++;
+                }
+                while (i < len) {
+                    unsigned char sc = (unsigned char)src[i];
+                    h = (h ^ (uint64_t)sc) * 0x100000001b3ULL;
+                    if (sc == '\\' && i + 1 < len) {
+                        i++;
+                        h = (h ^ (uint64_t)(unsigned char)src[i]) * 0x100000001b3ULL;
+                        i++;
+                        continue;
+                    }
+                    if (sc == q && i + 2 < len && (unsigned char)src[i + 1] == q && (unsigned char)src[i + 2] == q) {
+                        h = (h ^ (uint64_t)q) * 0x100000001b3ULL;
+                        h = (h ^ (uint64_t)q) * 0x100000001b3ULL;
+                        i += 3;
+                        break;
+                    }
+                    i++;
+                }
+                prev_alnum = 0;
+                continue;
+            } else {
+                if (prev_alnum) {
+                    h = (h ^ (uint64_t)' ') * 0x100000001b3ULL;
+                }
+                h = (h ^ (uint64_t)'"') * 0x100000001b3ULL;
+                i++;
+                while (i < len) {
+                    unsigned char sc = (unsigned char)src[i];
+                    if (sc == '\n') break;
+                    if (sc == '\\' && i + 1 < len) {
+                        h = (h ^ (uint64_t)'\\') * 0x100000001b3ULL;
+                        h = (h ^ (uint64_t)(unsigned char)src[i + 1]) * 0x100000001b3ULL;
+                        i += 2;
+                        continue;
+                    }
+                    if (sc == q) {
+                        i++;
+                        break;
+                    }
+                    h = (h ^ (uint64_t)sc) * 0x100000001b3ULL;
+                    i++;
+                }
+                h = (h ^ (uint64_t)'"') * 0x100000001b3ULL;
+                prev_alnum = 0;
+                continue;
+            }
+        }
+        /* Strip trailing comma before ), ], } */
+        if (c == ',') {
+            int32_t j = i + 1;
+            while (j < len) {
+                unsigned char nc = (unsigned char)src[j];
+                if (nc == ' ' || nc == '\t' || nc == '\r' || nc == '\n') { j++; continue; }
+                if (nc == '#') { while (j < len && src[j] != '\n') j++; continue; }
+                break;
+            }
+            if (j < len && (src[j] == ')' || src[j] == ']' || src[j] == '}')) {
+                i++;
+                continue;
+            }
+        }
+        int cur_alnum = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_');
+        if (cur_alnum && prev_alnum) {
+            /* Check if we skipped whitespace between i-1 and i */
+            if (i > 0) {
+                unsigned char pc = (unsigned char)src[i - 1];
+                int p_alnum = ((pc >= 'a' && pc <= 'z') || (pc >= 'A' && pc <= 'Z') || (pc >= '0' && pc <= '9') || pc == '_');
+                if (!p_alnum) {
+                    h = (h ^ (uint64_t)' ') * 0x100000001b3ULL;
+                }
+            }
+        }
+        h = (h ^ (uint64_t)c) * 0x100000001b3ULL;
+        prev_alnum = cur_alnum;
+        i++;
+    }
+    return mix64(h);
+}
+
+int32_t batch_canon_py_dedup(
+    const char *concat_buf,
+    const int32_t *offsets,
+    const int32_t *lens,
+    int32_t n_items,
+    uint64_t *out_hashes,
+    int32_t *out_keep_idx
+) {
+    if (!concat_buf || !offsets || !lens || !out_hashes || !out_keep_idx || n_items <= 0) return 0;
+    for (int32_t i = 0; i < n_items; ++i) {
+        out_hashes[i] = canon_py_tokens_hash64(concat_buf + offsets[i], lens[i]);
+    }
+    return obsequiv_dedup_hashes(out_hashes, n_items, out_keep_idx);
+}
+
+int32_t batch_ast_subtree_canon_dedup(
+    const uint64_t *subtree_hashes,
+    const int32_t *spans,
+    int32_t n_items,
+    int32_t *out_keep_idx
+) {
+    if (!subtree_hashes || !out_keep_idx || n_items <= 0) return 0;
+    uint64_t *combined = (uint64_t *)malloc((size_t)n_items * sizeof(uint64_t));
+    if (!combined) return 0;
+    for (int32_t i = 0; i < n_items; ++i) {
+        uint64_t h = subtree_hashes[i];
+        if (spans) {
+            uint64_t lo = (uint64_t)(uint32_t)spans[2 * i];
+            uint64_t hi = (uint64_t)(uint32_t)spans[2 * i + 1];
+            h ^= mix64((lo << 32) | hi);
+        }
+        combined[i] = mix64(h);
+    }
+    int32_t kept = obsequiv_dedup_hashes(combined, n_items, out_keep_idx);
+    free(combined);
+    return kept;
+}
+
+

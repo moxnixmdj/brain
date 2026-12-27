@@ -1825,12 +1825,26 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             return self.prospective_memtx_op(**req)
         if organ_id == "w39_meaning_ir_cross_lang_ratchet":
             return self.consolidate_meaning_ir_skill(**req)
+        if organ_id.startswith("unified_core:"):
+            return self.unified_core_dispatch(organ_id.split(":", 1)[1], **req)
 
         from canonical.runtime import swe_kernel_organ_bridge_v1 as bridge
 
         if organ_id == "probe_all_swe_kernel_organs":
             return bridge.probe_all_organs(ROOT)
         return bridge.invoke_organ(organ_id, req, ROOT)
+
+    def unified_core_dispatch(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """Thin front-door delegation into `UnifiedZeroWeightCoreV1` for all mega-organs (`weights=0`)."""
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        fn = getattr(core, method, None)
+        if fn is None:
+            if any(ch in str(method) for ch in (" ", "=", "/")):
+                return core.solve_universal({"goal": method, "args": args, **kwargs})
+            return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
+        return fn(*args, **kwargs)
 
     def anatomy(self, domain: str | None = None, *, top_k: int = 8) -> dict[str, Any]:
         """Where this repository implements each frontier function, by its own words."""

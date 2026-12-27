@@ -623,6 +623,19 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
                 "message": s_ln[:160],
                 "repair": f"check Makefile targets or pass valid target instead of {tgt or '<target>'}",
             })
+        elif "unbound variable" in s_low or "parameter null or not set" in s_low:
+            _m_env = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:unbound variable|parameter null or not set)", s_ln)
+            _env_sym = _m_env.group(1) if _m_env else ""
+            if _env_sym:
+                diags.append({
+                    "tool": "shell",
+                    "kind": "missing_env_var",
+                    "severity": "error",
+                    "symbol": _env_sym,
+                    "file": "", "line": None, "col": None, "code": "E_ENV",
+                    "message": s_ln[:160],
+                    "repair": f"export {_env_sym}=<value>",
+                })
         elif "not a git repository" in s_low:
             diags.append({
                 "tool": "git",
@@ -3611,6 +3624,127 @@ def synthesize_structural_python_body(
         ])
         if _verify_body(pnames, cand_sweep, examples):
             return cand_sweep
+
+    # 0d. Multi-delimiter string tokenization & KV spec parser combinators (1-arg str -> list|dict)
+    if len(pnames) == 1 and all(isinstance(args[0], str) for args, _ in examples):
+        s0 = pnames[0]
+        if all(isinstance(exp, list) for _, exp in examples):
+            for delim_pat in (r"[,;|]+", r"[,;|:\t\n]+", r"[^A-Za-z0-9_.-]+"):
+                for elem_xfm in ("_t", "int(_t)", "float(_t)"):
+                    cand_tok = "\n".join([
+                        "import re as _re_tok",
+                        f"_parts = [_t.strip() for _t in _re_tok.split({delim_pat!r}, {s0}.strip()) if _t.strip()]",
+                        f"return [{elem_xfm} for _t in _parts]",
+                    ])
+                    if _verify_body(pnames, cand_tok, examples):
+                        return cand_tok
+        if all(isinstance(exp, dict) for _, exp in examples):
+            for rec_pat in (r"[,;&\n]+", r"[,;|&\n]+"):
+                for kv_sep in ("=", ":"):
+                    for val_xfm in ("_v", "int(_v)", "int(_v) if _v.lstrip('-').isdigit() else _v"):
+                        cand_kv = "\n".join([
+                            "import re as _re_kv",
+                            "_out = {}",
+                            f"for _item in _re_kv.split({rec_pat!r}, {s0}.strip()):",
+                            "    _item = _item.strip()",
+                            f"    if {kv_sep!r} in _item:",
+                            f"        _k, _v = _item.split({kv_sep!r}, 1)",
+                            "        _k, _v = _k.strip(), _v.strip()",
+                            f"        _out[_k] = {val_xfm}",
+                            "return _out",
+                        ])
+                        if _verify_body(pnames, cand_kv, examples):
+                            return cand_kv
+
+    # 0e. General Graph / Grid Shortest-Path BFS & Dijkstra combinators ((adj|edges|grid, start, goal) -> dist|path|bool)
+    if len(pnames) == 3 and all(isinstance(args[0], (dict, list)) for args, _ in examples):
+        g_n, st_n, gl_n = pnames[0], pnames[1], pnames[2]
+        if all(isinstance(args[0], dict) for args, _ in examples):
+            for miss_v in ("-1", "None", "float('inf')"):
+                cand_bfs = "\n".join([
+                    "from collections import deque as _dq_bfs",
+                    f"if {st_n} == {gl_n}:",
+                    "    return 0",
+                    f"_q = _dq_bfs([({st_n}, 0)])",
+                    f"_seen = {{{st_n}}}",
+                    "while _q:",
+                    "    _u, _d = _q.popleft()",
+                    f"    for _nb in {g_n}.get(_u, ()):",
+                    "        _v = _nb[0] if isinstance(_nb, (tuple, list)) else _nb",
+                    f"        if _v == {gl_n}:",
+                    "            return _d + 1",
+                    "        if _v not in _seen:",
+                    "            _seen.add(_v)",
+                    "            _q.append((_v, _d + 1))",
+                    f"return {miss_v}",
+                ])
+                if _verify_body(pnames, cand_bfs, examples):
+                    return cand_bfs
+            cand_path = "\n".join([
+                "from collections import deque as _dq_path",
+                f"if {st_n} == {gl_n}:",
+                f"    return [{st_n}]",
+                f"_q = _dq_path([({st_n}, [{st_n}])])",
+                f"_seen = {{{st_n}}}",
+                "while _q:",
+                "    _u, _p = _q.popleft()",
+                f"    for _nb in {g_n}.get(_u, ()):",
+                "        _v = _nb[0] if isinstance(_nb, (tuple, list)) else _nb",
+                f"        if _v == {gl_n}:",
+                "            return _p + [_v]",
+                "        if _v not in _seen:",
+                "            _seen.add(_v)",
+                "            _q.append((_v, _p + [_v]))",
+                "return []",
+            ])
+            if _verify_body(pnames, cand_path, examples):
+                return cand_path
+            cand_dijk = "\n".join([
+                "import heapq as _hq_d",
+                f"_dist = {{{st_n}: 0}}",
+                f"_pq = [(0, {st_n})]",
+                "while _pq:",
+                "    _d, _u = _hq_d.heappop(_pq)",
+                f"    if _u == {gl_n}:",
+                "        return _d",
+                "    if _d > _dist.get(_u, float('inf')):",
+                "        continue",
+                f"    _nbrs = {g_n}.get(_u, ())",
+                "    _items = _nbrs.items() if isinstance(_nbrs, dict) else _nbrs",
+                "    for _v, _w in _items:",
+                "        _nd = _d + _w",
+                "        if _nd < _dist.get(_v, float('inf')):",
+                "            _dist[_v] = _nd",
+                "            _hq_d.heappush(_pq, (_nd, _v))",
+                "return -1",
+            ])
+            if _verify_body(pnames, cand_dijk, examples):
+                return cand_dijk
+        elif all(isinstance(args[0], list) and args[0] and isinstance(args[0][0], list) for args, _ in examples):
+            cand_grid = "\n".join([
+                "from collections import deque as _dq_g",
+                f"_h, _w = len({g_n}), len({g_n}[0])",
+                f"_sr, _sc = {st_n}",
+                f"_gr, _gc = {gl_n}",
+                f"if {g_n}[_sr][_sc] != 0 or {g_n}[_gr][_gc] != 0:",
+                "    return -1",
+                "if (_sr, _sc) == (_gr, _gc):",
+                "    return 0",
+                "_q = _dq_g([(_sr, _sc, 0)])",
+                "_seen = {(_sr, _sc)}",
+                "while _q:",
+                "    _r, _c, _d = _q.popleft()",
+                "    for _dr, _dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):",
+                "        _nr, _nc = _r + _dr, _c + _dc",
+                f"        if 0 <= _nr < _h and 0 <= _nc < _w and {g_n}[_nr][_nc] == 0 and (_nr, _nc) not in _seen:",
+                "            if (_nr, _nc) == (_gr, _gc):",
+                "                return _d + 1",
+                "            _seen.add((_nr, _nc))",
+                "            _q.append((_nr, _nc, _d + 1))",
+                "return -1",
+            ])
+            if _verify_body(pnames, cand_grid, examples):
+                return cand_grid
         cand_flat = "\n".join([
             "out = []",
             "def _rec(seq):",
@@ -11472,18 +11606,19 @@ def generate_kwarg_signature_candidates(
     files: Dict[str, str],
     error_messages: Sequence[str],
 ) -> List[Tuple[str, str, int, str]]:
-    """General cross-file AST parameter propagation for `TypeError: fn() got an unexpected keyword argument 'kw'`.
-
-    Returns `[(file_name, op_kind, lineno, patched_source), ...]` without any task template:
-      1. Adds `kw=False` / `kw=None` default parameter to callee `def fn(...)`.
-      2. When a sibling boolean/string keyword `other` exists in `fn` or caller passes `kw=arg`,
-         also emits alias forwarding (`if kw: ...` for standard str/flag transforms when `fn` returns str).
+    """General cross-file AST parameter & callee unfolding propagation:
+      1. `TypeError: fn() got an unexpected keyword argument 'kw'` -> rename/add default `kw=False`/`None`.
+      2. `TypeError: fn() missing N required positional argument(s): 'a'` -> add default `None`/`""`/`0`/`False`.
+      3. `KeyError: 'k'` with `.format_map(...)` / `.format(**...)` -> safe default dict fallback `{**{k: ""}, **mapping}`.
     """
     import copy
 
     out: List[Tuple[str, str, int, str]] = []
     pairs: List[Tuple[str, str]] = []
+    missing_pairs: List[Tuple[str, str]] = []
+    key_errs: List[str] = []
     _marker = "() got an unexpected keyword argument "
+    _miss_m = "() missing "
     for msg in error_messages:
         _mp = msg.find(_marker)
         if _mp > 0:
@@ -11500,6 +11635,81 @@ def generate_kwarg_signature_candidates(
                         pair = (_fn, _kw)
                         if pair not in pairs:
                             pairs.append(pair)
+        _mmp = msg.find(_miss_m)
+        if _mmp > 0 and "required positional argument" in msg[_mmp:]:
+            _i = _mmp - 1
+            while _i >= 0 and (msg[_i].isalnum() or msg[_i] == "_"):
+                _i -= 1
+            _fn = msg[_i + 1 : _mmp]
+            _colon = msg.find(":", _mmp)
+            if _fn and _colon > 0:
+                for _ap in msg[_colon + 1 :].replace(" and ", ",").split(","):
+                    _ap_s = _ap.strip().strip("'\"")
+                    if _ap_s and (_ap_s[0].isalpha() or _ap_s[0] == "_") and (_fn, _ap_s) not in missing_pairs:
+                        missing_pairs.append((_fn, _ap_s))
+        if "KeyError:" in msg:
+            _km = re.search(r"KeyError:\s*['\"]([^'\"]+)['\"]", msg)
+            if _km and _km.group(1) not in key_errs:
+                key_errs.append(_km.group(1))
+    if not pairs and not missing_pairs and not key_errs:
+        return out
+
+    # Handle missing required positional arguments on callee
+    for fn_name, arg_name in missing_pairs:
+        for fname, src in files.items():
+            if not fname.endswith(".py") or f"def {fn_name}(" not in src:
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == fn_name:
+                    pos_args = [a.arg for a in node.args.args]
+                    if arg_name in pos_args and len(node.args.defaults) < len(pos_args):
+                        for dval, tag in ((None, "none"), ("", "empty_str"), (0, "zero"), (False, "false")):
+                            dup = copy.deepcopy(tree)
+                            for dn in ast.walk(dup):
+                                if isinstance(dn, ast.FunctionDef) and dn.name == fn_name:
+                                    dn.args.defaults.append(ast.Constant(value=dval))
+                                    break
+                            ast.fix_missing_locations(dup)
+                            out.append((fname, f"sig_add_default:{arg_name}={tag}", node.lineno, ast.unparse(dup) + "\n"))
+
+    # Handle KeyError inside `.format_map(d)` / `.format(**d)` calls
+    for kname in key_errs:
+        for fname, src in files.items():
+            if not fname.endswith(".py") or (".format_map(" not in src and ".format(" not in src):
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "format_map"
+                    and len(node.args) == 1
+                ):
+                    dup = copy.deepcopy(tree)
+                    for dn in ast.walk(dup):
+                        if (
+                            isinstance(dn, ast.Call)
+                            and isinstance(dn.func, ast.Attribute)
+                            and dn.func.attr == "format_map"
+                            and len(dn.args) == 1
+                            and getattr(dn, "lineno", 0) == getattr(node, "lineno", -1)
+                        ):
+                            orig_arg = dn.args[0]
+                            dn.args[0] = ast.Dict(
+                                keys=[ast.Constant(value=kname), None],
+                                values=[ast.Constant(value=""), orig_arg],
+                            )
+                            break
+                    ast.fix_missing_locations(dup)
+                    out.append((fname, f"format_map_default_key:{kname}", getattr(node, "lineno", 1), ast.unparse(dup) + "\n"))
+
     if not pairs:
         return out
 
@@ -19631,7 +19841,8 @@ def verify_patchpilot_rh_guards(
 
         # RH007: Reject newly introduced module-level undefined global names
         if orig_s.strip():
-            _builtins = set(dir(__builtins__)) if isinstance(__builtins__, dict) else set(dir(__builtins__))
+            import builtins as _bi_rh
+            _builtins = set(dir(_bi_rh))
             def _mod_undef(tr: ast.Module) -> set[str]:
                 defined = set(_builtins)
                 for n in tr.body:
@@ -19974,7 +20185,9 @@ def exec_derive_swe_candidates(
             try:
                 exec(compile(str(tc), "<exec_derive>", "exec"), ns)
                 ok_tc = True
-            except Exception as exc:
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exc:
                 ok_tc = False
                 err_txt = f"{type(exc).__name__}: {exc}"
             finally:

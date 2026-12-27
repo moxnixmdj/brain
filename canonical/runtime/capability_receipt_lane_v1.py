@@ -346,7 +346,8 @@ def _probe_invoke(
 def contract_shape(path: str | os.PathLike) -> tuple[str, str] | None:
     """(entrypoint, second_param) if the module speaks `fn(args, root) -> dict`."""
     try:
-        tree = ast.parse(open(path, encoding="utf-8", errors="replace").read())
+        with open(path, encoding="utf-8", errors="replace") as _fh_cs:
+            tree = ast.parse(_fh_cs.read())
     except (OSError, SyntaxError):
         return None
     for node in tree.body:

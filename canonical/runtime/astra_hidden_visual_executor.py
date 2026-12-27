@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import argparse, base64, csv, datetime, hashlib, http.server, io, json, os, pathlib, re, secrets, socketserver, sqlite3, subprocess, threading, time, urllib.request
-import websocket
+try:
+    import websocket
+except ModuleNotFoundError:
+    websocket = None
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 ASTRA=ROOT/'canonical'/'astra'

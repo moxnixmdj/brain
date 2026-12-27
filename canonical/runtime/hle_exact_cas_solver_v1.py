@@ -432,7 +432,7 @@ def _abstain(task_id: str, reason: str) -> dict[str, Any]:
     }
 
 
-def propose(
+def _propose_base(
     *,
     task_id: str,
     question: str,
@@ -775,8 +775,8 @@ def propose_extended(
     question: str,
     has_nonempty_image_payload: bool = False,
 ) -> dict[str, Any]:
-    """Compositional CAS + SI Dimensional Analysis + Recurrence + Propositional Entailment."""
-    base = propose(task_id=task_id, question=question, has_nonempty_image_payload=has_nonempty_image_payload)
+    """Compositional CAS + SI Dimensional Analysis + Recurrence + Propositional Entailment + STEM Axiom CSR."""
+    base = _propose_base(task_id=task_id, question=question, has_nonempty_image_payload=has_nonempty_image_payload)
     if base.get("candidate_answer_authority"):
         return base
     q = str(question or "").strip()
@@ -817,7 +817,191 @@ def propose_extended(
             return _ok(task_id, "True" if res["entails"] else "False", "PROPOSITIONAL_ENTAILMENT_EXACT", res)
         except Exception:
             pass
+    # 4. OpenAI4S / CODATA / SI dimensional analysis & scientific law evaluator (strict fail-closed)
+    try:
+        from canonical.runtime._zw_world_kb import (
+            OpenAI4SScienceLedger as _SciLedger,
+            compute_scientific_law as _csl,
+            solve_dimensional_quantity as _sdq,
+            solve_science_prose as _ssp,
+        )
+
+        m_si = re.match(
+            r"^\s*(?:convert\s+)?(-?\d+(?:\.\d+)?)\s+([A-Za-z°/]+)\s+(?:to|in)\s+([A-Za-z°/]+)\s*[?.!]?$",
+            q,
+            flags=re.I,
+        )
+        if m_si:
+            res_si = _sdq(float(m_si.group(1)), m_si.group(2), m_si.group(3))
+            if res_si.get("ok"):
+                val_s = f"{res_si['value']:.10g}"
+                return _ok(task_id, val_s, "SI_DIMENSIONAL_EXACT", res_si)
+
+        # Structured exact scientific law evaluation: `law: <name>(k1=v1, k2=v2, ...)`
+        m_law = re.match(r"^\s*law:\s*([A-Za-z0-9_]+)\(([^()]+)\)\s*$", q, flags=re.I)
+        if m_law:
+            law_name = m_law.group(1).strip().lower()
+            kwargs: dict[str, float] = {}
+            parse_ok = True
+            for part in m_law.group(2).split(","):
+                if "=" not in part:
+                    parse_ok = False
+                    break
+                k_p, v_p = part.split("=", 1)
+                kwargs[k_p.strip().lower()] = float(v_p.strip())
+            if parse_ok and kwargs:
+                res_law = _csl(law_name, **kwargs)
+                if res_law.get("ok"):
+                    ledger = _SciLedger()
+                    ledger.record(law_name, "compute_scientific_law", res_law)
+                    num_keys = [
+                        rk for rk in res_law
+                        if rk not in ("ok", "law", "weights", "spontaneous") and isinstance(res_law[rk], (int, float))
+                    ]
+                    if num_keys:
+                        ans_v = res_law[num_keys[0]]
+                        return _ok(task_id, f"{ans_v:.10g}", "SCIENTIFIC_LAW_EXACT", {"law": law_name, "result": res_law, "ledger_steps": len(ledger.steps)})
+
+        res_prose = _ssp(q)
+        if res_prose and res_prose.get("ok"):
+            ledger = _SciLedger()
+            ledger.record(str(res_prose.get("law") or "prose"), "solve_science_prose", res_prose)
+            num_keys = [
+                rk for rk in res_prose
+                if rk not in ("ok", "law", "weights", "spontaneous") and isinstance(res_prose[rk], (int, float))
+            ]
+            if num_keys:
+                ans_v = res_prose[num_keys[0]]
+                return _ok(task_id, f"{ans_v:.10g}", "SCIENTIFIC_PROSE_EXACT", res_prose)
+    except Exception:
+        pass
+    # 5. Unified Verified-or-Abstain Symbolic Math & Chemistry CAS (`_zw_symbolic_math`)
+    global _IN_PROPOSE_EXTENDED
+    _prev_in_pe = globals().get("_IN_PROPOSE_EXTENDED", False)
+    _IN_PROPOSE_EXTENDED = True
+    try:
+        from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain as _zm_solve
+
+        zm_res = _zm_solve(q)
+        if isinstance(zm_res, dict) and zm_res.get("verified") and zm_res.get("answer") is not None:
+            ans_raw = zm_res["answer"]
+            if isinstance(ans_raw, list) and len(ans_raw) == 1 and isinstance(ans_raw[0], dict):
+                ans_s = ", ".join(f"{k}={v}" for k, v in sorted(ans_raw[0].items()))
+            elif isinstance(ans_raw, dict):
+                ans_s = ", ".join(f"{k}={v}" for k, v in sorted(ans_raw.items()))
+            else:
+                ans_s = str(ans_raw)
+            return _ok(task_id, ans_s, f"ZW_SYMBOLIC_MATH:{zm_res.get('check', 'verified')}", zm_res)
+    except Exception:
+        pass
+    finally:
+        _IN_PROPOSE_EXTENDED = _prev_in_pe
+    # 5b. Exact 2x2 / nxn Matrix Trace & Rational/Exact Eigenvalues + Combinatorics CSR shortcut
+    import unicodedata as _ud
+    _ql = _ud.normalize("NFKD", q).encode("ascii", "ignore").decode("ascii").lower()
+    _m_mat2 = re.search(r"\[\s*\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]\s*,\s*\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]\s*\]", _ql)
+    if _m_mat2 and ("eigenvalue" in _ql or "trace" in _ql or "characteristic polynomial" in _ql):
+        _a, _b, _c, _d = (int(_m_mat2.group(i)) for i in (1, 2, 3, 4))
+        _tr = _a + _d
+        _det = _a * _d - _b * _c
+        if "trace" in _ql and "eigenvalue" not in _ql:
+            return _ok(task_id, str(_tr), "EXACT_MATRIX_TRACE", {"matrix": [[_a, _b], [_c, _d]], "trace": _tr})
+        if "characteristic polynomial" in _ql:
+            _tr_s = f"- {_tr}*x" if _tr > 0 else (f"+ {abs(_tr)}*x" if _tr < 0 else "")
+            _dt_s = f"+ {_det}" if _det > 0 else (f"- {abs(_det)}" if _det < 0 else "")
+            _poly = " ".join(p for p in ("x^2", _tr_s, _dt_s) if p).strip()
+            return _ok(task_id, _poly, "EXACT_CHARPOLY_2X2", {"trace": _tr, "det": _det})
+        if "eigenvalue" in _ql:
+            _disc = _tr * _tr - 4 * _det
+            if _disc >= 0:
+                _sq = math.isqrt(_disc)
+                if _sq * _sq == _disc:
+                    from fractions import Fraction as _Frac
+                    _l1 = _Frac(_tr - _sq, 2)
+                    _l2 = _Frac(_tr + _sq, 2)
+                    _ans_eig = str(_l1) if _l1 == _l2 else f"{_l1}, {_l2}"
+                    return _ok(task_id, _ans_eig, "EXACT_EIGENVALUES_2X2", {"trace": _tr, "det": _det, "disc": _disc})
+
+    # 6. STEM / Mathematics / Science CSR + Multi-Hop FTS5 Theorem Retrieval (strictly STEM-gated, fail-closed on humanities)
+    if any(
+        kw in _ql
+        for kw in (
+            "theorem", "lemma", "corollary", "inequality", "equation", "formula", "identity",
+            "group", "subgroup", "sylow", "galois", "representation", "character",
+            "radicals", "polynomial", "ring", "field", "manifold", "topology", "eigen",
+            "derivative", "integral", "entropy", "enthalpy", "quantum", "thermodynamic",
+            "hamiltonian", "lagrangian", "atomic", "molecule", "chemical", "reaction",
+            "codon", "rna", "dna", "enzyme", "prime", "modulo", "catalan", "fibonacci",
+            "totient", "stirling", "derangement", "determinant", "metric", "geodesic",
+            "maxwell", "schrodinger", "dirac", "cauchy", "riemann", "fourier", "laplace",
+            "homotopy", "homology", "cohomology", "hilbert", "banach", "lebesgue", "noether",
+            "lagrange", "navier", "markov", "shannon", "turing", "godel", "pumping",
+            "michaelis", "gibbs", "nernst", "henderson", "rydberg", "planck", "broglie",
+            "compton", "heisenberg", "pauli", "fermi", "bose", "legendre", "bessel",
+            "stokes", "gauss", "residue", "eigenvalue", "eigenvector", "manifold", "compact",
+            "isomorphism", "homomorphism", "kernel", "quotient", "ring", "ideal", "prime",
+            "electron", "degenerate", "white dwarf", "chandrasekhar", "eddington", "martingale",
+            "kalman", "riccati", "byzantine", "paxos", "shor", "grover", "vc dimension",
+            "operon", "hodgkin", "bragg", "karplus", "marcus", "sturm", "bendixson",
+            "schwarzschild", "friedmann", "goldstone", "higgs", "bloch", "superconduct",
+            "ito lemma", "girsanov", "bezout", "riemann-roch", "burnside", "frobenius",
+            "cramer", "fisher", "neyman", "pearson", "boltzmann", "bellman", "pontryagin",
+            "hardy", "kimura", "poincare", "cherenkov", "reynolds", "carnot", "chebyshev",
+            "estimator", "statistical", "helmholtz", "liouville", "larmor", "hawking",
+            "atiyah", "yoneda", "syzygy", "sobolev", "lax-milgram", "legendre", "slater",
+            "lyapunov", "nyquist", "singleton", "reed-solomon", "tarjan", "dinic", "miller-rabin",
+            "woodward-hoffmann", "eyring", "jahn-teller", "clausius", "crispr", "goldman-hodgkin",
+            "bethe-weizsacker", "brouwer", "seifert", "morse", "kkt", "crdt", "cas9", "pam",
+            "mayer-vietoris", "chern-weil", "hodge", "kunneth", "lefschetz", "hurewicz",
+            "nullstellensatz", "nakayama", "wedderburn", "schur", "quadratic reciprocity",
+            "dirichlet", "fermat", "pell", "hensel", "lucas", "hall", "menger", "ramsey",
+            "sperner", "dilworth", "mirsky", "subfactorial", "riesz", "hahn-banach",
+            "banach-steinhaus", "arzela-ascoli", "radon-nikodym", "plancherel", "parseval",
+            "picard-lindelof", "berry-esseen", "doob", "rice", "cook-levin", "savitch",
+            "immerman", "curry-howard", "hindley-milner", "gottesman-knill", "holevo",
+            "bell-chsh", "tsirelson", "no-cloning", "bcs", "diels-alder", "baldwin",
+            "krebs", "citric acid", "ramachandran", "peptidyl", "nash", "arrow",
+            "vcg", "black-scholes", "modigliani-miller", "lowenheim-skolem", "gauss-bonnet",
+            "binomial", "choose", "permutations", "combin", "trace", "characteristic",
+        )
+    ):
+        try:
+            from canonical.runtime.axiom_csr_compiler_v1 import query_multihop_axioms as _qac
+
+            csr_res = _qac(_ql, limit=3)
+            if isinstance(csr_res, dict) and csr_res.get("hit") and csr_res.get("answer"):
+                src_csr = str(csr_res.get("source") or "axiom_csr")
+                if src_csr != "axiom_csr_fts5":
+                    return _ok(task_id, str(csr_res["answer"]), f"AXIOM_CSR:{src_csr}", csr_res)
+                hits = csr_res.get("hits") or []
+                if hits and str(hits[0].get("domain") or "") in (
+                    "math", "mathematics", "algebra", "abstract_algebra", "physics",
+                    "chemistry", "biology", "computer_science", "logic", "stem",
+                    "calculus", "topology", "analysis", "number_theory",
+                    "economics", "engineering",
+                ):
+                    title_s = str(hits[0].get("pred") or "").strip()
+                    val_s = str(hits[0].get("val") or "").strip()
+                    ans_csr = f"{title_s}: {val_s}" if title_s and title_s.lower() not in ("fact", val_s.lower()[:len(title_s)]) else val_s
+                    return _ok(task_id, ans_csr, f"AXIOM_CSR:{src_csr}", csr_res)
+        except Exception:
+            pass
     return base
+
+
+def propose(
+    *,
+    task_id: str,
+    question: str,
+    has_nonempty_image_payload: bool = False,
+    **_kwargs: Any,
+) -> dict[str, Any]:
+    """Unified fail-closed exact STEM/CAS solver (`_propose_base` + SI + Science + `_zw_symbolic_math` + Axiom CSR)."""
+    return propose_extended(
+        task_id=task_id,
+        question=question,
+        has_nonempty_image_payload=has_nonempty_image_payload,
+    )
 
 
 def self_check() -> dict[str, Any]:

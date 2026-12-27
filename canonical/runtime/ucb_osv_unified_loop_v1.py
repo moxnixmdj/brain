@@ -11759,6 +11759,62 @@ class UnifiedComputedBasisClosedLoop:
         }
         return {"ok": all(checks.values()), "checks": checks, "weights": 0}
 
+    def run_phase32_unified_organs(self) -> Dict[str, Any]:
+        """Phase 32: Wire C11-ZBDD + unified HLE CAS/Science Prose + LightMem L0/L1/L2 + Rattle TCB axioms + hidden mega-organs (0 weights)."""
+        from canonical.swe_kernel.c11_arc_zbdd_v1 import solve_arc_task_c11_zbdd as _c11_solve
+        from canonical.runtime.hle_exact_cas_solver_v1 import propose_extended as _hle_ext
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+        from canonical.runtime.instant_swe_skill_store_v1 import (
+            new_store as _new_ss,
+            mine_git_log_delta_micro_ops as _mine_git,
+        )
+
+        # 1. C11-ZBDD smoke
+        _g_in = [[0, 0, 0], [0, 1, 0], [0, 0, 0]]
+        _g_out = [[0, 2, 0], [2, 1, 2], [0, 2, 0]]
+        _c11_res = _c11_solve([{"input": _g_in, "output": _g_out}], [_g_in], budget_ms=40)
+
+        # 2. HLE unified CAS + natural-prose physics + fail-closed quantitative guard
+        _hle_math = _hle_ext(task_id="p32_m", question="solve 2*x + 3*y = 12 and x - y = 1")
+        _hle_sci = _hle_ext(task_id="p32_s", question="What is the escape velocity of Earth with mass 5.972e24 kg and radius 6.371e6 m?")
+        _core = UnifiedZeroWeightCoreV1()
+        _hle_fc = _core.solve_hle_or_stem("What is the escape velocity of Earth with mass 5.972e24 kg?")
+
+        # 3. LightMem conflict-fusion -> OpenViking L0/L1/L2
+        _lm = _core.lightmem_fuse_and_compile_l012([
+            ("earth", "escape_v", "old"),
+            ("earth", "escape_v", "11186 m/s"),
+        ])
+
+        # 4. Rattle-style .verdict.axioms anti-tautology & clean-cache gate
+        _rat_ok = _core.verify_rattle_verdict_axioms("demo", requires_expr="len(x) > 0", ensures_expr="out == sorted(x)", cache_clean=True)
+        _rat_bad = _core.verify_rattle_verdict_axioms("bad", requires_expr="true", ensures_expr="true", cache_clean=False)
+
+        # 5. Hidden mega-organs bound on UnifiedZeroWeightCoreV1
+        _mega_bound = all(hasattr(_core, attr) for attr in (
+            "slotted_egraph_saturate",
+            "ground_visual_region",
+            "babble_anti_unify",
+            "blame_failing_expression",
+            "git_transition_solve",
+        ))
+
+        # 6. SWE-smith / R2E-Gym local git delta micro-op miner
+        _ss = _new_ss()
+        _mine = _mine_git(_ss, ".", max_commits=5, timeout_s=2.0)
+
+        checks = {
+            "c11_zbdd_solved": bool(_c11_res.get("solved_train") and (_c11_res.get("solutions") or [{}])[0].get("predictions") == [_g_out]),
+            "hle_math_unified_ok": bool(_hle_math.get("candidate_answer_authority") and "x=3" in str(_hle_math.get("candidate_answer"))),
+            "hle_science_prose_ok": bool(_hle_sci.get("candidate_answer_authority") and _hle_sci.get("candidate_answer") is not None),
+            "hle_fail_closed_clean": bool(_hle_fc.get("answer") is None),
+            "lightmem_l012_ok": bool(_lm.get("ok") and _lm.get("conflicts_resolved") == 1 and _lm.get("fused_facts") == 1),
+            "rattle_axioms_ok": bool(_rat_ok.get("admitted") and not _rat_bad.get("admitted") and "VACUOUS_POSTCONDITION" in _rat_bad.get("violations", [])),
+            "hidden_mega_organs_ok": _mega_bound,
+            "swe_smith_git_miner_ok": bool(_mine.get("weights") == 0 and isinstance(_mine.get("commits_scanned"), int)),
+        }
+        return {"ok": all(checks.values()), "checks": checks, "weights": 0}
+
     def run_harvested_capability(
         self,
         capability_id: str,

@@ -5864,6 +5864,7 @@ class ArcGestaltEStitchSolver:
         learn_macros: bool = True,
         _allow_crop_wrap: bool = True,
         time_budget_s: float = 0.90,
+        skip_oe: bool = False,
     ) -> dict[str, Any]:
         """Induce an exact verified grid program on `train_raw` and predict `test_raw`."""
         t0 = time.perf_counter()
@@ -5945,6 +5946,18 @@ class ArcGestaltEStitchSolver:
                 if _cmap_fallback is None:
                     _cmap_fallback = (name, fn, cmap)
 
+        # 1B. Fast Bottom-Up Observational Equivalence + COMPDSL/C99 Synthesizer FIRST (~25 ms vs 200+ ms Python Stage 2!)
+        if not skip_oe and time.perf_counter() - t0 < 0.85 * _ts:
+            try:
+                from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program
+
+                _oe_b = max(35.0, min(90.0, (1.10 * _ts - (time.perf_counter() - t0)) * 450.0))
+                _oe_res = synthesize_arc_oe_program(train_pairs, budget_ms=_oe_b, extra_ops=ops)
+                if _oe_res is not None:
+                    return _finish(_oe_res[0], _oe_res[1], _oe_res[2])
+            except Exception:
+                pass
+
         # 2. Universal Object-Graph & Relational Program Synthesizers (Zero Task Hardcoding!)
         stage2_synths = (
             ("MLA_V4_RELATIONAL_OBSEGRAPH", induce_mla_v4_relational_and_obsegraph),
@@ -5993,7 +6006,7 @@ class ArcGestaltEStitchSolver:
         _stage2_primary: tuple[str, Callable[[Grid], Grid]] | None = None
         _stage2_alt: tuple[str, Callable[[Grid], Grid]] | None = None
         for synth_name, synth_fn in stage2_synths:
-            if time.perf_counter() - t0 > 1.35 * _ts:
+            if time.perf_counter() - t0 > 0.95 * _ts:
                 break
             induced = synth_fn(train_pairs)
             if induced is not None:
@@ -6016,7 +6029,7 @@ class ArcGestaltEStitchSolver:
         # 2C-bis: Dihedral Symmetry Group D4 conjugation (`Stage 2 >> D4_post`)
         _d4_post_names = ("rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose")
         for d_name in _d4_post_names:
-            if time.perf_counter() - t0 > 1.65 * _ts:
+            if time.perf_counter() - t0 > 1.25 * _ts:
                 break
             d_fn = ops.get(d_name)
             if d_fn is None:
@@ -6030,6 +6043,8 @@ class ArcGestaltEStitchSolver:
             except Exception:
                 continue
             for synth_name, synth_fn in stage2_synths:
+                if time.perf_counter() - t0 > 1.25 * _ts:
+                    break
                 induced = synth_fn(conj_pairs)
                 if induced is not None:
                     def _composed_d4(g: Grid, _sfn=induced, _dfn=d_fn) -> Grid:
@@ -6060,24 +6075,25 @@ class ArcGestaltEStitchSolver:
             return ("FULL", dims, tuple(tuple(r) for r in g_out))
 
         # 2B. Extended Relational / MDL Symmetry / NxM Sub-Panel / Ray-Visibility Synthesizers
-        try:
-            from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
+        if time.perf_counter() - t0 < 1.45 * _ts:
+            try:
+                from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
 
-            rel_res = induce_relational_arc_program(train_pairs)
-            if rel_res is not None:
-                return _finish(rel_res[0], rel_res[1], None)
-        except Exception:
-            pass
+                rel_res = induce_relational_arc_program(train_pairs)
+                if rel_res is not None:
+                    return _finish(rel_res[0], rel_res[1], None)
+            except Exception:
+                pass
 
         # 2C. Crop-NonBG Composition: if crop_nonbg(x) matches y dims and shrinks at least one input,
         #     run Stage 2/2B on cropped inputs so `crop_nonbg >> relational/CA/symmetry` composes automatically!
-        if _allow_crop_wrap and train_pairs:
+        if _allow_crop_wrap and train_pairs and time.perf_counter() - t0 < 1.45 * _ts:
             try:
                 cropped_pairs = [(op_crop_nonbg(x), y) for x, y in train_pairs]
                 if all(grid_dims(cx) == grid_dims(y) for cx, y in cropped_pairs) and any(cx != x for (cx, _), (x, _) in zip(cropped_pairs, train_pairs)):
                     sub_raw = [{"input": [list(r) for r in cx], "output": [list(r) for r in y]} for cx, y in cropped_pairs]
                     sub_test = [{"input": [list(r) for r in op_crop_nonbg(ti)]} for ti in test_inputs]
-                    sub_res = self.solve_task(sub_raw, sub_test, learn_macros=False, _allow_crop_wrap=False, time_budget_s=min(0.35, float(time_budget_s) * 0.45))
+                    sub_res = self.solve_task(sub_raw, sub_test, learn_macros=False, _allow_crop_wrap=False, time_budget_s=min(0.35, float(time_budget_s) * 0.45), skip_oe=skip_oe)
                     if sub_res.get("solved_train"):
                         sub_res["program"] = f"crop_nonbg >> {sub_res.get('program')}"
                         sub_res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -6086,46 +6102,38 @@ class ArcGestaltEStitchSolver:
                 pass
 
         # 2D. ARC Novelty Compiler (`canonical/runtime/arc_novelty_compiler_v1.py`)
-        try:
-            from canonical.runtime.arc_novelty_compiler_v1 import compile_hypotheses as _anc_compile, predict as _anc_predict
+        if time.perf_counter() - t0 < 1.50 * _ts:
+            try:
+                from canonical.runtime.arc_novelty_compiler_v1 import compile_hypotheses as _anc_compile, predict as _anc_predict
 
-            _anc_pairs = [{"input": [list(r) for r in x], "output": [list(r) for r in y]} for x, y in train_pairs]
-            _anc_res = _anc_compile(_anc_pairs)
-            _hyps = list(_anc_res.get("hypotheses") or [])
-            if _hyps:
-                _h0 = _hyps[0]
-                def _anc_fn(g: Grid, _hyp=_h0) -> Grid:
-                    pr = _anc_predict(_hyp, [list(r) for r in g])
-                    return tuple(tuple(int(v) for v in row) for row in (pr.get("grid") or g))
+                _anc_pairs = [{"input": [list(r) for r in x], "output": [list(r) for r in y]} for x, y in train_pairs]
+                _anc_res = _anc_compile(_anc_pairs)
+                _hyps = list(_anc_res.get("hypotheses") or [])
+                if _hyps:
+                    _h0 = _hyps[0]
+                    def _anc_fn(g: Grid, _hyp=_h0) -> Grid:
+                        pr = _anc_predict(_hyp, [list(r) for r in g])
+                        return tuple(tuple(int(v) for v in row) for row in (pr.get("grid") or g))
 
-                ok_anc, cmap_anc = self._check_program(_anc_fn, train_pairs)
-                if ok_anc:
-                    return _finish(f"ARC_NOVELTY_COMPILER[{_h0.get('kind', 'hyp')}]", _anc_fn, cmap_anc)
-        except Exception:
-            pass
+                    ok_anc, cmap_anc = self._check_program(_anc_fn, train_pairs)
+                    if ok_anc:
+                        return _finish(f"ARC_NOVELTY_COMPILER[{_h0.get('kind', 'hyp')}]", _anc_fn, cmap_anc)
+            except Exception:
+                pass
 
         # 2E. Subgrid Periodic Repair, Arbitrary Divider-Line Panel Algebra, Band/Frame & Fast Cell-Tree
-        _sub_p = induce_subgrid_periodic_repair_and_pulse(train_pairs)
-        if _sub_p is not None:
-            return _finish(_sub_p[0], _sub_p[1], None)
+        if time.perf_counter() - t0 < 1.55 * _ts:
+            _sub_p = induce_subgrid_periodic_repair_and_pulse(train_pairs)
+            if _sub_p is not None:
+                return _finish(_sub_p[0], _sub_p[1], None)
 
-        _pband_fast = induce_periodic_band_or_frame(train_pairs)
-        if _pband_fast is not None:
-            return _finish(_pband_fast[0], _pband_fast[1], None)
+            _pband_fast = induce_periodic_band_or_frame(train_pairs)
+            if _pband_fast is not None:
+                return _finish(_pband_fast[0], _pband_fast[1], None)
 
-        _ctree_fast = induce_cell_decision_tree(train_pairs)
-        if _ctree_fast is not None:
-            return _finish(_ctree_fast[0], _ctree_fast[1], None)
-
-        # 2F. Bottom-Up Observational Equivalence (OE) + Computed-Basis Compositional Synthesizer
-        try:
-            from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program
-
-            _oe_res = synthesize_arc_oe_program(train_pairs, budget_ms=220.0, extra_ops=ops)
-            if _oe_res is not None:
-                return _finish(_oe_res[0], _oe_res[1], _oe_res[2])
-        except Exception:
-            pass
+            _ctree_fast = induce_cell_decision_tree(train_pairs)
+            if _ctree_fast is not None:
+                return _finish(_ctree_fast[0], _ctree_fast[1], None)
 
         # 3. Depth-2 Composition + Bidirectional Meet-in-the-Middle D4 Depth-3 (`d4(op2(op1(x)))`)
         # Short-circuit on train_pairs[0] first + 16-byte Blake2b observational e-class deduplication!
@@ -6753,7 +6761,7 @@ class ArcGestaltEStitchSolver:
             "fill_holes", "keep_largest_cc", "keep_minority_cc", "scale_2x",
         )
         _beam_fns = [(nm, ops[nm]) for nm in _beam_ops if nm in ops]
-        if _beam_fns and time.perf_counter() - t0 < 1.2:
+        if _beam_fns and time.perf_counter() - t0 < 1.75 * _ts:
             import hashlib as _hl_b2
             def _grids_b2b(gs: tuple[Grid, ...]) -> bytes:
                 h = _hl_b2.blake2b(digest_size=16)
@@ -6817,7 +6825,7 @@ class ArcGestaltEStitchSolver:
                         )
 
         # 3D-ter. 2-Tier Heuristic A* Search (50D L2 + Hungarian blob cost + DSL triage + VSA skeleton cache)
-        if time.perf_counter() - t0 < 1.55 and train_pairs:
+        if time.perf_counter() - t0 < 1.90 * _ts and train_pairs:
             import heapq as _hq_a
             if not hasattr(self, "_vsa_skeletons"):
                 try:
@@ -6865,7 +6873,7 @@ class ArcGestaltEStitchSolver:
             _visited_a: set[bytes] = set()
             _expansions = 0
             import hashlib as _hl_as
-            while _pq and _expansions < 90 and time.perf_counter() - t0 < 1.85:
+            while _pq and _expansions < 90 and time.perf_counter() - t0 < 2.05 * _ts:
                 _fval, _step_idx, _ch_cur, _gs_cur = _hq_a.heappop(_pq)
                 _expansions += 1
                 if len(_ch_cur) >= 4:
@@ -6916,7 +6924,7 @@ class ArcGestaltEStitchSolver:
         import random as _rnd_evo
         _evo_rng = _rnd_evo.Random(0x5EED_A2C2)
         _op_names = [nm for nm in ops.keys() if nm != "id"]
-        if _op_names and time.perf_counter() - t0 < 1.5:
+        if _op_names and time.perf_counter() - t0 < 1.95 * _ts:
             def _eval_chain(ch: tuple[str, ...], overlay: bool) -> tuple[float, Callable[[Grid], Grid] | None]:
                 def _fn(g: Grid, _ch: tuple[str, ...] = ch, _ov: bool = overlay) -> Grid:
                     cur = g
