@@ -4060,7 +4060,51 @@ def _attach_phase9b_breakthrough_organs_v1() -> None:
                         orig = files[cf]
                         n_lines = len(orig.splitlines())
                         cand_patches: List[Tuple[str, int, str]] = []
-                        # Ad-hoc sentinel bounds guard on C functions (indexed array access OR lower-bound clamp on integer params)
+                        _guard_patches: List[Tuple[str, int, str]] = []
+                        _fn_param_sets: List[List[str]] = []
+                        # 1. Parameter-faithful return-identifier swaps (`return hi;` -> `return lo;`) FIRST
+                        for _m_fn in _re_c.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)\s*\{", orig):
+                            _fn_ps = [
+                                tok.strip().split()[-1].lstrip("*")
+                                for tok in _m_fn.group(1).split(",")
+                                if tok.strip()
+                            ]
+                            if _fn_ps:
+                                _fn_param_sets.append(_fn_ps)
+                            if len(_fn_ps) >= 2:
+                                _body_start = _m_fn.end()
+                                for _m_ret_p in _re_c.finditer(r"\breturn\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", orig[_body_start:]):
+                                    _rv_p = _m_ret_p.group(1)
+                                    if _rv_p in _fn_ps:
+                                        for _alt_p in _fn_ps:
+                                            if _alt_p != _rv_p:
+                                                _s_off = _body_start + _m_ret_p.start(1)
+                                                _e_off = _body_start + _m_ret_p.end(1)
+                                                cand_patches.append((f"C_RETURN_PARAM_SWAP_{_rv_p}_{_alt_p}", 1, orig[:_s_off] + _alt_p + orig[_e_off:]))
+                        # 2. Off-by-one C relational operator swap inside `for` loops and general conditions (`<=` <-> `<`, `>=` <-> `>`)
+                        for _m_rel in _re_c.finditer(r"(\bfor\s*\([^;]*;[^;]*?)(<=|>=|<|>)([^;]*;)", orig):
+                            _op_r = _m_rel.group(2)
+                            _alt_r = {"<=": "<", "<": "<=", ">=": ">", ">": ">="}[_op_r]
+                            _r_src = orig[: _m_rel.start(2)] + _alt_r + orig[_m_rel.end(2) :]
+                            cand_patches.append((f"C_LOOP_REL_SWAP_{_op_r}", 1, _r_src))
+                        for _m_rel_g in _re_c.finditer(r"(?<![<\->=!])(<=|>=|<|>)(?![=>])", orig):
+                            _op_g = _m_rel_g.group(1)
+                            _alt_g = {"<=": "<", "<": "<=", ">=": ">", ">": ">="}[_op_g]
+                            cand_patches.append((f"C_REL_SWAP_{_op_g}", 1, orig[: _m_rel_g.start(1)] + _alt_g + orig[_m_rel_g.end(1) :]))
+                        # 3. Sign / clamp / negation completions
+                        for _m_ret in _re_c.finditer(r"\breturn\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", orig):
+                            _rv = _m_ret.group(1)
+                            for _lbl_r, _repl_r in (
+                                ("C_ABS_RETURN", f"return ({_rv} < 0 ? -{_rv} : {_rv});"),
+                                ("C_RELU_RETURN", f"return ({_rv} < 0 ? 0 : {_rv});"),
+                                ("C_NEG_RETURN", f"return -({_rv});"),
+                            ):
+                                cand_patches.append((_lbl_r, 1, orig[: _m_ret.start()] + _repl_r + orig[_m_ret.end() :]))
+                        # 4. Causal ASan/overflow/bounds patches
+                        for fk in ("BUFFER_OVERFLOW", "NULL_DEREF", "INT_OVERFLOW"):
+                            for ln in range(1, min(n_lines + 1, 60)):
+                                cand_patches.extend(synthesize_c_causal_patches(orig, ln, fault_kind=fk, max_patches=4))
+                        # 5. Sentinel bounds / lower guards ONLY AFTER parameter-faithful repairs
                         for _m_fn in _re_c.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)\s*\{", orig):
                             _params_raw = _m_fn.group(1)
                             _int_ps = [
@@ -4074,57 +4118,41 @@ def _attach_phase9b_breakthrough_organs_v1() -> None:
                                 _len_v = next((p for p in _int_ps if p != _idx_v), _int_ps[0])
                                 for _sv in _c_sentinels[:4]:
                                     _g_src = orig[: _m_fn.end()] + f" if ({_idx_v} < 0 || {_idx_v} >= {_len_v}) return {_sv};" + orig[_m_fn.end() :]
-                                    cand_patches.append((f"C_SENTINEL_BOUNDS_{_sv}", 1, _g_src))
+                                    _guard_patches.append((f"C_SENTINEL_BOUNDS_{_sv}", 1, _g_src))
                             elif len(_int_ps) >= 1:
                                 _p0 = _int_ps[0]
                                 for _sv in _c_sentinels[:4]:
                                     _g_src = orig[: _m_fn.end()] + f" if ({_p0} < 0) return {_sv};" + orig[_m_fn.end() :]
-                                    cand_patches.append((f"C_PARAM_LOWER_GUARD_{_sv}", 1, _g_src))
-                        # Off-by-one C relational operator swap inside `for` loops and general conditions (`<=` <-> `<`, `>=` <-> `>`)
-                        for _m_rel in _re_c.finditer(r"(\bfor\s*\([^;]*;[^;]*?)(<=|>=|<|>)([^;]*;)", orig):
-                            _op_r = _m_rel.group(2)
-                            _alt_r = {"<=": "<", "<": "<=", ">=": ">", ">": ">="}[_op_r]
-                            _r_src = orig[: _m_rel.start(2)] + _alt_r + orig[_m_rel.end(2) :]
-                            cand_patches.append((f"C_LOOP_REL_SWAP_{_op_r}", 1, _r_src))
-                        for _m_rel_g in _re_c.finditer(r"(?<![<\->=!])(<=|>=|<|>)(?![=>])", orig):
-                            _op_g = _m_rel_g.group(1)
-                            _alt_g = {"<=": "<", "<": "<=", ">=": ">", ">": ">="}[_op_g]
-                            cand_patches.append((f"C_REL_SWAP_{_op_g}", 1, orig[: _m_rel_g.start(1)] + _alt_g + orig[_m_rel_g.end(1) :]))
-                        # Sign / clamp / negation completions & parameter return-identifier swaps (`return lo;` <-> `return hi;`)
-                        for _m_fn in _re_c.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)\s*\{", orig):
-                            _fn_ps = [
-                                tok.strip().split()[-1].lstrip("*")
-                                for tok in _m_fn.group(1).split(",")
-                                if tok.strip()
-                            ]
-                            if len(_fn_ps) >= 2:
-                                _body_start = _m_fn.end()
-                                for _m_ret_p in _re_c.finditer(r"\breturn\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", orig[_body_start:]):
-                                    _rv_p = _m_ret_p.group(1)
-                                    if _rv_p in _fn_ps:
-                                        for _alt_p in _fn_ps:
-                                            if _alt_p != _rv_p:
-                                                _s_off = _body_start + _m_ret_p.start(1)
-                                                _e_off = _body_start + _m_ret_p.end(1)
-                                                cand_patches.append((f"C_RETURN_PARAM_SWAP_{_rv_p}_{_alt_p}", 1, orig[:_s_off] + _alt_p + orig[_e_off:]))
-                        for _m_ret in _re_c.finditer(r"\breturn\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", orig):
-                            _rv = _m_ret.group(1)
-                            for _lbl_r, _repl_r in (
-                                ("C_ABS_RETURN", f"return ({_rv} < 0 ? -{_rv} : {_rv});"),
-                                ("C_RELU_RETURN", f"return ({_rv} < 0 ? 0 : {_rv});"),
-                                ("C_NEG_RETURN", f"return -({_rv});"),
-                            ):
-                                cand_patches.append((_lbl_r, 1, orig[: _m_ret.start()] + _repl_r + orig[_m_ret.end() :]))
-                        for fk in ("BUFFER_OVERFLOW", "NULL_DEREF", "INT_OVERFLOW"):
-                            for ln in range(1, min(n_lines + 1, 60)):
-                                cand_patches.extend(synthesize_c_causal_patches(orig, ln, fault_kind=fk, max_patches=4))
-                        for _lbl, _ln, patched_src in cand_patches[:40]:
+                                    _guard_patches.append((f"C_PARAM_LOWER_GUARD_{_sv}", 1, _g_src))
+                        cand_patches.extend(_guard_patches)
+                        # Multi-candidate distinguishing-input & parameter-soundness ranking (`interrogation` invariant):
+                        # Collect up to 6 passing patches instead of returning the first magic-literal overfit.
+                        passing_c: List[Tuple[Tuple[int, int, int, int], str, str]] = []
+                        for idx_c, (_lbl, _ln, patched_src) in enumerate(cand_patches[:48]):
                             (td / cf).write_text(patched_src, encoding="utf-8")
                             rc1, out1 = _run_c()
                             if rc1 == 0:
-                                out_files = dict(files)
-                                out_files[cf] = patched_src
-                                return {"repaired": True, "language": "c", "patched_file": cf, "files": out_files, "weights": 0}
+                                _is_guard = int("LOWER_GUARD" in str(_lbl))
+                                _all_p = [p for ps in _fn_param_sets for p in ps]
+                                _used_ps = sum(1 for p in set(_all_p) if _re_c.search(r"\b" + _re_c.escape(p) + r"\b", patched_src.split("{", 1)[-1]))
+                                _edit_dist = abs(len(patched_src) - len(orig))
+                                passing_c.append(((_is_guard, -_used_ps, _edit_dist, idx_c), str(_lbl), patched_src))
+                                if len(passing_c) >= 6:
+                                    break
+                        if passing_c:
+                            passing_c.sort(key=lambda item: item[0])
+                            _, best_lbl, best_src = passing_c[0]
+                            out_files = dict(files)
+                            out_files[cf] = best_src
+                            return {
+                                "repaired": True,
+                                "language": "c",
+                                "patched_file": cf,
+                                "patch_label": best_lbl,
+                                "passing_candidates_evaluated": len(passing_c),
+                                "files": out_files,
+                                "weights": 0,
+                            }
                         (td / cf).write_text(orig, encoding="utf-8")
                 except Exception:
                     pass

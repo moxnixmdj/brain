@@ -75,17 +75,151 @@ def segment_ui_widgets_2d(
     return widgets
 
 
+def decode_screenshot_to_canvas_2d(
+    screenshot_bytes: bytes,
+    *,
+    grid_w: int = 32,
+    grid_h: int = 24,
+) -> Tuple[List[List[str]], float, float]:
+    """Pure-stdlib PNG/PPM screenshot decoder -> quantized 2D palette grid (`0` weights, `0` PIL).
+
+    Returns `(canvas_2d, scale_x, scale_y)` where `(col * scale_x, row * scale_y)` maps back to native pixels.
+    """
+    import struct
+    import zlib
+
+    if not screenshot_bytes:
+        return [], 1.0, 1.0
+    w = h = 0
+    rgb_rows: List[bytes] = []
+    bpp = 3
+    if screenshot_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        pos = 8
+        idat = bytearray()
+        color_type = 2
+        bit_depth = 8
+        while pos + 8 <= len(screenshot_bytes):
+            length, ctype = struct.unpack(">I4s", screenshot_bytes[pos : pos + 8])
+            chunk = screenshot_bytes[pos + 8 : pos + 8 + length]
+            pos += 12 + length
+            if ctype == b"IHDR" and len(chunk) >= 13:
+                w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+            elif ctype == b"IDAT":
+                idat.extend(chunk)
+            elif ctype == b"IEND":
+                break
+        if w <= 0 or h <= 0 or bit_depth != 8 or not idat:
+            return [], 1.0, 1.0
+        bpp = {0: 1, 2: 3, 4: 2, 6: 4}.get(color_type, 0)
+        if bpp == 0:
+            return [], 1.0, 1.0
+        raw = zlib.decompress(bytes(idat))
+        stride = w * bpp
+        if len(raw) < h * (stride + 1):
+            return [], 1.0, 1.0
+        prev = bytearray(stride)
+        for r in range(h):
+            off = r * (stride + 1)
+            filt = raw[off]
+            scan = bytearray(raw[off + 1 : off + 1 + stride])
+            if filt == 1:
+                for i in range(bpp, stride):
+                    scan[i] = (scan[i] + scan[i - bpp]) & 0xFF
+            elif filt == 2:
+                for i in range(stride):
+                    scan[i] = (scan[i] + prev[i]) & 0xFF
+            elif filt == 3:
+                for i in range(stride):
+                    a = scan[i - bpp] if i >= bpp else 0
+                    scan[i] = (scan[i] + ((a + prev[i]) >> 1)) & 0xFF
+            elif filt == 4:
+                for i in range(stride):
+                    a = scan[i - bpp] if i >= bpp else 0
+                    b = prev[i]
+                    c = prev[i - bpp] if i >= bpp else 0
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    scan[i] = (scan[i] + pr) & 0xFF
+            rgb_rows.append(bytes(scan))
+            prev = scan
+    elif screenshot_bytes.startswith(b"P6"):
+        m_ppm = re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s", screenshot_bytes)
+        if not m_ppm:
+            return [], 1.0, 1.0
+        w, h = int(m_ppm.group(1)), int(m_ppm.group(2))
+        bpp = 3
+        pix = screenshot_bytes[m_ppm.end() :]
+        if len(pix) < w * h * 3:
+            return [], 1.0, 1.0
+        for r in range(h):
+            rgb_rows.append(pix[r * w * 3 : (r + 1) * w * 3])
+    else:
+        return [], 1.0, 1.0
+
+    gw = max(4, min(grid_w, w))
+    gh = max(4, min(grid_h, h))
+    sx = w / float(gw)
+    sy = h / float(gh)
+    canvas: List[List[str]] = []
+    for gr in range(gh):
+        sr = min(h - 1, int((gr + 0.5) * sy))
+        row_b = rgb_rows[sr]
+        row_out: List[str] = []
+        for gc in range(gw):
+            sc = min(w - 1, int((gc + 0.5) * sx))
+            idx = sc * bpp
+            if bpp >= 3:
+                rv, gv, bv = row_b[idx] >> 5, row_b[idx + 1] >> 5, row_b[idx + 2] >> 5
+            else:
+                v = row_b[idx] >> 5
+                rv = gv = bv = v
+            row_out.append(f"{rv}{gv}{bv}")
+        canvas.append(row_out)
+    return canvas, sx, sy
+
+
+def build_som_ui_graph(
+    widgets: Sequence[Mapping[str, Any]],
+    *,
+    sx: float = 1.0,
+    sy: float = 1.0,
+) -> List[Dict[str, Any]]:
+    """ShowUI/OmniParser Set-of-Marks graph pruning: collapse nested identical-centroid widgets."""
+    marks: List[Dict[str, Any]] = []
+    seen_cells: List[Tuple[float, float]] = []
+    for idx, wd in enumerate(widgets):
+        cx, cy = wd["centroid"]
+        nx, ny = round(cx * sx, 2), round(cy * sy, 2)
+        if any(abs(nx - px) < 2.0 * sx and abs(ny - py) < 2.0 * sy for px, py in seen_cells):
+            continue
+        seen_cells.append((nx, ny))
+        bx0, by0, bx1, by1 = wd["bbox"]
+        marks.append({
+            "mark": f"S{len(marks)}",
+            "widget_idx": idx,
+            "bbox": [round(bx0 * sx, 1), round(by0 * sy, 1), round(bx1 * sx, 1), round(by1 * sy, 1)],
+            "centroid": [nx, ny],
+            "area": wd["area"],
+        })
+    return marks
+
+
 def ground_non_ax_canvas_step(
     core: Any,
     instruction: str,
-    canvas_2d: Sequence[Sequence[Any]],
+    canvas_2d: Optional[Sequence[Sequence[Any]]] = None,
     *,
     atlas: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
     ocr_tokens: Sequence[Mapping[str, Any]] = (),
     screenshot_bytes: Optional[bytes] = None,
 ) -> Dict[str, Any]:
-    """Ground a GUI instruction directly onto segmented 2D widgets using icon atlas + OCR + screenshot OCR (`0` weights)."""
+    """Ground a GUI instruction directly onto segmented 2D widgets or raw PNG/PPM screenshots (`0` weights)."""
     toks = list(ocr_tokens)
+    sx = sy = 1.0
+    if canvas_2d is None and screenshot_bytes:
+        canvas_2d, sx, sy = decode_screenshot_to_canvas_2d(screenshot_bytes)
+    if canvas_2d is None:
+        canvas_2d = []
     if screenshot_bytes and not toks:
         try:
             from canonical.runtime.osworld_v21_positioned_ocr_observer_v1 import observe_screenshot
@@ -102,6 +236,7 @@ def ground_non_ax_canvas_step(
         except Exception:
             pass
     widgets = segment_ui_widgets_2d(canvas_2d)
+    som_marks = build_som_ui_graph(widgets, sx=sx, sy=sy)
     q_toks = {
         t for t in re.findall(r"[a-z0-9_]+", str(instruction or "").lower())
         if t not in {"click", "press", "open", "select", "tap", "the", "a", "an", "on", "icon", "button"}
@@ -110,6 +245,7 @@ def ground_non_ax_canvas_step(
     best_sc = -1.0
     for idx, wd in enumerate(widgets):
         bx0, by0, bx1, by1 = wd["bbox"]
+        nbx0, nby0, nbx1, nby1 = bx0 * sx, by0 * sy, bx1 * sx, by1 * sy
         sc = 0.0
         matched_icon = None
         if atlas:
@@ -124,34 +260,38 @@ def ground_non_ax_canvas_step(
         for tk in toks:
             tx = float(tk.get("left", tk.get("x", 0))) + float(tk.get("width", tk.get("w", 0))) * 0.5
             ty = float(tk.get("top", tk.get("y", 0))) + float(tk.get("height", tk.get("h", 0))) * 0.5
-            if bx0 <= tx <= bx1 and by0 <= ty <= by1:
+            if nbx0 <= tx <= nbx1 and nby0 <= ty <= nby1:
                 ttoks = set(re.findall(r"[a-z0-9_]+", str(tk.get("text") or "").lower()))
                 ov = len(q_toks & ttoks)
                 if ov > 0:
                     sc += 1.5 * ov
         if sc > best_sc:
             best_sc = sc
+            nx, ny = round(wd["centroid"][0] * sx, 2), round(wd["centroid"][1] * sy, 2)
             best = {
                 "widget_idx": idx,
-                "bbox": wd["bbox"],
-                "centroid": wd["centroid"],
-                "x": wd["centroid"][0],
-                "y": wd["centroid"][1],
+                "bbox": [round(nbx0, 1), round(nby0, 1), round(nbx1, 1), round(nby1, 1)],
+                "centroid": [nx, ny],
+                "x": nx,
+                "y": ny,
                 "icon": matched_icon,
                 "score": round(sc, 4),
             }
     if (best is None or best_sc <= 0.0) and widgets and not atlas and not toks:
         salient_idx, salient_wd = max(enumerate(widgets), key=lambda kv: (kv[1]["area"], -kv[0]))
+        nx, ny = round(salient_wd["centroid"][0] * sx, 2), round(salient_wd["centroid"][1] * sy, 2)
+        bx0, by0, bx1, by1 = salient_wd["bbox"]
         return {
             "grounded": True,
             "mode": "canvas_layout_fallback",
             "widget_count": len(widgets),
+            "som_marks": som_marks,
             "target": {
                 "widget_idx": salient_idx,
-                "bbox": salient_wd["bbox"],
-                "centroid": salient_wd["centroid"],
-                "x": salient_wd["centroid"][0],
-                "y": salient_wd["centroid"][1],
+                "bbox": [round(bx0 * sx, 1), round(by0 * sy, 1), round(bx1 * sx, 1), round(by1 * sy, 1)],
+                "centroid": [nx, ny],
+                "x": nx,
+                "y": ny,
                 "area": salient_wd["area"],
                 "score": 0.5,
             },
@@ -161,6 +301,7 @@ def ground_non_ax_canvas_step(
         "grounded": best is not None and best_sc > 0.0,
         "mode": "non_ax_widget_segment" if (best is not None and best_sc > 0.0) else "non_ax_unmatched",
         "widget_count": len(widgets),
+        "som_marks": som_marks,
         "target": best if (best is not None and best_sc > 0.0) else None,
         "weights": 0,
     }

@@ -446,6 +446,28 @@ def compile_against_live_registry(goal: str, root: Any = None) -> tuple[
     # every other pending row is an inventory record.  One substring test, no id list.
     named_here = {cid: entry for cid, entry in rows.items()
                   if not is_verified_entry(entry) and cid and cid in str(goal or "")}
+    # A pending-promotion row whose *declared* contract is completely stated in
+    # the sentence (admitted=True and specific=True via capability_selection_retrieval_v1)
+    # is equally unambiguous across both front doors (`adm.solve` and `run_raw_goal`).
+    try:
+        from canonical.runtime import capability_selection_retrieval_v1 as _door_sel
+        for _pcid, _pentry in rows.items():
+            if _pcid in routable or _pcid in named_here or not isinstance(_pentry, Mapping):
+                continue
+            if not isinstance(_pentry.get("declared_action_template"), Mapping):
+                continue
+            _pa = _door_sel.admit(goal, _pcid, _pentry, base)
+            _req_in = set(_pa.get("required_inputs") or ()) if isinstance(_pa, Mapping) else set()
+            if (
+                isinstance(_pa, Mapping)
+                and _pa.get("admitted") is True
+                and _pa.get("specific") is True
+                and len(_req_in) >= 2
+                and not (_req_in <= {"input_path", "output_path", "result_path"})
+            ):
+                named_here[_pcid] = _pentry
+    except Exception:  # noqa: BLE001
+        pass
     admissible = goal_compiler._platform_admissible_registry({**routable, **named_here})
     # ASK WHAT CAN ANSWER BEFORE ASKING WHAT RANKS BEST.
     #

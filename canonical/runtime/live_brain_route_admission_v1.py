@@ -2751,8 +2751,11 @@ def row_chosen_by_words_explains_too_little(sentence: str, admission: Mapping[st
     """``(explained, unexplained)`` when the row must be refused before it starts, else ``None``."""
     if not entry or entry.get("request_word_coverage") == "required":
         return None  # the strict check owns that row
-    if str(admission.get("admission_basis") or "") == "EVERY_WORD_OF_THE_SENTENCE_READ_BY_TAUGHT_MEANINGS":
-        return None  # nothing is unexplained by construction
+    if str(admission.get("admission_basis") or "") in (
+        "EVERY_WORD_OF_THE_SENTENCE_READ_BY_TAUGHT_MEANINGS",
+        "DECLARED_INPUT_CONTRACT_FULLY_STATED_IN_GOAL",
+    ):
+        return None  # contract or taught meanings account for the route without lexical guessing
     if capability_id and str(capability_id) in str(sentence or ""):
         # "Run the <capability id>." states the row's identity; it was not guessed from shared words
         # (canonical/tests/test_a_provisional_pass_says_why_it_is_provisional_v1.py reaches every row so).

@@ -1497,6 +1497,38 @@ def repair_repository(
                                     break
                         except Exception:
                             pass
+                    # 3e-iv. Witness-call Observable Precondition Index (`observable_precondition_index_v1`)
+                    if rep_out.get("status") == "no_patch_found" and _t_sorted_ae:
+                        try:
+                            from canonical.swe_kernel.observable_precondition_index_v1 import (
+                                solve_by_observable_precondition as _opi_solve,
+                            )
+                            _opi_res = _opi_solve(
+                                root,
+                                _t_sorted_ae[:4],
+                                max_rounds=2,
+                                max_oracle_calls=24,
+                                timeout_s=15.0,
+                            )
+                            if isinstance(_opi_res, Mapping) and _opi_res.get("pass"):
+                                _opi_pf: Dict[str, str] = {}
+                                for _rel_o, _orig_b_o in _orig_snap_ae.items():
+                                    _cur_p_o = root / _rel_o
+                                    if _cur_p_o.is_file() and _cur_p_o.read_bytes() != _orig_b_o:
+                                        _opi_pf[_rel_o] = _cur_p_o.read_text(encoding="utf-8", errors="replace")
+                                if _opi_pf:
+                                    _first_o = next(iter(_opi_pf))
+                                    rep_out = {
+                                        "status": "repaired",
+                                        "patched_file": _first_o,
+                                        "patched_files": _opi_pf,
+                                        "repair_mode": "observable_precondition_index_v1",
+                                        "patched_source": _opi_pf[_first_o],
+                                        "candidates_tried": rep_out.get("candidates_tried", 0) + int(_opi_res.get("oracle_calls", 1)),
+                                        "elapsed_ms": rep_out.get("elapsed_ms", 0.0),
+                                    }
+                        except Exception:
+                            pass
                 except Exception:
                     pass
                 finally:
