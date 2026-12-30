@@ -1529,11 +1529,89 @@ def repair_repository(
                                     }
                         except Exception:
                             pass
+                    # 3e-v. Causal Differential Witness CEGIS (`causal_cegis_inventor_v1`)
+                    if rep_out.get("status") == "no_patch_found" and _t_sorted_ae and ranked_cands:
+                        try:
+                            from canonical.swe_kernel.causal_cegis_inventor_v1 import (
+                                synthesize_live_differential_witness_repairs as _cdw_repairs,
+                            )
+                            import os as _os_cdw, sys as _sys_cdw
+                            _cdw_cands, _cdw_n = _cdw_repairs(
+                                cow_root=root,
+                                pycache_dir=root / "__pycache__",
+                                py_exe=_sys_cdw.executable,
+                                py_env=dict(_os_cdw.environ),
+                                top_rel_files=list(ranked_cands[:4]),
+                                failing_tests=list(_t_sorted_ae[:3]),
+                                passing_tests=list(_t_sorted_ae[3:6]),
+                                timeout_sec=10.0,
+                            )
+                            for _cdw_map, _cdw_tag, _cdw_desc in _cdw_cands:
+                                if not isinstance(_cdw_map, Mapping) or not _cdw_map:
+                                    continue
+                                _cf_cdw = dict(ordered_files)
+                                _cf_cdw.update({str(k): str(v) for k, v in _cdw_map.items()})
+                                _chk_cdw = self.futamura.closed_loop_multifile_swe_repair(
+                                    _cf_cdw, expanded_tests, max_candidates_per_file=1
+                                )
+                                if _chk_cdw.get("status") == "already_passing":
+                                    _first_c = next(iter(_cdw_map))
+                                    rep_out = {
+                                        "status": "repaired",
+                                        "patched_file": str(_first_c),
+                                        "patched_files": {str(k): str(v) for k, v in _cdw_map.items()},
+                                        "repair_mode": f"causal_cegis_inventor_v1:{_cdw_tag}",
+                                        "patched_source": str(_cdw_map[_first_c]),
+                                        "candidates_tried": rep_out.get("candidates_tried", 0) + max(1, int(_cdw_n)),
+                                        "elapsed_ms": rep_out.get("elapsed_ms", 0.0),
+                                    }
+                                    break
+                        except Exception:
+                            pass
                 except Exception:
                     pass
                 finally:
                     for _rel_ae, _ob_ae in _orig_snap_ae.items():
                         (root / _rel_ae).write_bytes(_ob_ae)
+
+        # Verification Triad Gate: mutant falsification (`futamura_leapfrog_kernel_v1`) + constraint hold (`hold_a_constraint_v1`)
+        if isinstance(rep_out, dict) and rep_out.get("status") == "repaired":
+            try:
+                from canonical.runtime.futamura_leapfrog_kernel_v1 import (
+                    audit_patch_mutation_kill as _audit_mk,
+                )
+                from canonical.runtime.hold_a_constraint_v1 import (
+                    violations_vs_baseline as _hold_viol,
+                )
+                _pf_tri = str(rep_out.get("patched_file") or "")
+                _ps_tri = rep_out.get("patched_source")
+                _orig_tri = ordered_files.get(_pf_tri, "")
+                _triad_meta: Dict[str, Any] = {"constraint_violations": []}
+                if _pf_tri and _ps_tri is not None and _orig_tri and _pf_tri.endswith(".py"):
+                    _base_obs = {"files_nonempty": int(bool(_orig_tri.strip())), "syntax_ok": 1}
+                    try:
+                        compile(str(_ps_tri), _pf_tri, "exec")
+                        _syn_ok = 1
+                    except SyntaxError:
+                        _syn_ok = 0
+                    _now_obs = {"files_nonempty": int(bool(str(_ps_tri).strip())), "syntax_ok": _syn_ok}
+                    _triad_meta["constraint_violations"] = list(_hold_viol(_base_obs, _now_obs))
+                    def _tri_oracle(cand_src: str, _fn: str = _pf_tri) -> bool:
+                        _cf_m = dict(ordered_files)
+                        _cf_m[_fn] = cand_src
+                        _res_m = self.futamura.closed_loop_multifile_swe_repair(
+                            _cf_m, expanded_tests, max_candidates_per_file=1
+                        )
+                        return _res_m.get("status") == "already_passing"
+                    _mk = _audit_mk(_orig_tri, str(_ps_tri), _tri_oracle, max_mutants=6)
+                    _triad_meta["mutation_audit"] = {
+                        "mutants_tested": _mk.get("mutants_tested", 0),
+                        "mutants_killed": _mk.get("mutants_killed", 0),
+                        "mutation_score": _mk.get("mutation_score", 1.0),
+                    }
+                rep_out["verification_triad"] = _triad_meta
+            except Exception:
+                pass
 
         # Persist verified patch(es) to disk when caller requests `apply=True`
         if apply and isinstance(rep_out, dict) and rep_out.get("status") == "repaired":

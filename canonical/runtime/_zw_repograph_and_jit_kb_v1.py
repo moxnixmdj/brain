@@ -1778,6 +1778,8 @@ class InstantJITKnowledgeEngine:
         victims: Sequence[Mapping[str, Any]] = (),
         archive: Sequence[Mapping[str, Any]] = (),
         language: str = "python",
+        scope: str = "global",
+        error_trigger: str = "",
     ) -> dict[str, Any]:
         """Admission-gated continual code skill crystallization (`lesson_admission_gate_v1`).
 
@@ -1834,10 +1836,23 @@ class InstantJITKnowledgeEngine:
             domain,
             intent,
             [f"gate_admitted:{before_snippet[:48]}->{after_snippet[:48]}"],
-            f"LessonAdmissionGate(ADMIT, held_out={len(v_list)}, depth_collapse={_depth_collapse:.1f})",
+            f"LessonAdmissionGate(ADMIT, held_out={len(v_list)}, depth_collapse={_depth_collapse:.1f}, scope={scope})",
             verified=True,
         )
-        return {"admitted": True, "verdict": "ADMIT", "gate": gate, "depth_collapse": _depth_collapse, "recorded": rec, "weights": 0}
+        _evo_res = None
+        try:
+            _wkb = getattr(self, "world_kb", None)
+            if _wkb is not None and hasattr(_wkb, "evo_skills"):
+                _evo_res = _wkb.evo_skills.add_skill_version(
+                    f"{domain}:{intent}",
+                    f"{before_snippet.strip()} => {after_snippet.strip()}",
+                    scope=scope,
+                    error_trigger=error_trigger,
+                    verified=True,
+                )
+        except Exception:
+            _evo_res = None
+        return {"admitted": True, "verdict": "ADMIT", "gate": gate, "depth_collapse": _depth_collapse, "recorded": rec, "evograph": _evo_res, "weights": 0}
 
     def ingest_csr_knowledge_pack(
         self,

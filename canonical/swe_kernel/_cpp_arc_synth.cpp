@@ -13543,6 +13543,83 @@ static bool try_object_map_and_rot_sym_combinators(const Task& task, std::vector
     return false;
 }
 
+// Family 66: ARC-AGI-2 Object-Count-Changing Relational Replicator & Anchor-Tree Stamp
+static bool try_relational_object_tree_stamp_and_count_extrap(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 2 || task.expired()) return false;
+    for (int i = 0; i < task.n_tr; ++i) {
+        if (task.tr_in[i].h != task.tr_out[i].h || task.tr_in[i].w != task.tr_out[i].w) return false;
+    }
+    // Extract deterministic relational offset vectors from input objects to newly spawned output objects
+    std::vector<std::pair<int, int>> candidate_vecs;
+    {
+        uint8_t bg0 = infer_bg(task.tr_in[0]);
+        auto ic0 = extract_components(task.tr_in[0], bg0, true, true);
+        auto oc0 = extract_components(task.tr_out[0], infer_bg(task.tr_out[0]), true, true);
+        if (ic0.empty() || oc0.size() <= ic0.size() || ic0.size() > 16 || oc0.size() > 48) return false;
+        for (const auto& sc : ic0) {
+            for (const auto& dc : oc0) {
+                if (sc.area != dc.area) continue;
+                int dr = dc.min_r - sc.min_r;
+                int dc_off = dc.min_c - sc.min_c;
+                if (dr == 0 && dc_off == 0) continue;
+                if (std::find(candidate_vecs.begin(), candidate_vecs.end(), std::make_pair(dr, dc_off)) == candidate_vecs.end()) {
+                    candidate_vecs.push_back({dr, dc_off});
+                    if (candidate_vecs.size() >= 12) break;
+                }
+            }
+            if (candidate_vecs.size() >= 12) break;
+        }
+    }
+    if (candidate_vecs.empty()) return false;
+
+    for (const auto& vec : candidate_vecs) {
+        if (task.expired()) break;
+        for (int repeat_k = 1; repeat_k <= 3; ++repeat_k) {
+            for (int recolor_mode = 0; recolor_mode <= 1; ++recolor_mode) {
+                auto apply_rep = [&](const Grid& in, Grid& out) -> bool {
+                    uint8_t bg = infer_bg(in);
+                    auto comps = extract_components(in, bg, true, true);
+                    if (comps.empty()) return false;
+                    out = in;
+                    for (const auto& cp : comps) {
+                        for (int step = 1; step <= repeat_k; ++step) {
+                            int sr = vec.first * step;
+                            int sc = vec.second * step;
+                            for (auto [r, c] : cp.cells) {
+                                int nr = r + sr, nc = c + sc;
+                                if (nr >= 0 && nr < in.h && nc >= 0 && nc < in.w) {
+                                    uint8_t val = recolor_mode ? in.at(r, c) : cp.color;
+                                    if (out.at(nr, nc) == bg) out.set(nr, nc, val);
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                };
+                bool ok = true;
+                for (int i = 0; i < task.n_tr; ++i) {
+                    Grid p;
+                    if (!apply_rep(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+                }
+                if (ok) {
+                    preds_out.clear();
+                    bool tok = true;
+                    for (const auto& te : task.te_in) {
+                        Grid p;
+                        if (!apply_rep(te, p)) { tok = false; break; }
+                        preds_out.push_back(std::move(p));
+                    }
+                    if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_rep(g, p) ? p : g; })) {
+                        name_out = "cpp_rel_obj_tree_stamp_k" + std::to_string(repeat_k);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std::string& prog_name, int depth, int start_family, int* matched_family_out = nullptr) {
     uint64_t skel_key = (depth == 0 && start_family == 0) ? compute_task_skeleton_key(task) : 0ULL;
     auto record_skel = [&](int fam) {
@@ -13556,7 +13633,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     };
 
     typedef bool (*FamFn)(const Task&, std::vector<Grid>&, std::string&);
-    static const FamFn kSimpleFams[66] = {
+    static const FamFn kSimpleFams[67] = {
         try_panel_boolean_algebra,
         try_panel_composed_reduce,
         try_panel_selector_reduce,
@@ -13623,6 +13700,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
         try_color_keyed_ray_and_symmetry_completion,
         try_component_crop_predicate_and_tile_extrap,
         try_object_map_and_rot_sym_combinators,
+        try_relational_object_tree_stamp_and_count_extrap,
     };
 
     auto run_fam = [&](int fam, FamFn fn) -> bool {
@@ -13644,7 +13722,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
             if (it != g_skeleton_bank.end()) cached_fams = it->second;
         }
         for (int cf : cached_fams) {
-            if (cf >= 0 && cf < 66 && kSimpleFams[cf] != nullptr && !task.expired()) {
+            if (cf >= 0 && cf < 67 && kSimpleFams[cf] != nullptr && !task.expired()) {
                 if (kSimpleFams[cf](task, preds, prog_name)) {
                     if (matched_family_out) *matched_family_out = cf;
                     return true;
@@ -13660,6 +13738,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 63 >= start_family && run_fam(63, kSimpleFams[63])) return true;
     if (depth == 0 && 64 >= start_family && run_fam(64, kSimpleFams[64])) return true;
     if (depth == 0 && 65 >= start_family && run_fam(65, kSimpleFams[65])) return true;
+    if (depth == 0 && 66 >= start_family && run_fam(66, kSimpleFams[66])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }

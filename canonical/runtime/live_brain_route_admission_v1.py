@@ -6288,10 +6288,12 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
             not _rk
             and _scratch_py_paths
             and not request.get("repo_root")
+            and "contract_checks" not in request
             and "observed_effect_errors" not in result
             and _re_sc.search(r"\b(?:fix|repair|bug|broken|failing|pass)\b", _goal_sc, _re_sc.I)
             and not _re_sc.search(r"\b(?:explain|read|delete|remove|compress)\b", _goal_sc, _re_sc.I)
             and not _re_sc.search(r"\b(?:git\s+commit|commit\b.*\bmessage)\b", _goal_sc, _re_sc.I)
+            and not _re_sc.search(r"\b(?:write|save)\s+the\s+(?:repair\s+)?report\s+to\b", _goal_sc, _re_sc.I)
         ):
             _cand_f_sc = (ROOT / _scratch_py_paths[0]).resolve()
             _cand_pkg = _cand_f_sc.parent

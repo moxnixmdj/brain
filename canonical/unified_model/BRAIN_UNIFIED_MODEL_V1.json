@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "5f396d455a459b90ff36bc063a659110ad7711abd9938919908826afdd207dbc"
+  "value": "b81e60ec44905068e7530562280b9b0467405d48d822968b7dbfe7a3ebd8e242"
  },
  "engines": [
   {
@@ -85861,7 +85861,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/eval/external_frontier_harness_runner_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "39b047aee54f76e9de8d071aeabeb88bf8f5c01b3f18c811a8d16e8cac697e65",
+   "sha256": "a01db2acd41b92093e6ed345840edb5cae849079d99a186a928062eaa53537c4",
    "summary": "Phase O6: Reproducible External Frontier Benchmark Harness Runner (`0 re.`, `0` weights).",
    "triggers": [
     "external",
@@ -86056,7 +86056,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_repograph_and_jit_kb_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "7f3ea356259ab039910f9220db769d0b50c1297455da98b3e7db49db9d105838",
+   "sha256": "e5ac5a6e89f4bd5cb49a40d60427de1bf532ddf4c2465bd3e117e24117a918a7",
    "summary": "Zero-Weight RepoGraph Ego-Slicer & Instant JIT Knowledge/Macro Compiler (V1).",
    "triggers": [
     "repograph",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "13ed6c2acf85b8ba85086da5151eb704556b67bc256a806095eae0eddfa09918"
+  "source_tree_digest": "502de493ffb75d5ac96f02da350ba85fa7e2436479647d9591e70162843a28dd"
  },
  "research_index": [
   {
@@ -358179,10 +358179,10 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/_zw_cua_steplearn_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 2,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_cua_steplearn_v1.py",
-   "sha256": "5e366dec028985d70a64539bc372d0f3680eaf5f41d9a048d065b15d0f324f2b",
+   "sha256": "be392e30ba6af3138fa02c098884c2ac54685b9bdf4fb4d2f9921cb0e747bbe7",
    "summary": "Iter AD Slice 3: Non-AX Visual Widget Segmentation, CoAct-1 Code-First CUA + StepLearn,",
    "symbol_count": 9,
    "symbols": [
@@ -358714,7 +358714,7 @@
    "imported_by_count": 28,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "dc90471ac3d8fbe691f406ad3034f0b2d4a21e34d5f644fbbc0ef55e714315dc",
+   "sha256": "70d18e5bd1febd5d5c752bf7d239b54c7f6a8cef8f6d307361234bfde53ddf02",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 139,
    "symbols": [
@@ -358792,7 +358792,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_repo_repair_v1.py",
-   "sha256": "16f19d876cd3979be6bd8b88a9d957e368d0eda488fbfaf96cd68afe90fb872e",
+   "sha256": "99f3b0e389c35456ec8b1061ca3f9571eec36e7c17dc8f7f184bbab31f52c1a6",
    "summary": "Extracted `repair_repository` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 1,
    "symbols": [
@@ -358817,7 +358817,7 @@
    "imported_by_count": 16,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_repograph_and_jit_kb_v1.py",
-   "sha256": "7f3ea356259ab039910f9220db769d0b50c1297455da98b3e7db49db9d105838",
+   "sha256": "e5ac5a6e89f4bd5cb49a40d60427de1bf532ddf4c2465bd3e117e24117a918a7",
    "summary": "Zero-Weight RepoGraph Ego-Slicer & Instant JIT Knowledge/Macro Compiler (V1).",
    "symbol_count": 15,
    "symbols": [
@@ -359055,10 +359055,11 @@
    "imported_by_count": 22,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_world_kb.py",
-   "sha256": "01a52571f822d6fbb90bebf4ddfc4f53bb89b142d8adf3b23e2ff4eec53e60ca",
+   "sha256": "2f3b7cf44ffed27afdef81a942ffa6f65a3c99b00d7f784f995335d7d66fc114",
    "summary": "Compact, lossless, zero-weight structured Scientific & World Knowledge Bank.",
-   "symbol_count": 10,
+   "symbol_count": 11,
    "symbols": [
+    "EvoGraphSkillBank",
     "OpenAI4SScienceLedger",
     "ReMeFSIndex",
     "SkillGraphResolver",
@@ -359075,6 +359076,7 @@
     "compact": 1,
     "compute_scientific_law": 1,
     "electron_configuration_for_z": 1,
+    "evographskillbank": 1,
     "get_default_world_kb": 1,
     "kb": 1,
     "knowledge": 1,
@@ -380666,7 +380668,7 @@
    "imported_by_count": 36,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/declared_input_derivation_v1.py",
-   "sha256": "0813cc961b1e2d839285c2f019c8feb50dd8f6ae443efbcb1bc431a734cf2753",
+   "sha256": "79020d48ca5cd036503d20c7256a950b40bb52817c7b7e174e686cd98d5b9663",
    "summary": "Declared input derivation -- bind human sentences to typed capability contracts.",
    "symbol_count": 23,
    "symbols": [
@@ -389306,7 +389308,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/futamura_leapfrog_kernel_v1.py",
-   "imported_by_count": 27,
+   "imported_by_count": 28,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
    "sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4",
@@ -391311,7 +391313,7 @@
    "imported_by_count": 47,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/goal_front_compiler_v1.py",
-   "sha256": "7ad424ffbfe2353f71bf26070a3d3c6a5d3aeff8489c14083ead059cd8dee603",
+   "sha256": "7bfede580401878f6483224d302b0f6bac35afc2ed73e6dcadc850abb60cb2bf",
    "summary": "One mouth for every bound capability: a front layer on the byte-pinned goal compiler.",
    "symbol_count": 91,
    "symbols": [
@@ -397032,7 +397034,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/hold_a_constraint_v1.py",
-   "imported_by_count": 5,
+   "imported_by_count": 6,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/hold_a_constraint_v1.py",
    "sha256": "5dbee82a00eaad66f3ccdc9b2acc679f1fbf13f12dfcb2ad99f739ab592b6ff5",
@@ -399663,7 +399665,7 @@
    "imported_by_count": 198,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/live_brain_route_admission_v1.py",
-   "sha256": "7d4964392d47f50e3821f5d8a88b9ff793eb80a3bec5fac5d42b79c3c55856ad",
+   "sha256": "2c310910a797eca53e8b54b117c65bd2fec62a51770c1b343f0cae700f418e7d",
    "summary": "Fail-closed route admission in front of the live Brain.",
    "symbol_count": 137,
    "symbols": [
@@ -439247,7 +439249,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "source:canonical/runtime/unified_zero_weight_core_v1.py",
-   "imported_by_count": 117,
+   "imported_by_count": 118,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "sha256": "0f765df76a5a54b2a677048aa1445e17fb7fa36072d80b1fef7925cfe6eadfab",
@@ -447777,12 +447779,12 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/cpp_egraph_ppr_v1.py",
-   "imported_by_count": 5,
+   "imported_by_count": 6,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cpp_egraph_ppr_v1.py",
-   "sha256": "22d2d820b66f0d8a248a5735bb48d8851a4594f6ab5d898c6d62f50a776e43e0",
+   "sha256": "be844f349d1318e8c5d87cdbde368165c77b859a0fca6d9171b57f3822b5a220",
    "summary": "Python ctypes bridge for `_cpp_egraph_ppr.so` (`0` weights).",
-   "symbol_count": 9,
+   "symbol_count": 10,
    "symbols": [
     "_get_lib",
     "cpp_delta_egraph_saturate",
@@ -447792,7 +447794,8 @@
     "cpp_plotkin_lgg",
     "cpp_ppr_available",
     "cpp_ppr_retrieve",
-    "cpp_ruler_infer_rules"
+    "cpp_ruler_infer_rules",
+    "cpp_segment_ui_widgets_2d"
    ],
    "terms": {
     "bridge": 1,
@@ -447806,6 +447809,7 @@
     "cpp_ppr_available": 1,
     "cpp_ppr_retrieve": 1,
     "cpp_ruler_infer_rules": 1,
+    "cpp_segment_ui_widgets_2d": 1,
     "ctypes": 1,
     "egraph": 1,
     "get_lib": 1,
@@ -455210,7 +455214,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/slotted_versioned_egraph_v1.py",
-   "imported_by_count": 8,
+   "imported_by_count": 9,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/slotted_versioned_egraph_v1.py",
    "sha256": "437fbe7e119ddc244da2a59e9c987acaa2669ea414532a928d9b89ca78698c2b",

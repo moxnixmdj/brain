@@ -247,7 +247,14 @@ class StructuredWorldKB:
         self.error_counts: Dict[str, int] = {}
         self.negative_memory: List[Dict[str, Any]] = []
         self.quarantined: List[Dict[str, Any]] = []
+        self._evo_skills: Optional[Any] = None
         self._seed_builtin()
+
+    @property
+    def evo_skills(self) -> "EvoGraphSkillBank":
+        if self._evo_skills is None:
+            self._evo_skills = EvoGraphSkillBank()
+        return self._evo_skills
 
     def _norm(self, s: str) -> str:
         from canonical.runtime._zw_accel import slugify_ident
@@ -2934,5 +2941,153 @@ class SkillGraphResolver:
             ]
             out.append({"name": erow[0], "kind": erow[1], "summary": erow[2], "pass": pno, "attrs": attrs, "edges": edges})
         return {"hits": out, "weights": 0}
+
+
+class EvoGraphSkillBank:
+    """Zero-weight EvoGraph (arXiv:2612.28888) + CODESKILL (arXiv:2605.25430v2) + Ruler compaction.
+
+    - Scoped anchoring (`scope`): prevents cross-repo/cross-domain skill contamination.
+    - Evolution History Graph: immutable versioned nodes with `derived_from` / `merges` edges.
+    - Event-driven error triggers: direct lookup from failing command/traceback signature -> exact fix rule.
+    - Algebraic `add / merge / drop` compaction via `cpp_egraph_canon` / `cpp_ruler_infer_rules`.
+    """
+
+    def __init__(self) -> None:
+        self._nodes: Dict[str, Dict[str, Any]] = {}
+        self._active_by_key: Dict[Tuple[str, str], str] = {}  # (scope, skill_key) -> version_id
+        self._error_triggers: Dict[Tuple[str, str], List[str]] = {}  # (scope, error_sig) -> [version_id]
+        self._workflow_counts: Dict[Tuple[str, Tuple[str, ...]], int] = {}
+
+    @staticmethod
+    def _norm_scope(scope: str) -> str:
+        s = str(scope or "global").strip().lower()
+        return s or "global"
+
+    @staticmethod
+    def _norm_err(err_sig: str) -> str:
+        import re as _re_eg
+        return _re_eg.sub(r"\b(?:0x[0-9a-f]+|\d+|line \d+)\b", "#", str(err_sig or "").strip().lower())[:160]
+
+    def add_skill_version(
+        self,
+        skill_key: str,
+        body: str,
+        *,
+        scope: str = "global",
+        error_trigger: str = "",
+        parent_version_id: Optional[str] = None,
+        verified: bool = True,
+    ) -> Dict[str, Any]:
+        import hashlib as _hl_eg
+
+        sc = self._norm_scope(scope)
+        key = str(skill_key or "").strip()
+        txt = str(body or "").strip()
+        if not key or not txt or not verified:
+            return {"added": False, "reason": "INVALID_OR_UNVERIFIED", "weights": 0}
+        prev_vid = parent_version_id or self._active_by_key.get((sc, key))
+        vid = _hl_eg.sha256(f"{sc}|{key}|{txt}|{prev_vid or ''}".encode("utf-8")).hexdigest()[:16]
+        node = {
+            "version_id": vid,
+            "scope": sc,
+            "skill_key": key,
+            "body": txt,
+            "error_trigger": self._norm_err(error_trigger) if error_trigger else "",
+            "derived_from": prev_vid,
+            "active": True,
+        }
+        if prev_vid and prev_vid in self._nodes:
+            self._nodes[prev_vid]["active"] = False
+        self._nodes[vid] = node
+        self._active_by_key[(sc, key)] = vid
+        if node["error_trigger"]:
+            trig_list = self._error_triggers.setdefault((sc, node["error_trigger"]), [])
+            if vid not in trig_list:
+                trig_list.append(vid)
+        return {"added": True, "version_id": vid, "scope": sc, "derived_from": prev_vid, "weights": 0}
+
+    def resolve_scoped(self, skill_key: str, *, scope: str = "global", fallback_global: bool = True) -> Optional[Dict[str, Any]]:
+        sc = self._norm_scope(scope)
+        vid = self._active_by_key.get((sc, str(skill_key or "").strip()))
+        if vid is None and fallback_global and sc != "global":
+            vid = self._active_by_key.get(("global", str(skill_key or "").strip()))
+        return dict(self._nodes[vid]) if vid and vid in self._nodes else None
+
+    def match_error_triggers(self, error_output: str, *, scope: str = "global") -> List[Dict[str, Any]]:
+        sc = self._norm_scope(scope)
+        sig = self._norm_err(error_output)
+        out: List[Dict[str, Any]] = []
+        for check_sc in ([sc, "global"] if sc != "global" else ["global"]):
+            for (tsc, tsig), vids in self._error_triggers.items():
+                if tsc != check_sc or not tsig:
+                    continue
+                if tsig in sig or sig in tsig:
+                    for vid in vids:
+                        nd = self._nodes.get(vid)
+                        if nd and nd.get("active"):
+                            out.append(dict(nd))
+        return out
+
+    def compact_skill_bank(self, *, scope: Optional[str] = None) -> Dict[str, Any]:
+        """CODESKILL + Ruler deterministic `add / merge / drop` compaction over active nodes."""
+        dropped = 0
+        merged_rules: List[Dict[str, Any]] = []
+        seen_bodies: Dict[Tuple[str, str], str] = {}
+        exprs: List[str] = []
+        for (sc, key), vid in list(self._active_by_key.items()):
+            if scope is not None and sc != self._norm_scope(scope):
+                continue
+            nd = self._nodes.get(vid)
+            if not nd:
+                continue
+            canon_body = " ".join(nd["body"].split())
+            if (sc, canon_body) in seen_bodies:
+                nd["active"] = False
+                del self._active_by_key[(sc, key)]
+                dropped += 1
+            else:
+                seen_bodies[(sc, canon_body)] = vid
+                if "=>" in canon_body or "=" in canon_body:
+                    exprs.append(canon_body)
+        if len(exprs) >= 2:
+            try:
+                from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_ruler_infer_rules
+                rr = cpp_ruler_infer_rules(exprs[:16], max_depth=2, max_rules=8)
+                if isinstance(rr, Mapping):
+                    merged_rules = list(rr.get("rules") or ())
+            except Exception:
+                pass
+        return {
+            "active_count": sum(1 for n in self._nodes.values() if n.get("active")),
+            "total_history_nodes": len(self._nodes),
+            "dropped_redundant": dropped,
+            "compacted_rules": merged_rules,
+            "weights": 0,
+        }
+
+    def record_and_specialize_workflow(
+        self,
+        scope: str,
+        steps: Sequence[str],
+        *,
+        min_observations: int = 2,
+    ) -> Optional[Dict[str, Any]]:
+        """Futamura partial-evaluation specialization once a verified chain repeats >=2 times."""
+        sc = self._norm_scope(scope)
+        chain = tuple(str(s) for s in steps if str(s).strip())
+        if len(chain) < 2:
+            return None
+        cnt = self._workflow_counts.get((sc, chain), 0) + 1
+        self._workflow_counts[(sc, chain)] = cnt
+        if cnt >= max(2, int(min_observations)):
+            spec_key = f"specialized::{'->'.join(chain[:4])}"
+            return self.add_skill_version(
+                spec_key,
+                " ; ".join(chain),
+                scope=sc,
+                verified=True,
+            )
+        return None
+
 
 

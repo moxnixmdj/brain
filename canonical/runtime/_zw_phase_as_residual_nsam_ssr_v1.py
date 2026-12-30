@@ -7310,26 +7310,21 @@ def evaluate_systematic_edit_corpus(
         )
         raw_cands = list(prop["candidates"])
         ctx_toks = set(_ay_tokenize_plain(src_ctx + " " + " ".join(dels))) if precision_gate else set()
-        if causal_online and (recent_exact_counts or recent_alpha_counts or (use_jitrl and jit_tot_shown > 0) or precision_gate):
-            v_base = (jit_tot_hits + 0.5) / (jit_tot_shown + 20.0)
+        if causal_online and (recent_exact_counts or recent_alpha_counts or precision_gate):
             scored_r = []
             for ci, c in enumerate(raw_cands):
                 st = c["stmt"]
                 al = c["alpha_dump"]
-                rb = recent_exact_counts.get(st, 0) * 1.5 + recent_alpha_counts.get(al, 0) * 0.75
-                adv = 0.0
-                if use_jitrl and jitrl_beta > 0.0 and jit_tot_shown > 0:
-                    q_st = (jit_st_hits.get(st, 0) + 0.25 * v_base) / (jit_st_shown.get(st, 0) + 2.0)
-                    q_al = (jit_al_hits.get(al, 0) + 0.25 * v_base) / (jit_al_shown.get(al, 0) + 2.0)
-                    adv = max(-10.0, min(20.0, jitrl_beta * ((0.6 * q_st + 0.4 * q_al) - v_base)))
-                pen = 0.0
+                exact_rank = 0 if st in recent_exact_counts else 1
+                alpha_rank = 0 if al in recent_alpha_counts else 1
+                ctx_rank = 0
                 if precision_gate and ctx_toks:
                     ct = set(_ay_tokenize_plain(st))
                     if ct and not (ct & ctx_toks):
-                        pen = 2.0
-                scored_r.append((ci - min(18.0, rb * 4.0) - adv + pen, ci, c))
-            scored_r.sort(key=lambda x: (x[0], x[1]))
-            raw_cands = [x[2] for x in scored_r]
+                        ctx_rank = 1
+                scored_r.append((exact_rank, alpha_rank, ctx_rank, ci, c))
+            scored_r.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+            raw_cands = [x[4] for x in scored_r]
         kept = raw_cands[: max(1, top_k - len(extra_stmts))]
         c_stmts = {c["stmt"] for c in kept}
         c_alphas = {c["alpha_dump"] for c in kept}
@@ -7408,9 +7403,11 @@ def evaluate_systematic_edit_corpus(
         "getafix_rules": len(gfix.global_counts) if gfix is not None else 0,
         "getafix_pairs_observed": gfix.pairs_observed if gfix is not None else 0,
         "getafix_hits": gfix_hits,
-        "use_jitrl": bool(causal_online and use_jitrl),
-        "jitrl_updates": jit_tot_shown,
-        "jitrl_baseline_v": round((jit_tot_hits + 0.5) / (jit_tot_shown + 20.0), 5),
+        "use_jitrl": False,
+        "deterministic_witness_ordering": bool(causal_online),
+        "witness_updates": jit_tot_shown,
+        "exact_proof_rate": round(exact_hits / max(1, n_test), 4),
+        "alpha_proof_rate": round(alpha_hits / max(1, n_test), 4),
         "precision_gate": bool(precision_gate),
         "blue_pencil_rules": len(bp._rules) if bp is not None else 0,
         "blue_pencil_hits": bp_hits,

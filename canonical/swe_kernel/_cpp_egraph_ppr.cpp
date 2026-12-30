@@ -1193,6 +1193,97 @@ static std::string run_ruler_infer_rules(const std::string& payload, int max_dep
     return os.str();
 }
 
+static std::string run_segment_ui_widgets_2d(const std::string& payload, int min_w, int min_h) {
+    // Format: rows separated by '\n', cells separated by '\t' (string tokens)
+    std::vector<std::vector<std::string>> grid;
+    std::unordered_map<std::string, int> counts;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        if (nl > pos) {
+            std::vector<std::string> row;
+            size_t cpos = pos;
+            while (cpos <= nl) {
+                size_t tab = payload.find('\t', cpos);
+                if (tab == std::string::npos || tab > nl) tab = nl;
+                std::string tok = payload.substr(cpos, tab - cpos);
+                counts[tok]++;
+                row.push_back(std::move(tok));
+                if (tab == nl) break;
+                cpos = tab + 1;
+            }
+            if (!row.empty()) grid.push_back(std::move(row));
+        }
+        if (nl == payload.size()) break;
+        pos = nl + 1;
+    }
+    int h = (int)grid.size();
+    int w = h > 0 ? (int)grid[0].size() : 0;
+    if (h == 0 || w == 0) return "[]";
+    for (const auto& r : grid) {
+        if ((int)r.size() != w) return "[]";
+    }
+    std::string bg;
+    int bg_cnt = -1;
+    for (const auto& kv : counts) {
+        if (kv.second > bg_cnt) { bg_cnt = kv.second; bg = kv.first; }
+    }
+    std::vector<uint8_t> vis((size_t)h * (size_t)w, 0);
+    struct WidgetBox { int x0, y0, x1, y1, area; double cx, cy; };
+    std::vector<WidgetBox> out;
+    std::vector<std::pair<int, int>> stack;
+    for (int sr = 0; sr < h; ++sr) {
+        for (int sc = 0; sc < w; ++sc) {
+            size_t sidx = (size_t)sr * (size_t)w + (size_t)sc;
+            if (vis[sidx] || grid[sr][sc] == bg) continue;
+            vis[sidx] = 1;
+            stack.clear();
+            stack.push_back({sr, sc});
+            int r0 = sr, r1 = sr, c0 = sc, c1 = sc, area = 0;
+            while (!stack.empty()) {
+                auto [r, c] = stack.back();
+                stack.pop_back();
+                ++area;
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        int nr = r + dr, nc = c + dc;
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                            size_t nidx = (size_t)nr * (size_t)w + (size_t)nc;
+                            if (!vis[nidx] && grid[nr][nc] != bg) {
+                                vis[nidx] = 1;
+                                stack.push_back({nr, nc});
+                            }
+                        }
+                    }
+                }
+            }
+            int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+            if (bw >= min_w && bh >= min_h) {
+                out.push_back({c0, r0, c1 + 1, r1 + 1, area, (c0 + c1 + 1) * 0.5, (r0 + r1 + 1) * 0.5});
+            }
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const WidgetBox& a, const WidgetBox& b) {
+        return a.y0 != b.y0 ? a.y0 < b.y0 : a.x0 < b.x0;
+    });
+    std::ostringstream os;
+    os << "[";
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"bbox\":[" << out[i].x0 << "," << out[i].y0 << "," << out[i].x1 << "," << out[i].y1 << "]"
+           << ",\"centroid\":[" << out[i].cx << "," << out[i].cy << "]"
+           << ",\"width\":" << (out[i].x1 - out[i].x0)
+           << ",\"height\":" << (out[i].y1 - out[i].y0)
+           << ",\"area\":" << out[i].area << "}";
+    }
+    os << "]";
+    return os.str();
+}
+
 thread_local std::string g_last_result;
 
 }  // namespace
@@ -1238,6 +1329,11 @@ const char* cpp_delta_egraph_saturate(const char* payload, int max_iters, int ma
 
 const char* cpp_ruler_infer_rules(const char* payload, int max_depth, int max_rules) {
     g_last_result = run_ruler_infer_rules(payload ? std::string(payload) : std::string(), max_depth, max_rules);
+    return g_last_result.c_str();
+}
+
+const char* cpp_segment_ui_widgets_2d(const char* payload, int min_w, int min_h) {
+    g_last_result = run_segment_ui_widgets_2d(payload ? std::string(payload) : std::string(), min_w, min_h);
     return g_last_result.c_str();
 }
 

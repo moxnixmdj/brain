@@ -17,11 +17,19 @@ def segment_ui_widgets_2d(
     min_h: int = 2,
     bg: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
-    """Deterministic 2D connected-component UI widget / icon extractor (`0` neural weights)."""
+    """Deterministic 2D connected-component UI widget / icon extractor (C++17 fast path, `0` weights)."""
     h = len(canvas_2d)
     w = len(canvas_2d[0]) if h else 0
     if h == 0 or w == 0:
         return []
+    if bg is None:
+        try:
+            from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_segment_ui_widgets_2d
+            c_res = cpp_segment_ui_widgets_2d(canvas_2d, min_w=min_w, min_h=min_h)
+            if c_res is not None:
+                return c_res
+        except Exception:
+            pass
     if bg is None:
         counts: Dict[str, int] = {}
         for r in range(h):
@@ -237,10 +245,63 @@ def ground_non_ax_canvas_step(
             pass
     widgets = segment_ui_widgets_2d(canvas_2d)
     som_marks = build_som_ui_graph(widgets, sx=sx, sy=sy)
+    canvas_h = len(canvas_2d)
+    canvas_w = len(canvas_2d[0]) if canvas_h else 0
+
+    def _classify_crop_colors(crop: Sequence[Sequence[Any]]) -> set[str]:
+        cols: set[str] = set()
+        for row in crop:
+            for px in row:
+                s = str(px).strip()
+                r = g_c = b = None
+                if isinstance(px, (tuple, list)) and len(px) >= 3:
+                    r, g_c, b = int(px[0]), int(px[1]), int(px[2])
+                elif len(s) == 3 and s.isdigit() and all(ch <= "7" for ch in s):
+                    r, g_c, b = int(s[0]) * 36, int(s[1]) * 36, int(s[2]) * 36
+                elif s.startswith("#") and len(s) == 7:
+                    try:
+                        r, g_c, b = int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16)
+                    except ValueError:
+                        r = None
+                elif s.startswith("rgb(") and s.endswith(")"):
+                    parts = [p.strip() for p in s[4:-1].split(",")]
+                    if len(parts) >= 3:
+                        try:
+                            r, g_c, b = int(parts[0]), int(parts[1]), int(parts[2])
+                        except ValueError:
+                            r = None
+                if r is None:
+                    continue
+                if r >= 170 and g_c < 110 and b < 110:
+                    cols.add("red")
+                elif g_c >= 160 and r < 120 and b < 120:
+                    cols.add("green")
+                elif b >= 160 and r < 120 and g_c < 160:
+                    cols.add("blue")
+                elif r >= 180 and g_c >= 180 and b < 110:
+                    cols.add("yellow")
+                elif r >= 180 and 90 <= g_c <= 175 and b < 90:
+                    cols.add("orange")
+                elif r >= 140 and b >= 140 and g_c < 110:
+                    cols.add("purple")
+                elif g_c >= 160 and b >= 160 and r < 110:
+                    cols.add("cyan")
+                elif r >= 220 and g_c >= 220 and b >= 220:
+                    cols.add("white")
+                elif r <= 45 and g_c <= 45 and b <= 45:
+                    cols.add("black")
+                elif abs(r - g_c) <= 25 and abs(g_c - b) <= 25:
+                    cols.update(("gray", "grey"))
+        return cols
+
+    _COLOR_WORDS = {"red", "green", "blue", "yellow", "orange", "purple", "cyan", "white", "black", "gray", "grey"}
+    _POS_WORDS = {"top", "bottom", "left", "right", "center"}
     q_toks = {
         t for t in re.findall(r"[a-z0-9_]+", str(instruction or "").lower())
         if t not in {"click", "press", "open", "select", "tap", "the", "a", "an", "on", "icon", "button"}
     }
+    q_colors = q_toks & _COLOR_WORDS
+    q_pos = q_toks & _POS_WORDS
     best: Optional[Dict[str, Any]] = None
     best_sc = -1.0
     for idx, wd in enumerate(widgets):
@@ -265,6 +326,23 @@ def ground_non_ax_canvas_step(
                 ov = len(q_toks & ttoks)
                 if ov > 0:
                     sc += 1.5 * ov
+        if q_colors:
+            w_colors = _classify_crop_colors(wd["crop"])
+            cov = len(q_colors & w_colors)
+            if cov > 0:
+                sc += 1.5 * cov
+        if q_pos and canvas_w > 0 and canvas_h > 0:
+            cx_rel = wd["centroid"][0] / canvas_w
+            cy_rel = wd["centroid"][1] / canvas_h
+            w_pos: set[str] = set()
+            if cy_rel <= 0.45: w_pos.add("top")
+            if cy_rel >= 0.55: w_pos.add("bottom")
+            if cx_rel <= 0.45: w_pos.add("left")
+            if cx_rel >= 0.55: w_pos.add("right")
+            if 0.25 <= cx_rel <= 0.75 and 0.25 <= cy_rel <= 0.75: w_pos.add("center")
+            pov = len(q_pos & w_pos)
+            if pov > 0:
+                sc += 1.0 * pov
         if sc > best_sc:
             best_sc = sc
             nx, ny = round(wd["centroid"][0] * sx, 2), round(wd["centroid"][1] * sy, 2)
@@ -277,7 +355,7 @@ def ground_non_ax_canvas_step(
                 "icon": matched_icon,
                 "score": round(sc, 4),
             }
-    if (best is None or best_sc <= 0.0) and widgets and not atlas and not toks:
+    if (best is None or best_sc <= 0.0) and widgets and not q_toks and not atlas and not toks:
         salient_idx, salient_wd = max(enumerate(widgets), key=lambda kv: (kv[1]["area"], -kv[0]))
         nx, ny = round(salient_wd["centroid"][0] * sx, 2), round(salient_wd["centroid"][1] * sy, 2)
         bx0, by0, bx1, by1 = salient_wd["bbox"]
@@ -637,10 +715,27 @@ def probe_arc3_dynamics_o1(
         }
         cur_grid = nxt_grid
         base_c = nxt_c
+    # Close ARC-3 dynamics loop into SlottedVersionedEGraph (`DeltaObjects` invariant law)
+    egraph_rules_learned = 0
+    egraph_eclasses = 0
+    try:
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph
+        seg = SlottedVersionedEGraph()
+        for act_name, eff in action_effects.items():
+            for col, (dr, dc) in (eff.get("entity_deltas") or {}).items():
+                lhs = f"step(obj(color={col}), {act_name})"
+                rhs = f"shift(obj(color={col}), dr={dr}, dc={dc})"
+                seg.learn_pair(lhs, rhs, repo="arc3_dynamics")
+                egraph_rules_learned += 1
+        egraph_eclasses = len(getattr(seg, "rules", ())) or egraph_rules_learned
+    except Exception:
+        pass
     return {
         "probes": probes,
         "noop_pairs_skipped": noop_pairs_skipped,
         "action_effects": action_effects,
+        "egraph_rules_learned": egraph_rules_learned,
+        "egraph_eclasses": egraph_eclasses,
         "weights": 0,
     }
 

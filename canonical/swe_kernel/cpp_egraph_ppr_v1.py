@@ -36,6 +36,9 @@ def _get_lib() -> Optional[ctypes.CDLL]:
     if hasattr(lib, "cpp_ruler_infer_rules"):
         lib.cpp_ruler_infer_rules.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.cpp_ruler_infer_rules.restype = ctypes.c_char_p
+    if hasattr(lib, "cpp_segment_ui_widgets_2d"):
+        lib.cpp_segment_ui_widgets_2d.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        lib.cpp_segment_ui_widgets_2d.restype = ctypes.c_char_p
     _LIB = lib
     return _LIB
 
@@ -176,5 +179,30 @@ def cpp_ruler_infer_rules(
     out = json.loads(raw.decode("utf-8"))
     out["backend"] = "cpp17_ruler_delta_egraph"
     out["weights"] = 0
+    return out
+
+
+def cpp_segment_ui_widgets_2d(
+    canvas_2d: Sequence[Sequence[Any]],
+    *,
+    min_w: int = 2,
+    min_h: int = 2,
+) -> Optional[List[Dict[str, Any]]]:
+    """C++17 8-connected 2D UI widget / icon segmentation (`0` weights)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "cpp_segment_ui_widgets_2d") or not canvas_2d:
+        return None
+    payload = "\n".join("\t".join(str(cell) for cell in row) for row in canvas_2d).encode("utf-8", errors="ignore")
+    raw = lib.cpp_segment_ui_widgets_2d(payload, int(min_w), int(min_h))
+    if not raw:
+        return None
+    boxes = json.loads(raw.decode("utf-8"))
+    out: List[Dict[str, Any]] = []
+    for b in boxes:
+        x0, y0, x1, y1 = b["bbox"]
+        crop = [[canvas_2d[rr][cc] for cc in range(x0, x1)] for rr in range(y0, y1)]
+        b["crop"] = crop
+        b["backend"] = "cpp17_ui_segment"
+        out.append(b)
     return out
 
