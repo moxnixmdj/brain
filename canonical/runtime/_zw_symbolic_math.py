@@ -3688,10 +3688,27 @@ def _solve_sum_prod_combinatorics_q(text: str, *, _allow_and_split: bool = True)
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[0] <= nums[1] <= 5000:
             return math.comb(nums[1], nums[0])
-    if " choose " in low:
+    if " choose " in low or " select " in low or " pick " in low or " elect " in low or " assign " in low:
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
-            return math.comb(nums[0], nums[1])
+            _is_ord = any(w in low for w in ("order", "arrange", "distinct", "different", "president", "first", "rank", "position", "role", "title"))
+            return math.perm(nums[0], nums[1]) if _is_ord else math.comb(nums[0], nums[1])
+        if len(nums) == 1 and 1 <= nums[0] <= 5000:
+            import re as _re_cb
+            _m_roles = _re_cb.search(r"\b(?:choose|select|pick|elect|appoint|assign)\s+(?:a|an|the)?\s*([^?.!]+)", low)
+            if _m_roles:
+                _rtxt = _m_roles.group(1)
+                for _stop_r in (" from ", " out of ", " among ", " in "):
+                    if _stop_r in _rtxt:
+                        _rtxt = _rtxt.split(_stop_r, 1)[0]
+                _rparts = [
+                    p.strip()
+                    for seg in _rtxt.split(",")
+                    for p in _re_cb.split(r"\band\b", seg)
+                    if p.strip()
+                ]
+                if 2 <= len(_rparts) <= nums[0] and all(not any(ch.isdigit() for ch in p) for p in _rparts):
+                    return math.perm(nums[0], len(_rparts))
     if "permutation" in low:
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
@@ -5059,17 +5076,27 @@ def solve_math_prose_v2(text: str) -> Any:
 
         if not getattr(_hle_mod, "_IN_PROPOSE_EXTENDED", False):
             hp = _hle_mod.propose(task_id="zw_inline", question=text)
-            if isinstance(hp, dict) and hp.get("candidate_answer_authority") and hp.get("candidate_answer") not in (None, ""):
+            _auth = str(hp.get("candidate_answer_authority") or "") if isinstance(hp, dict) else ""
+            _hp_method = str(hp.get("method") or hp.get("solver_method") or "") if isinstance(hp, dict) else ""
+            if (
+                isinstance(hp, dict)
+                and _auth
+                and "fts5" not in _auth.lower()
+                and "fts5" not in _hp_method.lower()
+                and "axiom_csr" not in _hp_method.lower()
+                and hp.get("candidate_answer") not in (None, "")
+            ):
                 from canonical.runtime._zw_accel import is_signed_int
 
                 ans = str(hp["candidate_answer"]).strip()
-                if is_signed_int(ans):
-                    return int(ans)
-                if "/" in ans and ans.count("/") == 1:
-                    _n_s, _d_s = ans.split("/", 1)
-                    if is_signed_int(_n_s.strip()) and is_signed_int(_d_s.strip()) and int(_d_s.strip()) != 0:
-                        return Fraction(int(_n_s.strip()), int(_d_s.strip()))
-                return ans
+                if len(ans) <= 80:
+                    if is_signed_int(ans):
+                        return int(ans)
+                    if "/" in ans and ans.count("/") == 1:
+                        _n_s, _d_s = ans.split("/", 1)
+                        if is_signed_int(_n_s.strip()) and is_signed_int(_d_s.strip()) and int(_d_s.strip()) != 0:
+                            return Fraction(int(_n_s.strip()), int(_d_s.strip()))
+                    return ans
     except Exception:
         pass
 
@@ -5114,6 +5141,34 @@ def solve_math_prose_v2(text: str) -> Any:
                     _q1 = _med_slice(_sv[: _n_op // 2])
                     _q3 = _med_slice(_sv[(_n_op + 1) // 2 :])
                     return _to_num(_q3 - _q1)
+
+    # 4c. Exact Shannon Entropy (bits/nats) over uniform N outcomes or explicit probability vector
+    if "shannon entropy" in _low_op or ("entropy" in _low_op and ("fair " in _low_op or "uniform" in _low_op or "[" in text)):
+        import ast as _ast_se
+        import math as _math_se
+        import re as _re_se
+        _use_nats = ("nats" in _low_op or "nat " in _low_op) and "bits" not in _low_op
+        _lb_e, _rb_e = text.find("["), text.rfind("]")
+        if 0 <= _lb_e < _rb_e:
+            try:
+                _pv = _ast_se.literal_eval(text[_lb_e : _rb_e + 1])
+                if isinstance(_pv, (list, tuple)) and _pv and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 for x in _pv):
+                    _tot_p = sum(float(x) for x in _pv)
+                    if abs(_tot_p - 1.0) < 1e-6:
+                        _h = -sum((float(x) * (_math_se.log(float(x)) if _use_nats else _math_se.log2(float(x)))) for x in _pv if float(x) > 0.0)
+                        if abs(_h - round(_h)) < 1e-9:
+                            return int(round(_h))
+                        return round(_h, 8)
+            except Exception:
+                pass
+        _m_unif = _re_se.search(r"\b(?:fair\s+(\d+)[-\s]*sided|uniform\s+(?:over\s+)?(\d+)\s+(?:outcomes|states|symbols|faces|sides))\b", _low_op)
+        if _m_unif:
+            _n_u = int(_m_unif.group(1) or _m_unif.group(2))
+            if _n_u >= 1:
+                _h_u = _math_se.log(_n_u) if _use_nats else _math_se.log2(_n_u)
+                if abs(_h_u - round(_h_u)) < 1e-9:
+                    return int(round(_h_u))
+                return round(_h_u, 8)
 
     # 5. Safe Pratt numeric / LaTeX expression evaluator (only when expression has math tokens)
     cleaned = text.strip().rstrip("?.!")

@@ -1130,6 +1130,158 @@ class SkillDroidReplayBank:
         }
 
 
+class ExecutableAgenticMemoryKG:
+    """`Executable Agentic Memory` (EAM, arXiv:2605.12294, 0 neural weights).
+
+    Shifts long-horizon GUI/agent planning from fragile step-wise guessing to
+    structured KG retrieval-and-execution:
+      1. Records `(state_sig, action_step, next_state_sig, reward)` transitions.
+      2. Compresses deterministic linear chains (`out_deg == 1`) into multi-step
+         **action-group macros** (`compress_action_groups`).
+      3. Runs **value-guided UCB1 MCTS** (`plan_mcts`) over the KG with empirical
+         Q-value backup to recover optimal multi-step action paths.
+    """
+
+    def __init__(self, *, c_uct: float = 1.414) -> None:
+        self.c_uct = float(c_uct)
+        # state_sig -> list of {actions: tuple, next_state: str, visits: int, value_sum: float, wins: int}
+        self.edges: Dict[str, List[Dict[str, Any]]] = {}
+        self.state_visits: Dict[str, int] = {}
+
+    @staticmethod
+    def fingerprint_ui_state(nodes_or_state: Any) -> str:
+        if isinstance(nodes_or_state, str):
+            return nodes_or_state
+        if isinstance(nodes_or_state, Mapping):
+            elems = nodes_or_state.get("elements") or nodes_or_state.get("nodes") or ()
+        elif isinstance(nodes_or_state, Sequence):
+            elems = nodes_or_state
+        else:
+            return str(nodes_or_state)[:120]
+        sigs = []
+        for nd in list(elems)[:24]:
+            if isinstance(nd, Mapping):
+                sigs.append(f"{nd.get('role') or nd.get('tag','')}:{nd.get('name') or nd.get('label') or nd.get('text') or nd.get('id','')}")
+        raw = "|".join(sorted(set(sigs)))
+        return f"ui:{zlib.crc32(raw.encode('utf-8', 'ignore')):08x}"
+
+    def record_trajectory(self, steps: Sequence[Tuple[Any, Any, Any, float]]) -> int:
+        added = 0
+        for s0, act, s1, rew in steps:
+            k0 = self.fingerprint_ui_state(s0)
+            k1 = self.fingerprint_ui_state(s1)
+            act_t = (act,) if not isinstance(act, tuple) else act
+            self.state_visits[k0] = self.state_visits.get(k0, 0) + 1
+            elist = self.edges.setdefault(k0, [])
+            hit = next((e for e in elist if e["actions"] == act_t and e["next_state"] == k1), None)
+            if hit is None:
+                hit = {"actions": act_t, "next_state": k1, "visits": 0, "value_sum": 0.0, "wins": 0}
+                elist.append(hit)
+                added += 1
+            hit["visits"] += 1
+            hit["value_sum"] += float(rew)
+            if rew > 0.0:
+                hit["wins"] += 1
+        return added
+
+    def compress_action_groups(self, *, max_len: int = 6) -> int:
+        """Collapse deterministic single-exit chains into multi-step action-group macro edges."""
+        macros_added = 0
+        for start in list(self.edges.keys()):
+            elist = self.edges.get(start) or []
+            if len(elist) != 1:
+                continue
+            cur_actions = list(elist[0]["actions"])
+            cur_next = elist[0]["next_state"]
+            tot_val = elist[0]["value_sum"] / max(1, elist[0]["visits"])
+            seen = {start, cur_next}
+            while len(cur_actions) < max_len:
+                nxts = self.edges.get(cur_next) or []
+                if len(nxts) != 1 or nxts[0]["next_state"] in seen:
+                    break
+                cur_actions.extend(nxts[0]["actions"])
+                tot_val += nxts[0]["value_sum"] / max(1, nxts[0]["visits"])
+                cur_next = nxts[0]["next_state"]
+                seen.add(cur_next)
+            if len(cur_actions) > len(elist[0]["actions"]):
+                act_t = tuple(cur_actions)
+                if not any(e["actions"] == act_t and e["next_state"] == cur_next for e in elist):
+                    elist.append({"actions": act_t, "next_state": cur_next, "visits": 1, "value_sum": tot_val + 0.25, "wins": 1 if tot_val > 0 else 0, "macro": True})
+                    macros_added += 1
+        return macros_added
+
+    def plan_mcts(
+        self,
+        start_state: Any,
+        goal_states_or_fn: Any,
+        *,
+        max_rollouts: int = 64,
+        max_depth: int = 8,
+    ) -> Dict[str, Any]:
+        """UCB1 Monte Carlo Tree Search over the Executable KG."""
+        root = self.fingerprint_ui_state(start_state)
+        is_goal = goal_states_or_fn if callable(goal_states_or_fn) else (lambda st: st in set(goal_states_or_fn))
+        best_path: List[Any] = []
+        best_val = -1e9
+        best_reached = False
+        q_visits: Dict[Tuple[str, Tuple[Any, ...]], int] = {}
+        q_sums: Dict[Tuple[str, Tuple[Any, ...]], float] = {}
+        n_visits: Dict[str, int] = {}
+
+        for _ in range(max(1, int(max_rollouts))):
+            cur = root
+            path: List[Tuple[str, Dict[str, Any]]] = []
+            flat_actions: List[Any] = []
+            ret = 0.0
+            reached = False
+            for _d in range(max_depth):
+                if is_goal(cur):
+                    ret += 1.0
+                    reached = True
+                    break
+                elist = self.edges.get(cur)
+                if not elist:
+                    break
+                ns_tot = max(1, n_visits.get(cur, 0))
+                scored: List[Tuple[float, Dict[str, Any]]] = []
+                for e in elist:
+                    qk = (cur, e["actions"])
+                    qv = q_visits.get(qk, 0)
+                    prior_q = e["value_sum"] / max(1, e["visits"])
+                    if qv == 0:
+                        ucb = prior_q + 2.0 + (0.3 if e.get("macro") else 0.0)
+                    else:
+                        ucb = (q_sums.get(qk, 0.0) / qv) + self.c_uct * math.sqrt(math.log(ns_tot + 1.0) / qv)
+                    scored.append((ucb, e))
+                scored.sort(key=lambda x: -x[0])
+                chosen = scored[0][1]
+                path.append((cur, chosen))
+                flat_actions.extend(chosen["actions"])
+                ret += (chosen["value_sum"] / max(1, chosen["visits"])) * 0.25
+                cur = chosen["next_state"]
+                if is_goal(cur):
+                    ret += 1.0
+                    reached = True
+                    break
+            for st_k, e in path:
+                n_visits[st_k] = n_visits.get(st_k, 0) + 1
+                qk = (st_k, e["actions"])
+                q_visits[qk] = q_visits.get(qk, 0) + 1
+                q_sums[qk] = q_sums.get(qk, 0.0) + ret
+            if (reached and not best_reached) or (reached == best_reached and (ret > best_val or (ret == best_val and len(flat_actions) < len(best_path)))):
+                best_val = ret
+                best_path = flat_actions
+                best_reached = reached
+
+        return {
+            "found": best_reached,
+            "actions": best_path,
+            "steps": len(best_path),
+            "expected_value": round(best_val, 4) if best_path else 0.0,
+            "weights": 0,
+        }
+
+
 # ==============================================================================
 # AS4 — SSR Zero-Label Self-Play Repo Warmup (arXiv:2512.18552 x GRASP/STAIR)
 # ==============================================================================
@@ -2243,6 +2395,8 @@ def _best_live_bindings(
     live_vars: Sequence[str],
     *,
     alt: bool = False,
+    pick_rank: int = 0,
+    ctx_text: str = "",
 ) -> Optional[List[str]]:
     """Rank live variables per placeholder by subword/case/role affinity + slice proximity."""
     if not ovars or len(live_vars) < len(ovars):
@@ -2271,6 +2425,12 @@ def _best_live_bindings(
             parts.append("".join(cur).lower())
         return {p for p in parts if len(p) >= 2} or {name.lower()}
 
+    ctx_subwords: set[str] = set()
+    if ctx_text:
+        for tok in _stmt_token_bag(ctx_text):
+            if len(tok) >= 3:
+                ctx_subwords.update(_subwords(tok))
+
     def _score_cand(ov: str, lv: str, idx: int) -> float:
         ov_sw = _subwords(ov)
         lv_sw = _subwords(lv)
@@ -2285,13 +2445,15 @@ def _best_live_bindings(
             role -= 1.0  # Never bind an Exception/Type placeholder to a lowercase local variable!
         if (ov in ("self", "cls")) == (lv in ("self", "cls")):
             role += 0.25
+        ctx_hit = 0.0
         prox = max(0.0, 0.30 - 0.02 * idx)
-        return 2.0 * jacc + sfx + role + prox
+        return 2.0 * jacc + sfx + role + ctx_hit + prox
 
     chosen: List[str] = []
     alt_swapped = False
+    eff_rank = max(int(pick_rank), 1 if alt else 0)
     for ov in ovars:
-        if ov in live_set:
+        if ov in live_set and eff_rank == 0:
             chosen.append(ov)
             continue
         cands = [
@@ -2302,8 +2464,8 @@ def _best_live_bindings(
         if not cands:
             cands = [(_score_cand(ov, lv, idx), -idx, lv) for idx, lv in enumerate(live_vars)]
         cands.sort(reverse=True)
-        pick_idx = 1 if (alt and not alt_swapped and len(cands) > 1) else 0
-        if pick_idx == 1:
+        pick_idx = min(eff_rank, len(cands) - 1) if (eff_rank > 0 and not alt_swapped and len(cands) > 1) else 0
+        if pick_idx > 0:
             alt_swapped = True
         pick = cands[pick_idx][2]
         used.add(pick)
@@ -2840,12 +3002,13 @@ class UnifiedAddSynthesizer:
                     continue
                 inst: Optional[str] = None
                 if ovars and len(ovars) <= len(live_vars):
-                    chosen_v = _best_live_bindings(ovars, live_vars, alt=False)
+                    _local_ctx_s = "\n".join(local_ctx_lines)
+                    chosen_v = _best_live_bindings(ovars, live_vars, alt=False, ctx_text=_local_ctx_s)
                     inst = _instantiate_donor_template(tmpl_s, ovars, chosen_v) if chosen_v else None
                     if inst and inst not in at_target_exact:
                         sf_alpha_cands.append((inst, dk, "jit_same_file_alpha", afreq, a_sc))
                     if len(ovars) <= 2 and len(live_vars) > len(ovars):
-                        chosen_v2 = _best_live_bindings(ovars, live_vars, alt=True)
+                        chosen_v2 = _best_live_bindings(ovars, live_vars, alt=True, ctx_text=_local_ctx_s)
                         inst2 = _instantiate_donor_template(tmpl_s, ovars, chosen_v2) if chosen_v2 else None
                         if inst2 and inst2 != inst and inst2 not in at_target_exact:
                             sf_alpha_cands.append((inst2, dk, "jit_same_file_alpha_alt", afreq, a_sc - 0.1))
@@ -2891,14 +3054,16 @@ class UnifiedAddSynthesizer:
                         d_seen.add(tmpl)
                         diff_cands.append((tmpl, dump_k, "donor_exact", freq, sc))
                 elif ovars and len(ovars) <= len(live_vars):
+                    _local_ctx_d = "\n".join(local_ctx_lines)
                     for _alt in (False, True) if len(ovars) >= 2 else (False,):
-                        chosen_v = _best_live_bindings(ovars, live_vars, alt=_alt)
+                        chosen_v = _best_live_bindings(ovars, live_vars, alt=_alt, ctx_text=_local_ctx_d)
                         inst = _instantiate_donor_template(tmpl, ovars, chosen_v) if chosen_v else None
                         if inst and inst not in at_target_exact and inst not in d_seen:
                             d_seen.add(inst)
                             diff_cands.append((inst, dump_k, f"donor_alpha{len(ovars)}", freq, sc - (0.05 if _alt else 0.0)))
 
         # 4c. Phase AU1: Full-repo source AST donors + angelic OE / reverse tomography structural patches
+        repo_src_cands: List[Tuple[str, str, str, int, float]] = []
         aux_cands: List[Tuple[str, str, str, int, float]] = []
         repo_added = 0
         if use_repo_src_donors and self._repo_donors:
@@ -2918,6 +3083,7 @@ class UnifiedAddSynthesizer:
                 r_scored.append((0.55 * (math.log2(val[0] + 1.0) / r_denom) + 3.5 * ov + multi_hit + zero_pen, dk, val))
             r_scored.sort(key=lambda x: (-x[0], x[1]))
             r_seen: set[str] = set()
+            _local_ctx_r = "\n".join(local_ctx_lines)
             for sc, dump_k, (freq, tmpl, ovars, _tb) in r_scored[: max(96, repo_cap * 6)]:
                 if repo_added >= repo_cap:
                     break
@@ -2927,7 +3093,7 @@ class UnifiedAddSynthesizer:
                         aux_cands.append((tmpl, dump_k, "jit_repo_src_exact", freq, sc))
                         repo_added += 1
                 elif len(ovars) <= len(live_vars):
-                    chosen_rv = _best_live_bindings(ovars, live_vars, alt=False)
+                    chosen_rv = _best_live_bindings(ovars, live_vars, alt=False, ctx_text=_local_ctx_r)
                     inst = _instantiate_donor_template(tmpl, ovars, chosen_rv) if chosen_rv else None
                     if inst and inst not in at_target_exact and inst not in r_seen:
                         r_seen.add(inst)
@@ -3002,6 +3168,10 @@ class UnifiedAddSynthesizer:
                 _ov_ex = len(_ex_toks_low & _ctx_low) / max(1, len(_ex_toks_low))
                 return (-_ov_ex, _ex_nm)
             _loc_excs.sort(key=_exc_ctx_score)
+            if _has_try_ctx and not _loc_excs and any(
+                _pw in _local_ctx_joined for _pw in (".split(", "int(", "float(", ".decode(", "parse", "unpack", "loads", ".index(", "Version(")
+            ):
+                _loc_excs.append("ValueError")
             _local_ctx_joined = "\n".join(local_ctx_lines)
             _target_joined = "\n".join(all_lines[tl - 1] for tl in t_list if 1 <= tl <= n_lines)
             _has_eq_ctx = any("def __eq__" in ln or "def __ne__" in ln or "isinstance(" in ln for ln in local_ctx_lines)
@@ -3011,7 +3181,7 @@ class UnifiedAddSynthesizer:
                 _ov_ex = len(_ex_toks_low & _ctx_low) / max(1, len(_ex_toks_low))
                 _call_match = 1.2 if any(f"{_et}(" in _local_ctx_joined for _et in _ex_toks if len(_et) >= 4 and _et[:1].isupper()) else 0.0
                 _ex_sc = 1.25 + 1.8 * _ov_ex + _call_match + (1.05 if _has_try_ctx else 0.0)
-                _es_list = (f"except {_ex_nm}:", f"except {_ex_nm} as e:") if _has_try_ctx else (f"except {_ex_nm}:", f"except {_ex_nm} as e:")
+                _es_list = (f"except {_ex_nm}:", f"except {_ex_nm} as e:", f"except {_ex_nm} as exc:") if _has_try_ctx else (f"except {_ex_nm}:", f"except {_ex_nm} as e:")
                 for _es in _es_list:
                     if _es not in at_target_exact:
                         _enm = self._norm_cached(_es)
@@ -3825,11 +3995,6 @@ class UnifiedAddSynthesizer:
                 got += 1
 
         if use_jit_file_donors and (r_sf or r_sfa):
-            # Phase AW1/Omega-6 4-way stratified minimax portfolio (diversity cap max_per_alpha=2 on exact channel!):
-            #   - 25% exact same-file verbatim siblings (local proximity + Blue-Pencil neighbor context)
-            #   - 15% distinct Bayesian same-file Blue-Pencil alpha siblings (recovers OOD/unseen shapes!)
-            #   - 30% cross-commit diff MDL donors (diverse alpha shapes, preferring local sibling realization)
-            #   - 30% context-ranked full-repo source AST donors + lazy AOE / RTA / site widenings / local invariants
             q_sf = max(1, (top_k * 5) // 20)
             q_sfa = max(1, (top_k * 3) // 20)
             q_df = max(1, (top_k * 6) // 20)
@@ -6990,13 +7155,22 @@ def evaluate_systematic_edit_corpus(
     jit_tot_shown = 0
     gfix = BipartiteGetafixEditBank() if use_bipartite_getafix else None
     slotted_eg = None
+    cpp_congruence_stats: Optional[Dict[str, Any]] = None
     if gfix is not None:
         from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph as _SlottedEG
         slotted_eg = _SlottedEG()
+        cpp_pairs: List[Tuple[str, str, str]] = []
         for _d, r_s, _f, _ctx, adds, dels in train_recs:
             gfix.observe_hunk(dels, adds, repo=r_s, ctx=_ctx)
             for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.20):
                 slotted_eg.learn_pair(f"def _h():\n    {_ds}\n", f"def _h():\n    {_as}\n", repo=r_s)
+                cpp_pairs.append((f"{r_s}#{len(cpp_pairs)}", _ds, _as))
+        if cpp_pairs:
+            try:
+                from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_git_ast_congruence
+                cpp_congruence_stats = cpp_git_ast_congruence(cpp_pairs)
+            except Exception:
+                cpp_congruence_stats = None
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
@@ -7226,6 +7400,7 @@ def evaluate_systematic_edit_corpus(
         "precision_gate": bool(precision_gate),
         "blue_pencil_rules": len(bp._rules) if bp is not None else 0,
         "blue_pencil_hits": bp_hits,
+        "cpp_congruence": cpp_congruence_stats,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "weights": 0,
     }

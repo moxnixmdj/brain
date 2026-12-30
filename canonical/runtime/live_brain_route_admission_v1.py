@@ -8382,8 +8382,13 @@ def admit_via_unified_core(
 
     core = UnifiedZeroWeightCoreV1()
     fn = getattr(core, method, None)
-    if fn is None:
-        return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
-    res = fn(**dict(payload or {}))
-    return res if isinstance(res, dict) else {"status": "OK", "method": method, "result": res, "weights": 0}
+    if fn is not None:
+        res = fn(**dict(payload or {}))
+        return res if isinstance(res, dict) else {"status": "OK", "method": method, "result": res, "weights": 0}
+    if (" " in method or method in ("auto", "repair", "solve", "math", "swe")) and (payload is None or isinstance(payload, Mapping)):
+        task_req = dict(payload or {})
+        task_req.setdefault("prompt", method)
+        task_req.setdefault("kind", "swe" if method == "repair" else "auto")
+        return core.solve_universal(task_req)
+    return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
 

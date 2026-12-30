@@ -198,8 +198,12 @@ class SubspaceMemoryEncoder:
         for fs in docs_feats:
             for f in set(fs):
                 df[f] += 1
-        # Keep features appearing in >=2 turns and <=60% of turns
-        kept = [f for f, c in df.items() if 2 <= c <= max(2, int(0.6 * n))]
+        # Keep features appearing in >=2 turns and <=60% of turns (fallback min_df=1 for compact corpora <8 docs)
+        min_df = 2 if n >= 8 else 1
+        max_df = max(2, int(0.6 * n)) if n >= 8 else max(2, n)
+        kept = [f for f, c in df.items() if min_df <= c <= max_df]
+        if len(kept) < 4:
+            kept = [f for f, c in df.items() if 1 <= c <= max(2, n)]
         # Cap vocab to keep SVD ultra-fast (<25 ms) and compact (<1.5 MB)
         kept.sort(key=lambda f: (-df[f], f))
         kept = kept[:2500]

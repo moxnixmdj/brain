@@ -173,15 +173,33 @@ static void record_sol(ZTask *t, const char *name, int cost, const Grid te_pred[
             if (cost < t->sol_cost[s]) {
                 t->sol_cost[s] = cost;
                 snprintf(t->sol_name[s], NAME_STRIDE, "%s", name);
+                /* Keep solutions sorted by ascending MDL cost */
+                while (s > 0 && t->sol_cost[s] < t->sol_cost[s - 1]) {
+                    int tc = t->sol_cost[s - 1];
+                    char tn[NAME_STRIDE];
+                    memcpy(tn, t->sol_name[s - 1], NAME_STRIDE);
+                    t->sol_cost[s - 1] = t->sol_cost[s];
+                    memcpy(t->sol_name[s - 1], t->sol_name[s], NAME_STRIDE);
+                    t->sol_cost[s] = tc;
+                    memcpy(t->sol_name[s], tn, NAME_STRIDE);
+                    for (int i = 0; i < t->n_te; i++) {
+                        Grid tg = t->sol_te[s - 1][i];
+                        t->sol_te[s - 1][i] = t->sol_te[s][i];
+                        t->sol_te[s][i] = tg;
+                    }
+                    s--;
+                }
             }
             return;
         }
     }
+    int inserted_at = -1;
     if (t->n_sols < MAX_SOLS) {
         int idx = t->n_sols++;
         t->sol_cost[idx] = cost;
         snprintf(t->sol_name[idx], NAME_STRIDE, "%s", name);
         for (int i = 0; i < t->n_te; i++) t->sol_te[idx][i] = te_pred[i];
+        inserted_at = idx;
     } else {
         int worst = 0;
         for (int s = 1; s < MAX_SOLS; s++) {
@@ -191,6 +209,25 @@ static void record_sol(ZTask *t, const char *name, int cost, const Grid te_pred[
             t->sol_cost[worst] = cost;
             snprintf(t->sol_name[worst], NAME_STRIDE, "%s", name);
             for (int i = 0; i < t->n_te; i++) t->sol_te[worst][i] = te_pred[i];
+            inserted_at = worst;
+        }
+    }
+    if (inserted_at > 0) {
+        int s = inserted_at;
+        while (s > 0 && t->sol_cost[s] < t->sol_cost[s - 1]) {
+            int tc = t->sol_cost[s - 1];
+            char tn[NAME_STRIDE];
+            memcpy(tn, t->sol_name[s - 1], NAME_STRIDE);
+            t->sol_cost[s - 1] = t->sol_cost[s];
+            memcpy(t->sol_name[s - 1], t->sol_name[s], NAME_STRIDE);
+            t->sol_cost[s] = tc;
+            memcpy(t->sol_name[s], tn, NAME_STRIDE);
+            for (int i = 0; i < t->n_te; i++) {
+                Grid tg = t->sol_te[s - 1][i];
+                t->sol_te[s - 1][i] = t->sol_te[s][i];
+                t->sol_te[s][i] = tg;
+            }
+            s--;
         }
     }
 }
@@ -233,6 +270,31 @@ static void apply_cmap(Grid *g, const int cmap[10]) {
 
 typedef int (*SingleGridOp)(const Grid *in, Grid *out, int param);
 
+static int cmap_valid_for_test(const Grid tr_p[], int n_tr, const Grid te_p[], int n_te, int used_map) {
+    if (!used_map) return 1;
+    uint8_t seen[10] = {0};
+    int n_seen = 0;
+    int all_1x1 = 1;
+    for (int k = 0; k < n_tr; k++) {
+        if (tr_p[k].h != 1 || tr_p[k].w != 1) all_1x1 = 0;
+        int sz = tr_p[k].h * tr_p[k].w;
+        for (int i = 0; i < sz; i++) {
+            uint8_t v = tr_p[k].c[i];
+            if (v < 10 && !seen[v]) { seen[v] = 1; n_seen++; }
+        }
+    }
+    /* Reject underdetermined global color remaps on 1x1 outputs or single-color grids */
+    if (all_1x1 || n_seen < 2) return 0;
+    for (int k = 0; k < n_te; k++) {
+        int sz = te_p[k].h * te_p[k].w;
+        for (int i = 0; i < sz; i++) {
+            uint8_t v = te_p[k].c[i];
+            if (v < 10 && !seen[v]) return 0;
+        }
+    }
+    return 1;
+}
+
 static int verify_op(ZTask *t, const char *name, int cost, SingleGridOp op, int param) {
     Grid tr_p[MAX_PAIRS];
     for (int k = 0; k < t->n_tr; k++) {
@@ -240,10 +302,15 @@ static int verify_op(ZTask *t, const char *name, int cost, SingleGridOp op, int 
     }
     int cmap[10], used_map = 0;
     if (!check_with_color_map(tr_p, t->tr_out, t->n_tr, cmap, &used_map)) return 0;
+    /* Fixed-color ops (fill_holes_1..9) already enumerate colors 1..9: disallow double-remap +cmap */
+    if (used_map && strncmp(name, "fill_holes_", 11) == 0 && strcmp(name, "fill_holes_enc") != 0) return 0;
     Grid te_p[MAX_TEST];
     for (int k = 0; k < t->n_te; k++) {
         if (!op(&t->te_in[k], &te_p[k], param) || !g_valid(&te_p[k])) return 0;
-        if (used_map) apply_cmap(&te_p[k], cmap);
+    }
+    if (!cmap_valid_for_test(tr_p, t->n_tr, te_p, t->n_te, used_map)) return 0;
+    if (used_map) {
+        for (int k = 0; k < t->n_te; k++) apply_cmap(&te_p[k], cmap);
     }
     char nm[NAME_STRIDE];
     if (used_map) snprintf(nm, NAME_STRIDE, "%s+cmap", name);
@@ -351,19 +418,23 @@ static int op_symmetry_complete(const Grid *in, Grid *out, int param) {
     int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
     *out = *in;
     int changed = 0;
-    for (int m = 0; m < 5; m++) {
-        if (!(mask & (1 << m))) continue;
-        if ((m == 3 || m == 4) && bh != bw) continue;
-        for (int r = r0; r <= r1; r++) {
-            for (int c = c0; c <= c1; c++) {
-                uint8_t v = in->c[r * w + c];
-                if (v == bg) continue;
-                int tr = 0, tc = 0;
-                sym_apply_cell(r - r0, c - c0, bh, bw, m, &tr, &tc);
-                tr += r0; tc += c0;
-                if (tr >= 0 && tr < h && tc >= 0 && tc < w && out->c[tr * w + tc] == bg) {
-                    out->c[tr * w + tc] = v;
-                    changed = 1;
+    int n_passes = (mask & 4) ? 3 : 1;
+    for (int pass = 0; pass < n_passes; pass++) {
+        Grid cur = *out;
+        for (int m = 0; m < 5; m++) {
+            if (!(mask & (1 << m))) continue;
+            if ((m == 3 || m == 4) && bh != bw) continue;
+            for (int r = r0; r <= r1; r++) {
+                for (int c = c0; c <= c1; c++) {
+                    uint8_t v = cur.c[r * w + c];
+                    if (v == bg) continue;
+                    int tr = 0, tc = 0;
+                    sym_apply_cell(r - r0, c - c0, bh, bw, m, &tr, &tc);
+                    tr += r0; tc += c0;
+                    if (tr >= 0 && tr < h && tc >= 0 && tc < w && out->c[tr * w + tc] == bg) {
+                        out->c[tr * w + tc] = v;
+                        changed = 1;
+                    }
                 }
             }
         }
@@ -678,7 +749,7 @@ typedef struct {
     int color_count;
 } ObjInfo;
 
-static int extract_objs(const Grid *g, int same_color, ObjInfo objs[128]) {
+static int extract_objs_conn(const Grid *g, int same_color, int conn8, ObjInfo objs[128]) {
     int h = g->h, w = g->w, n = h * w;
     uint8_t bg = g_bg(g);
     uint8_t seen[MAX_CELLS] = {0};
@@ -702,9 +773,11 @@ static int extract_objs(const Grid *g, int same_color, ObjInfo objs[128]) {
             if (g->c[cur] < 10) col_mask |= (1 << g->c[cur]);
             if (r < o->r0) o->r0 = r; if (r > o->r1) o->r1 = r;
             if (c < o->c0) o->c0 = c; if (c > o->c1) o->c1 = c;
-            int dr[4] = {-1, 1, 0, 0}, dc[4] = {0, 0, -1, 1};
-            for (int d = 0; d < 4; d++) {
-                int nr = r + dr[d], nc = c + dc[d];
+            static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+            static const int dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+            int n_dirs = conn8 ? 8 : 4;
+            for (int d = 0; d < n_dirs; d++) {
+                int nr = r + dr8[d], nc = c + dc8[d];
                 if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
                 int ni = nr * w + nc;
                 if (seen[ni] || g->c[ni] == bg) continue;
@@ -719,6 +792,10 @@ static int extract_objs(const Grid *g, int same_color, ObjInfo objs[128]) {
         o->holes = bh * bw - o->n_cells;
     }
     return n_objs;
+}
+
+static int extract_objs(const Grid *g, int same_color, ObjInfo objs[128]) {
+    return extract_objs_conn(g, same_color, 0, objs);
 }
 
 /* Crop or isolate object by selector:
@@ -737,18 +814,33 @@ static int op_select_object(const Grid *in, Grid *out, int param) {
     if (sel == 0) {
         chosen = 0;
         for (int i = 1; i < n_objs; i++) if (objs[i].n_cells > objs[chosen].n_cells) chosen = i;
+        int ties = 0;
+        for (int i = 0; i < n_objs; i++) if (objs[i].n_cells == objs[chosen].n_cells) ties++;
+        if (ties > 1) chosen = -1;
     } else if (sel == 1) {
         chosen = 0;
         for (int i = 1; i < n_objs; i++) if (objs[i].n_cells < objs[chosen].n_cells) chosen = i;
+        int ties = 0;
+        for (int i = 0; i < n_objs; i++) if (objs[i].n_cells == objs[chosen].n_cells) ties++;
+        if (ties > 1) chosen = -1;
     } else if (sel == 2) {
         chosen = 0;
         for (int i = 1; i < n_objs; i++) if (objs[i].color_count > objs[chosen].color_count) chosen = i;
+        int ties = 0;
+        for (int i = 0; i < n_objs; i++) if (objs[i].color_count == objs[chosen].color_count) ties++;
+        if (ties > 1) chosen = -1;
     } else if (sel == 3) {
         chosen = 0;
         for (int i = 1; i < n_objs; i++) if (objs[i].color_count < objs[chosen].color_count) chosen = i;
+        int ties = 0;
+        for (int i = 0; i < n_objs; i++) if (objs[i].color_count == objs[chosen].color_count) ties++;
+        if (ties > 1) chosen = -1;
     } else if (sel == 4) {
         chosen = 0;
         for (int i = 1; i < n_objs; i++) if (objs[i].holes > objs[chosen].holes) chosen = i;
+        int ties = 0;
+        for (int i = 0; i < n_objs; i++) if (objs[i].holes == objs[chosen].holes) ties++;
+        if (ties > 1) chosen = -1;
     } else if (sel == 5) {
         for (int i = 0; i < n_objs; i++) {
             int cnt = 0;
@@ -1103,13 +1195,14 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
             }
             if (!ok || !any_diff) continue;
             Grid te_p[MAX_TEST];
-            for (int k = 0; k < t->n_te; k++) {
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
                 const Grid *x = &cand->te[k];
                 te_p[k] = *x;
                 int h = x->h, w = x->w;
-                for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                for (int r = 0; r < h && te_ok; r++) for (int c = 0; c < w; c++) {
                     uint8_t xv = x->c[r * w + c];
-                    if (xv >= 10 || rule_to[xv] < 0 || rule_to[xv] == xv) continue;
+                    if (xv >= 10) { te_ok = 0; break; }
                     int has_t = 0;
                     for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
                         if (dr == 0 && dc == 0) continue;
@@ -1119,9 +1212,13 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
                             has_t = 1; break;
                         }
                     }
-                    if (has_t) te_p[k].c[r * w + c] = (uint8_t)rule_to[xv];
+                    if (has_t) {
+                        if (rule_to[xv] == -2) { te_ok = 0; break; }
+                        if (rule_to[xv] >= 0 && rule_to[xv] != xv) te_p[k].c[r * w + c] = (uint8_t)rule_to[xv];
+                    }
                 }
             }
+            if (!te_ok) continue;
             char nm[NAME_STRIDE];
             snprintf(nm, NAME_STRIDE, "%.110s+refine_nb%d_%d", cand->name, mode8 ? 8 : 4, trig);
             record_sol(t, nm, cand->depth * 3 + 3, te_p);
@@ -1131,7 +1228,9 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
     /* Rule B: Residual diff uniquely determined by (cand_col, n4_nonbg_count) */
     {
         int rule_nc[10][5];
-        for (int c = 0; c < 10; c++) for (int n = 0; n < 5; n++) rule_nc[c][n] = -2;
+        int rule_nc_cnt[10][5];
+        int rule_nc_pairs[10][5];
+        for (int c = 0; c < 10; c++) for (int n = 0; n < 5; n++) { rule_nc[c][n] = -2; rule_nc_cnt[c][n] = 0; rule_nc_pairs[c][n] = 0; }
         int ok = 1, any_diff = 0;
         for (int k = 0; k < t->n_tr && ok; k++) {
             const Grid *x = &cand->tr[k], *y = &t->tr_out[k];
@@ -1148,7 +1247,20 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
                 if (xv != yv) any_diff = 1;
                 if (rule_nc[xv][n4] == -2) rule_nc[xv][n4] = yv;
                 else if (rule_nc[xv][n4] != yv) { ok = 0; break; }
+                rule_nc_cnt[xv][n4]++;
+                if (k < 16) rule_nc_pairs[xv][n4] |= (1 << k);
             }
+        }
+        if (ok && any_diff) {
+            int n_chg_b = 0;
+            for (int c = 0; c < 10 && ok; c++) for (int n = 0; n < 5; n++) {
+                if (rule_nc[c][n] >= 0 && rule_nc[c][n] != c) {
+                    n_chg_b++;
+                    if (rule_nc_cnt[c][n] < 2) ok = 0;
+                    if (t->n_tr >= 2 && __builtin_popcount((unsigned)rule_nc_pairs[c][n]) < 2 && n_chg_b > 1) ok = 0;
+                }
+            }
+            if (n_chg_b > 4) ok = 0;
         }
         if (ok && any_diff) {
             Grid te_p[MAX_TEST];
@@ -1178,6 +1290,7 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
     for (int mode = 0; mode < 3 && t->n_sols < MAX_SOLS; mode++) {
         for (int trig = 0; trig < 10 && t->n_sols < MAX_SOLS; trig++) {
             int rule_to[10];
+            int rule_cnt_c[10] = {0};
             for (int c = 0; c < 10; c++) rule_to[c] = -2;
             int ok = 1, any_diff = 0;
             for (int k = 0; k < t->n_tr && ok; k++) {
@@ -1197,12 +1310,24 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
                         if (xv != yv) any_diff = 1;
                         if (rule_to[xv] == -2) rule_to[xv] = yv;
                         else if (rule_to[xv] != yv) { ok = 0; break; }
+                        rule_cnt_c[xv]++;
                     }
                 }
             }
+            if (ok && any_diff) {
+                int n_chg_rc = 0;
+                for (int c = 0; c < 10 && ok; c++) {
+                    if (rule_to[c] >= 0 && rule_to[c] != c) {
+                        n_chg_rc++;
+                        if (cand->depth == 0 && rule_cnt_c[c] < 2) ok = 0;
+                    }
+                }
+                if (cand->depth == 0 && n_chg_rc > 2) ok = 0;
+            }
             if (!ok || !any_diff) continue;
             Grid te_p[MAX_TEST];
-            for (int k = 0; k < t->n_te; k++) {
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
                 const Grid *x = &cand->te[k];
                 te_p[k] = *x;
                 int h = x->h, w = x->w;
@@ -1210,13 +1335,17 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
                 for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
                     if (x->c[r * w + c] == trig) { rhas[r] = 1; chas[c] = 1; }
                 }
-                for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                for (int r = 0; r < h && te_ok; r++) for (int c = 0; c < w; c++) {
                     uint8_t xv = x->c[r * w + c];
-                    if (xv >= 10 || rule_to[xv] < 0 || rule_to[xv] == xv) continue;
+                    if (xv >= 10) { te_ok = 0; break; }
                     int hit = (mode == 0) ? rhas[r] : ((mode == 1) ? chas[c] : (rhas[r] && chas[c]));
-                    if (hit) te_p[k].c[r * w + c] = (uint8_t)rule_to[xv];
+                    if (hit) {
+                        if (rule_to[xv] == -2) { te_ok = 0; break; }
+                        if (rule_to[xv] >= 0 && rule_to[xv] != xv) te_p[k].c[r * w + c] = (uint8_t)rule_to[xv];
+                    }
                 }
             }
+            if (!te_ok) continue;
             char nm[NAME_STRIDE];
             snprintf(nm, NAME_STRIDE, "%.110s+refine_rc%d_%d", cand->name, mode, trig);
             record_sol(t, nm, cand->depth * 3 + 3, te_p);
@@ -1226,7 +1355,10 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
     /* Rule D: Coordinate Parity (r%2, c%2) Residual Refiner */
     {
         int rule_p[10][4];
-        for (int c = 0; c < 10; c++) for (int q = 0; q < 4; q++) rule_p[c][q] = -2;
+        int rule_cnt[10][4];
+        int rule_pairs[10][4];
+        int col_changed[10] = {0};
+        for (int c = 0; c < 10; c++) for (int q = 0; q < 4; q++) { rule_p[c][q] = -2; rule_cnt[c][q] = 0; rule_pairs[c][q] = 0; }
         int ok = 1, any_diff = 0;
         for (int k = 0; k < t->n_tr && ok; k++) {
             const Grid *x = &cand->tr[k], *y = &t->tr_out[k];
@@ -1235,28 +1367,48 @@ static void try_arc_forge_refiner(ZTask *t, const OEState *cand) {
                 uint8_t xv = x->c[r * w + c], yv = y->c[r * w + c];
                 if (xv >= 10 || yv >= 10) { ok = 0; break; }
                 int q = ((r & 1) << 1) | (c & 1);
-                if (xv != yv) any_diff = 1;
-                if (rule_p[xv][q] == -2) rule_p[xv][q] = yv;
+                if (xv != yv) { any_diff = 1; col_changed[xv] = 1; }
+                if (rule_p[xv][q] == -2) { rule_p[xv][q] = yv; rule_cnt[xv][q] = 1; }
                 else if (rule_p[xv][q] != yv) { ok = 0; break; }
+                else rule_cnt[xv][q]++;
+                if (k < 16) rule_pairs[xv][q] |= (1 << k);
             }
+        }
+        /* Require at least 2 observations per changed (color, parity) bucket + low MDL rule count */
+        if (ok && any_diff) {
+            int n_par_chg = 0;
+            for (int c = 0; c < 10 && ok; c++) {
+                if (!col_changed[c]) continue;
+                for (int q = 0; q < 4; q++) {
+                    if (rule_p[c][q] >= 0 && rule_p[c][q] != c) {
+                        n_par_chg++;
+                        if (rule_cnt[c][q] < 2) { ok = 0; break; }
+                        if (t->n_tr >= 2 && __builtin_popcount((unsigned)rule_pairs[c][q]) < 2) { ok = 0; break; }
+                    }
+                }
+            }
+            if (n_par_chg > 3) ok = 0;
         }
         if (ok && any_diff) {
             Grid te_p[MAX_TEST];
-            for (int k = 0; k < t->n_te; k++) {
+            for (int k = 0; k < t->n_te && ok; k++) {
                 const Grid *x = &cand->te[k];
                 te_p[k] = *x;
                 int h = x->h, w = x->w;
-                for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                for (int r = 0; r < h && ok; r++) for (int c = 0; c < w; c++) {
                     uint8_t xv = x->c[r * w + c];
                     if (xv >= 10) continue;
                     int q = ((r & 1) << 1) | (c & 1);
+                    if (rule_p[xv][q] == -2 && col_changed[xv]) { ok = 0; break; }
                     if (rule_p[xv][q] >= 0) te_p[k].c[r * w + c] = (uint8_t)rule_p[xv][q];
                 }
             }
-            char nm[NAME_STRIDE];
-            snprintf(nm, NAME_STRIDE, "%.112s+refine_par", cand->name);
-            record_sol(t, nm, cand->depth * 3 + 3, te_p);
-            return;
+            if (ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "%.112s+refine_par", cand->name);
+                record_sol(t, nm, cand->depth * 3 + 3, te_p);
+                return;
+            }
         }
     }
     /* Rule E: Connected-Component Object-Level Partial-Fitness Residual Refiner */
@@ -1818,7 +1970,8 @@ static void run_zbdd_oe_beam(ZTask *t) {
             }
             if (!okf) continue;
             int cmap[10], used_map = 0;
-            if (check_with_color_map(ftr, t->tr_out, t->n_tr, cmap, &used_map)) {
+            if (check_with_color_map(ftr, t->tr_out, t->n_tr, cmap, &used_map) &&
+                cmap_valid_for_test(ftr, t->n_tr, fte, t->n_te, used_map)) {
                 if (used_map) for (int k = 0; k < t->n_te; k++) apply_cmap(&fte[k], cmap);
                 char wnm[NAME_STRIDE];
                 snprintf(wnm, NAME_STRIDE, "%.120s%s", fast1[fi].name, used_map ? "+cmap" : "");
@@ -1901,7 +2054,8 @@ static void run_zbdd_oe_beam(ZTask *t) {
                 else snprintf(cand.name, NAME_STRIDE, "%.90s->%.32s", pool[p_idx].name, ops[oi].name);
 
                 int cmap[10], used_map = 0;
-                if (check_with_color_map(cand.tr, t->tr_out, t->n_tr, cmap, &used_map)) {
+                if (check_with_color_map(cand.tr, t->tr_out, t->n_tr, cmap, &used_map) &&
+                    cmap_valid_for_test(cand.tr, t->n_tr, cand.te, t->n_te, used_map)) {
                     Grid te_p[MAX_TEST];
                     for (int k = 0; k < t->n_te; k++) {
                         te_p[k] = cand.te[k];
@@ -2062,7 +2216,11 @@ static void run_ca_rules(ZTask *t) {
 
     /* Rule signature: (is_bg ? 0 : 1, n_fg_4 in 0..4, n_fg_8 in 0..8) -> output color or KEEP(255) */
     uint8_t tbl[2][5][9];
+    int tbl_cnt[2][5][9];
+    int tbl_pairs[2][5][9];
     memset(tbl, 254, sizeof(tbl)); /* 254 = unset, 255 = keep */
+    memset(tbl_cnt, 0, sizeof(tbl_cnt));
+    memset(tbl_pairs, 0, sizeof(tbl_pairs));
     int conflict = 0;
     for (int k = 0; k < t->n_tr && !conflict; k++) {
         const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
@@ -2088,10 +2246,23 @@ static void run_ca_rules(ZTask *t) {
                 uint8_t *slot = &tbl[is_fg][n4][n8];
                 if (*slot == 254) *slot = target;
                 else if (*slot != target) { conflict = 1; break; }
+                tbl_cnt[is_fg][n4][n8]++;
+                if (k < 16) tbl_pairs[is_fg][n4][n8] |= (1 << k);
             }
         }
     }
     if (conflict) return;
+    {
+        int n_chg_ca = 0;
+        for (int fg = 0; fg < 2; fg++) for (int n4 = 0; n4 < 5; n4++) for (int n8 = 0; n8 < 9; n8++) {
+            if (tbl[fg][n4][n8] < 10) {
+                n_chg_ca++;
+                if (tbl_cnt[fg][n4][n8] < 2) return;
+                if (t->n_tr >= 2 && __builtin_popcount((unsigned)tbl_pairs[fg][n4][n8]) < 2) return;
+            }
+        }
+        if (n_chg_ca == 0 || n_chg_ca > 5) return;
+    }
 
     Grid tr_p[MAX_PAIRS], te_p[MAX_TEST];
     int all_ok = 1;
@@ -2456,6 +2627,7 @@ static void run_2pass_morph_ca(ZTask *t) {
                 }
             }
             if (!ok || scol < 0 || tcol < 0) continue;
+            if (req_mode == 1 && scol == (int)g_bg(&t->tr_in[0])) continue;
             /* Double-check exact fit on train and apply to test */
             int exact = 1;
             Grid tr_p[MAX_PAIRS], te_p[MAX_TEST];
@@ -2511,7 +2683,11 @@ static void run_directional_ca_rules(ZTask *t) {
 
     /* A. Directional mask (is_fg, has_N_fg, has_S_fg, has_E_fg, has_W_fg) -> target color or KEEP */
     uint8_t dtbl[2][16];
+    int dcnt[2][16];
+    int dpairs[2][16];
     memset(dtbl, 254, sizeof(dtbl)); /* 254 unset, 255 keep */
+    memset(dcnt, 0, sizeof(dcnt));
+    memset(dpairs, 0, sizeof(dpairs));
     int d_ok = 1;
     for (int k = 0; k < t->n_tr && d_ok; k++) {
         const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
@@ -2529,12 +2705,20 @@ static void run_directional_ca_rules(ZTask *t) {
             uint8_t rule = (xv == yv) ? 255 : yv;
             if (dtbl[fg][mask] == 254) dtbl[fg][mask] = rule;
             else if (dtbl[fg][mask] != rule) { d_ok = 0; break; }
+            dcnt[fg][mask]++;
+            if (k < 16) dpairs[fg][mask] |= (1 << k);
         }
     }
     if (d_ok) {
         int any_change = 0;
-        for (int fg = 0; fg < 2; fg++) for (int m = 0; m < 16; m++) if (dtbl[fg][m] < 10) any_change = 1;
-        if (any_change) {
+        for (int fg = 0; fg < 2 && d_ok; fg++) for (int m = 0; m < 16; m++) {
+            if (dtbl[fg][m] < 10) {
+                any_change++;
+                if (dcnt[fg][m] < 2) { d_ok = 0; break; }
+                if (t->n_tr >= 2 && __builtin_popcount((unsigned)dpairs[fg][m]) < 2) { d_ok = 0; break; }
+            }
+        }
+        if (d_ok && any_change > 0 && any_change <= 5) {
             Grid te_p[MAX_TEST];
             for (int k = 0; k < t->n_te; k++) {
                 const Grid *x = &t->te_in[k];
@@ -2724,8 +2908,8 @@ static void run_object_relational_ops(ZTask *t) {
     }
     if (!same_dim) return;
 
-    /* Mode 0: Recolor each 4-conn object (same_color=0/1) by (is_largest / is_smallest / has_holes) */
-    for (int sc = 0; sc <= 1 && t->n_sols < MAX_SOLS; sc++) {
+    /* Mode 0: Recolor each object (8-conn first, then 4-conn) by (is_largest / is_smallest / has_holes) */
+    for (int sc = 1; sc >= 0 && t->n_sols < MAX_SOLS; sc--) {
         /* Induce mapping (rank_tag: 0=middle, 1=max_area, 2=min_area, 3=has_holes) -> target color */
         for (int prop = 0; prop < 2 && t->n_sols < MAX_SOLS; prop++) {
             /* prop=0: max vs min area; prop=1: has_holes (holes>0) vs no_holes */
@@ -2793,8 +2977,12 @@ static void run_object_relational_ops(ZTask *t) {
                         for (int m = 0; m < objs[i].n_cells; m++) {
                             te_p[k].c[objs[i].cells[m]] = (uint8_t)tag_col[tag];
                         }
+                    } else {
+                        te_ok = 0;
+                        break;
                     }
                 }
+                if (!te_ok) break;
             }
             if (te_ok) {
                 char nm[48];
@@ -3497,7 +3685,7 @@ static void run_object_area_and_shape_recolor(ZTask *t) {
 
 /* ---------- Bitboard Family 21: AlexNot Bongard Object Separator, Subgrid Partition Algebra & Strong Symmetry ---------- */
 /* Bongard separator: test universal single-feature object predicates -> {KEEP, DELETE_BG, RECOLOR_C} */
-static int eval_bongard_pred(const ObjInfo *o, int n_objs, int max_a, int min_a, int pid) {
+static int eval_bongard_pred(const ObjInfo *all_objs, const ObjInfo *o, int n_objs, int max_a, int min_a, int pid) {
     int bh = o->r1 - o->r0 + 1, bw = o->c1 - o->c0 + 1;
     switch (pid) {
         case 0: return o->holes > 0;
@@ -3511,9 +3699,11 @@ static int eval_bongard_pred(const ObjInfo *o, int n_objs, int max_a, int min_a,
         case 8: return o->n_cells == 1;
         case 9: return o->n_cells > 1;
         default: {
-            int unique_a = 1;
-            for (int j = 0; j < n_objs; j++) if (&o[0] != NULL && j >= 0) { (void)unique_a; break; }
-            return bh > bw;
+            int cnt = 0;
+            for (int j = 0; j < n_objs; j++) {
+                if (all_objs[j].n_cells == o->n_cells) cnt++;
+            }
+            return cnt == 1;
         }
     }
 }
@@ -3524,63 +3714,68 @@ static void run_bongard_object_rules(ZTask *t) {
         if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { same_dim = 0; break; }
     }
     if (!same_dim) return;
-    for (int sc = 0; sc <= 1 && t->n_sols < MAX_SOLS; sc++) {
-        for (int pid = 0; pid <= 10 && t->n_sols < MAX_SOLS; pid++) {
-            /* Action when pred==1 (act_t) and pred==0 (act_f): -2=unset, -1=KEEP, 0..9=fill_color */
-            int act_t = -2, act_f = -2, ok = 1, any_chg = 0;
-            for (int k = 0; k < t->n_tr && ok; k++) {
-                const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
-                uint8_t bg = g_bg(x);
-                for (int i = 0; i < x->h * x->w; i++) if (x->c[i] == bg && y->c[i] != bg) { ok = 0; break; }
-                if (!ok) break;
-                ObjInfo objs[128];
-                int n_objs = extract_objs(x, sc, objs);
-                if (n_objs < 2) { ok = 0; break; }
-                int max_a = objs[0].n_cells, min_a = objs[0].n_cells;
-                for (int i = 1; i < n_objs; i++) {
-                    if (objs[i].n_cells > max_a) max_a = objs[i].n_cells;
-                    if (objs[i].n_cells < min_a) min_a = objs[i].n_cells;
-                }
-                for (int i = 0; i < n_objs && ok; i++) {
-                    int keep_all = 1, unif = 1;
-                    uint8_t yc0 = y->c[objs[i].cells[0]];
-                    for (int m = 0; m < objs[i].n_cells; m++) {
-                        uint8_t xv = x->c[objs[i].cells[m]], yv = y->c[objs[i].cells[m]];
-                        if (xv != yv) { keep_all = 0; any_chg = 1; }
-                        if (yv != yc0) unif = 0;
+    /* Check unique_area (pid=10) before generic extrema (pid=2,3) and 8-conn before 4-conn */
+    static const int pid_order[11] = {0, 1, 10, 4, 5, 6, 7, 8, 9, 2, 3};
+    for (int conn8 = 1; conn8 >= 0 && t->n_sols < MAX_SOLS; conn8--) {
+        for (int sc = 1; sc >= 0 && t->n_sols < MAX_SOLS; sc--) {
+            for (int pi = 0; pi < 11 && t->n_sols < MAX_SOLS; pi++) {
+                int pid = pid_order[pi];
+                /* Action when pred==1 (act_t) and pred==0 (act_f): -2=unset, -1=KEEP, 0..9=fill_color */
+                int act_t = -2, act_f = -2, ok = 1, any_chg = 0;
+                for (int k = 0; k < t->n_tr && ok; k++) {
+                    const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+                    uint8_t bg = g_bg(x);
+                    for (int i = 0; i < x->h * x->w; i++) if (x->c[i] == bg && y->c[i] != bg) { ok = 0; break; }
+                    if (!ok) break;
+                    ObjInfo objs[128];
+                    int n_objs = extract_objs_conn(x, sc, conn8, objs);
+                    if (n_objs < 2) { ok = 0; break; }
+                    int max_a = objs[0].n_cells, min_a = objs[0].n_cells;
+                    for (int i = 1; i < n_objs; i++) {
+                        if (objs[i].n_cells > max_a) max_a = objs[i].n_cells;
+                        if (objs[i].n_cells < min_a) min_a = objs[i].n_cells;
                     }
-                    int cur_act = keep_all ? -1 : (unif ? (int)yc0 : -3);
-                    if (cur_act == -3) { ok = 0; break; }
-                    int pval = eval_bongard_pred(&objs[i], n_objs, max_a, min_a, pid);
-                    int *slot = pval ? &act_t : &act_f;
-                    if (*slot == -2) *slot = cur_act;
-                    else if (*slot != cur_act) { ok = 0; break; }
-                }
-            }
-            if (!ok || !any_chg || act_t == act_f || act_t == -2 || act_f == -2) continue;
-            Grid te_p[MAX_TEST];
-            for (int k = 0; k < t->n_te; k++) {
-                const Grid *x = &t->te_in[k];
-                te_p[k] = *x;
-                ObjInfo objs[128];
-                int n_objs = extract_objs(x, sc, objs);
-                if (n_objs == 0) continue;
-                int max_a = objs[0].n_cells, min_a = objs[0].n_cells;
-                for (int i = 1; i < n_objs; i++) {
-                    if (objs[i].n_cells > max_a) max_a = objs[i].n_cells;
-                    if (objs[i].n_cells < min_a) min_a = objs[i].n_cells;
-                }
-                for (int i = 0; i < n_objs; i++) {
-                    int pval = eval_bongard_pred(&objs[i], n_objs, max_a, min_a, pid);
-                    int act = pval ? act_t : act_f;
-                    if (act >= 0) {
-                        for (int m = 0; m < objs[i].n_cells; m++) te_p[k].c[objs[i].cells[m]] = (uint8_t)act;
+                    for (int i = 0; i < n_objs && ok; i++) {
+                        int keep_all = 1, unif = 1;
+                        uint8_t yc0 = y->c[objs[i].cells[0]];
+                        for (int m = 0; m < objs[i].n_cells; m++) {
+                            uint8_t xv = x->c[objs[i].cells[m]], yv = y->c[objs[i].cells[m]];
+                            if (xv != yv) { keep_all = 0; any_chg = 1; }
+                            if (yv != yc0) unif = 0;
+                        }
+                        int cur_act = keep_all ? -1 : (unif ? (int)yc0 : -3);
+                        if (cur_act == -3) { ok = 0; break; }
+                        int pval = eval_bongard_pred(objs, &objs[i], n_objs, max_a, min_a, pid);
+                        int *slot = pval ? &act_t : &act_f;
+                        if (*slot == -2) *slot = cur_act;
+                        else if (*slot != cur_act) { ok = 0; break; }
                     }
                 }
+                if (!ok || !any_chg || act_t == act_f || act_t == -2 || act_f == -2) continue;
+                Grid te_p[MAX_TEST];
+                for (int k = 0; k < t->n_te; k++) {
+                    const Grid *x = &t->te_in[k];
+                    te_p[k] = *x;
+                    ObjInfo objs[128];
+                    int n_objs = extract_objs_conn(x, sc, conn8, objs);
+                    if (n_objs == 0) continue;
+                    int max_a = objs[0].n_cells, min_a = objs[0].n_cells;
+                    for (int i = 1; i < n_objs; i++) {
+                        if (objs[i].n_cells > max_a) max_a = objs[i].n_cells;
+                        if (objs[i].n_cells < min_a) min_a = objs[i].n_cells;
+                    }
+                    for (int i = 0; i < n_objs; i++) {
+                        int pval = eval_bongard_pred(objs, &objs[i], n_objs, max_a, min_a, pid);
+                        int act = pval ? act_t : act_f;
+                        if (act >= 0) {
+                            for (int m = 0; m < objs[i].n_cells; m++) te_p[k].c[objs[i].cells[m]] = (uint8_t)act;
+                        }
+                    }
+                }
+                char nm[48];
+                snprintf(nm, sizeof(nm), "c11_bongard_%d_%d_p%d", conn8, sc, pid);
+                record_sol(t, nm, 3, te_p);
             }
-            char nm[48];
-            snprintf(nm, sizeof(nm), "c11_bongard_%d_p%d", sc, pid);
-            record_sol(t, nm, 3, te_p);
         }
     }
 }
@@ -3849,7 +4044,11 @@ static void run_d4_3x3_ca_rules(ZTask *t) {
     for (int mode = 0; mode < 2 && t->n_sols < MAX_SOLS; mode++) {
         /* mode 0: mask bit = neighbor != bg; mode 1: mask bit = neighbor == self */
         uint8_t tbl[2][512];
+        int tbl_cnt[2][512];
+        int tbl_pairs[2][512];
         memset(tbl, 254, sizeof(tbl)); /* 254=unset, 255=keep */
+        memset(tbl_cnt, 0, sizeof(tbl_cnt));
+        memset(tbl_pairs, 0, sizeof(tbl_pairs));
         int conflict = 0;
         for (int k = 0; k < t->n_tr && !conflict; k++) {
             const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
@@ -3876,8 +4075,21 @@ static void run_d4_3x3_ca_rules(ZTask *t) {
                     uint8_t *slot = &tbl[is_fg][cm];
                     if (*slot == 254) *slot = target;
                     else if (*slot != target) { conflict = 1; break; }
+                    tbl_cnt[is_fg][cm]++;
+                    if (k < 16) tbl_pairs[is_fg][cm] |= (1 << k);
                 }
             }
+        }
+        if (!conflict) {
+            int n_d4_chg = 0;
+            for (int fg = 0; fg < 2 && !conflict; fg++) for (int cm = 0; cm < 512; cm++) {
+                if (tbl[fg][cm] < 10) {
+                    n_d4_chg++;
+                    if (tbl_cnt[fg][cm] < 2) { conflict = 1; break; }
+                    if (t->n_tr >= 2 && __builtin_popcount((unsigned)tbl_pairs[fg][cm]) < 2) { conflict = 1; break; }
+                }
+            }
+            if (n_d4_chg == 0 || n_d4_chg > 6) conflict = 1;
         }
         if (conflict) continue;
         Grid te_p[MAX_TEST];
@@ -3929,13 +4141,15 @@ static void run_d4_3x3_ca_rules(ZTask *t) {
                         if (bit) mask |= (1 << ((dr + 1) * 3 + (dc + 1)));
                     }
                     uint8_t rule = tbl[is_fg][d4_canon_3x3_mask(mask)];
-                    if (rule < 10) p->c[r * w + c] = rule;
+                    if (rule >= 10) { all_ok = 0; break; }
+                    p->c[r * w + c] = rule;
                 }
             }
         }
+        if (!all_ok) continue;
         char nm[48];
         snprintf(nm, sizeof(nm), "c11_d4_3x3_ca_m%d", mode);
-        record_sol(t, nm, 2, te_p);
+        record_sol(t, nm, 6, te_p);
     }
 }
 
@@ -4097,9 +4311,37 @@ static void run_enclosed_box_periodic_denoise(ZTask *t) {
                     }
                     int ibh = ir1 - ir0 + 1, ibw = ic1 - ic0 + 1;
                     if (ibh < 1 || ibw < 3) continue;
-                    /* Split on internal uniform divider columns/rows inside the framed box */
+                    /* Split on internal uniform divider columns/rows ONLY when no whole-box period applies */
                     int s_rs[16], s_re[16], s_cs[16], s_ce[16], n_sr = 0, n_sc = 0;
-                    {
+                    int whole_periodic = 0;
+                    if (ibh >= 2 && ibw >= 4) {
+                        int tot_w = ibh * ibw;
+                        for (int pr = 1; pr <= 4 && pr <= ibh && !whole_periodic; pr++) {
+                            for (int pc = 1; pc <= 6 && pc <= ibw; pc++) {
+                                if (pr * pc > 36 || (pr == ibh && pc == ibw) || (2 * pr > ibh && 2 * pc > ibw)) continue;
+                                int ag = 0;
+                                for (int or_ = 0; or_ < pr; or_++) {
+                                    for (int oc = 0; oc < pc; oc++) {
+                                        int cnt[10] = {0};
+                                        for (int rr = or_; rr < ibh; rr += pr) {
+                                            for (int cc = oc; cc < ibw; cc += pc) {
+                                                uint8_t v = x->c[(ir0 + rr) * w + (ic0 + cc)];
+                                                if (v < 10) cnt[v]++;
+                                            }
+                                        }
+                                        int bc = 0;
+                                        for (int col = 0; col < 10; col++) if (cnt[col] > bc) bc = cnt[col];
+                                        ag += bc;
+                                    }
+                                }
+                                if (ag * 100 >= tot_w * 85) { whole_periodic = 1; break; }
+                            }
+                        }
+                    }
+                    if (whole_periodic) {
+                        s_rs[0] = ir0; s_re[0] = ir1; n_sr = 1;
+                        s_cs[0] = ic0; s_ce[0] = ic1; n_sc = 1;
+                    } else {
                         int prev_r = ir0;
                         for (int rr = ir0; rr <= ir1 && n_sr < 15; rr++) {
                             uint8_t v0 = x->c[rr * w + ic0];
@@ -4116,7 +4358,7 @@ static void run_enclosed_box_periodic_denoise(ZTask *t) {
                             uint8_t v0 = x->c[ir0 * w + cc];
                             int unif = 1;
                             for (int rr = ir0 + 1; rr <= ir1; rr++) if (x->c[rr * w + cc] != v0) { unif = 0; break; }
-                            if (unif && ibw >= 4 && v0 == fc) {
+                            if (unif && ibh >= 2 && ibw >= 4 && v0 == fc) {
                                 if (cc > prev_c) { s_cs[n_sc] = prev_c; s_ce[n_sc++] = cc - 1; }
                                 prev_c = cc + 1;
                             }
@@ -4205,7 +4447,7 @@ static void run_enclosed_box_periodic_denoise(ZTask *t) {
                                             pat[off] = (uint8_t)bv;
                                             agrees += bc;
                                         }
-                                        if (agrees > best_agrees && agrees * 100 >= seg_len * 80) {
+                                        if (agrees > best_agrees && agrees * 100 >= seg_len * (seg_len >= 6 ? 72 : 80)) {
                                             best_agrees = agrees;
                                             best_pd = pd;
                                             memcpy(best_pat, pat, 6);
@@ -5465,7 +5707,7 @@ static void run_per_object_inplace_and_shape_zbdd(ZTask *t) {
                 } else { ok = 0; break; }
             }
         }
-        if (ok && any_chg && n_sigs > 0) {
+        if (ok && any_chg && n_sigs > 0 && n_sigs <= 6) {
             Grid te_p[MAX_TEST];
             int te_ok = 1;
             for (int k = 0; k < t->n_te && te_ok; k++) {
@@ -5475,19 +5717,22 @@ static void run_per_object_inplace_and_shape_zbdd(ZTask *t) {
                 int n_objs = extract_objs_cfg(x, diag, sc, objs);
                 for (int i = 0; i < n_objs; i++) {
                     ShapeSig sg;
-                    if (!compute_d4_shape_sig(x, &objs[i], &sg)) continue;
+                    if (!compute_d4_shape_sig(x, &objs[i], &sg)) { te_ok = 0; break; }
+                    int matched = 0;
                     for (int s = 0; s < n_sigs; s++) {
                         if (shapesig_eq(&sigs[s], &sg)) {
                             for (int m = 0; m < objs[i].n_cells; m++) te_p[k].c[objs[i].cells[m]] = sig_col[s];
+                            matched = 1;
                             break;
                         }
                     }
+                    if (!matched) { te_ok = 0; break; }
                 }
             }
             if (te_ok) {
                 char nm[NAME_STRIDE];
                 snprintf(nm, NAME_STRIDE, "c11_d4_shape_recol_%d_%d", diag, sc);
-                record_sol(t, nm, 3, te_p);
+                record_sol(t, nm, 5, te_p);
             }
         }
     }
@@ -5685,11 +5930,13 @@ static void run_local_neighborhood_and_3x3_rule_zbdd(ZTask *t) {
     /* Mode 1: orth_diag (v, n_orth, n_diag, same_orth) [10*5*5*5 = 1250 keys] */
     /* Mode 2: moore_3x3_bin (v, 9-bit fg mask) [10*512 = 5120 keys] */
     int *rule = (int *)malloc(sizeof(int) * 5120);
-    if (!rule) return;
+    int *rule_cnt = (int *)malloc(sizeof(int) * 5120);
+    int *rule_pairs = (int *)malloc(sizeof(int) * 5120);
+    if (!rule || !rule_cnt || !rule_pairs) { free(rule); free(rule_cnt); free(rule_pairs); return; }
 
     for (int mode = 0; mode < 3 && t->n_sols < MAX_SOLS; mode++) {
         int n_keys = (mode == 0) ? 40 : ((mode == 1) ? 1250 : 5120);
-        for (int i = 0; i < n_keys; i++) rule[i] = -1;
+        for (int i = 0; i < n_keys; i++) { rule[i] = -1; rule_cnt[i] = 0; rule_pairs[i] = 0; }
         int changed_keys = 0, conflict = 0;
 
         for (int k = 0; k < t->n_tr && !conflict; k++) {
@@ -5762,13 +6009,31 @@ static void run_local_neighborhood_and_3x3_rule_zbdd(ZTask *t) {
                     } else if (rule[key] != yv) {
                         conflict = 1; break;
                     }
+                    rule_cnt[key]++;
+                    if (k < 16) rule_pairs[key] |= (1 << k);
                 }
             }
+        }
+        if (!conflict && changed_keys > 0) {
+            for (int i = 0; i < n_keys; i++) {
+                if (rule[i] >= 0) {
+                    /* Require multi-cell & multi-pair support for non-identity CA table entries */
+                    uint8_t exp_orig = (mode == 0) ? 255 : (uint8_t)(mode == 1 ? (i / 125) : (i / 512));
+                    if (mode == 0 || rule[i] != exp_orig) {
+                        if (rule_cnt[i] < 2) { conflict = 1; break; }
+                        if (t->n_tr >= 2 && changed_keys >= 3 && __builtin_popcount((unsigned)rule_pairs[i]) < 2) {
+                            conflict = 1; break;
+                        }
+                    }
+                }
+            }
+            if (changed_keys > 6) conflict = 1;
         }
         if (conflict || changed_keys == 0) continue;
 
         Grid te_p[MAX_TEST];
-        for (int k = 0; k < t->n_te; k++) {
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
             const Grid *x = &t->te_in[k];
             te_p[k] = *x;
             int h = x->h, w = x->w;
@@ -5790,7 +6055,7 @@ static void run_local_neighborhood_and_3x3_rule_zbdd(ZTask *t) {
                     }
                 }
             }
-            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            for (int r = 0; r < h && te_ok; r++) for (int c = 0; c < w; c++) {
                 uint8_t xv = x->c[r * w + c];
                 if (xv >= 10) continue;
                 int key = 0;
@@ -5829,14 +6094,18 @@ static void run_local_neighborhood_and_3x3_rule_zbdd(ZTask *t) {
                     }
                     key = xv * 512 + mask;
                 }
-                if (rule[key] >= 0) te_p[k].c[r * w + c] = (uint8_t)rule[key];
+                if (rule[key] < 0) { te_ok = 0; break; }
+                te_p[k].c[r * w + c] = (uint8_t)rule[key];
             }
         }
+        if (!te_ok) continue;
         char nm[NAME_STRIDE];
         snprintf(nm, NAME_STRIDE, "c11_local_%d_k%d", mode, changed_keys);
-        record_sol(t, nm, 3, te_p);
+        record_sol(t, nm, 6, te_p);
     }
     free(rule);
+    free(rule_cnt);
+    free(rule_pairs);
 }
 
 /* ---------- Bitboard Family 33: FairlySymbolic Partial-Fitness Object Co-Evolution (C11) ---------- */
@@ -6314,7 +6583,11 @@ static void run_universal_relational_physics_v2(ZTask *t) {
             }
             uint8_t seen[MAX_CELLS] = {0};
             for (int i = 0; i < n && ok; i++) {
-                if (x->c[i] != bg || ext[i] || seen[i]) continue;
+                if (x->c[i] != bg || ext[i]) {
+                    if (y->c[i] != x->c[i]) { ok = 0; break; }
+                    continue;
+                }
+                if (seen[i]) continue;
                 int hq = 0, ht = 0;
                 uint16_t hcells[MAX_CELLS];
                 seen[i] = 1; hcells[ht++] = (uint16_t)i;
@@ -6339,9 +6612,10 @@ static void run_universal_relational_physics_v2(ZTask *t) {
                 else { ok = 0; break; }
             }
         }
-        if (ok && any_chg && n_map > 0) {
+        if (ok && any_chg && n_map > 0 && n_map <= 6) {
             Grid te_p[MAX_TEST];
-            for (int k = 0; k < t->n_te; k++) {
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
                 const Grid *x = &t->te_in[k];
                 te_p[k] = *x;
                 int h = x->h, w = x->w, n = h * w;
@@ -6366,7 +6640,7 @@ static void run_universal_relational_physics_v2(ZTask *t) {
                     }
                 }
                 uint8_t seen[MAX_CELLS] = {0};
-                for (int i = 0; i < n; i++) {
+                for (int i = 0; i < n && te_ok; i++) {
                     if (x->c[i] != bg || ext[i] || seen[i]) continue;
                     int hq = 0, ht = 0;
                     uint16_t hcells[MAX_CELLS];
@@ -6381,15 +6655,18 @@ static void run_universal_relational_physics_v2(ZTask *t) {
                             if (!seen[ni] && !ext[ni] && x->c[ni] == bg) { seen[ni] = 1; hcells[ht++] = (uint16_t)ni; }
                         }
                     }
+                    int matched_a = 0;
                     for (int a = 0; a < n_map; a++) {
                         if (areas[a] == ht) {
                             for (int m = 0; m < ht; m++) te_p[k].c[hcells[m]] = acol[a];
+                            matched_a = 1;
                             break;
                         }
                     }
+                    if (!matched_a) { te_ok = 0; break; }
                 }
             }
-            record_sol(t, "c11_hole_area_fill", 3, te_p);
+            if (te_ok) record_sol(t, "c11_hole_area_fill", 3, te_p);
         }
     }
 
@@ -6684,19 +6961,31 @@ static void run_residual_guided_refiner_v1(ZTask *t) {
         }
         if (!p_ok) continue;
 
-        /* Refiner 1: Joint `(in_c, pred_c) -> out_c` 10x10 residual rule */
+        /* Refiner 1: Joint `(in_c, pred_c) -> out_c` 10x10 residual rule (strict MDL: acc>=0.70, <=4 changed rules, >=2 cells support each) */
         int tbl[100];
-        for (int j = 0; j < 100; j++) tbl[j] = -1;
-        int tok = 1;
+        int tbl_cnt[100];
+        for (int j = 0; j < 100; j++) { tbl[j] = -1; tbl_cnt[j] = 0; }
+        int tok = (top_score[ti] >= 0.70) ? 1 : 0;
         for (int k = 0; k < t->n_tr && tok; k++) {
             int sz = tr_p[k].h * tr_p[k].w;
             for (int i = 0; i < sz; i++) {
                 uint8_t ic = t->tr_in[k].c[i], pc = tr_p[k].c[i], oc = t->tr_out[k].c[i];
                 if (ic >= 10 || pc >= 10 || oc >= 10) { tok = 0; break; }
                 int key = (int)ic * 10 + (int)pc;
-                if (tbl[key] == -1) tbl[key] = oc;
+                if (tbl[key] == -1) { tbl[key] = oc; tbl_cnt[key] = 1; }
                 else if (tbl[key] != oc) { tok = 0; break; }
+                else { tbl_cnt[key]++; }
             }
+        }
+        if (tok) {
+            int n_changed_rules = 0;
+            for (int j = 0; j < 100; j++) {
+                if (tbl[j] >= 0 && tbl[j] != (j % 10)) {
+                    n_changed_rules++;
+                    if (tbl_cnt[j] < 2) { tok = 0; break; }
+                }
+            }
+            if (n_changed_rules > 4) tok = 0;
         }
         if (tok) {
             Grid te_p[MAX_TEST];
@@ -7172,13 +7461,15 @@ static void run_trm_recursive_residual_v1(ZTask *t) {
 static void run_obj_prop_and_halo_v1(ZTask *t) {
     if (t->n_tr <= 0 || t->n_sols >= MAX_SOLS || now_ms() >= t->deadline_ms) return;
     int same_dim = 1;
+    int tiny_grid = 1;
     for (int k = 0; k < t->n_tr; k++) {
         if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { same_dim = 0; break; }
+        if (t->tr_in[k].h > 3 || t->tr_in[k].w > 3) tiny_grid = 0;
     }
     if (!same_dim) return;
 
-    /* Sub-family A: 4-connected foreground object property -> color map */
-    for (int mode = 0; mode < 3 && t->n_sols < MAX_SOLS; mode++) {
+    /* Sub-family A: 4-connected foreground object property -> color map (skip tiny <=3x3 grids) */
+    for (int mode = 0; mode < 3 && !tiny_grid && t->n_sols < MAX_SOLS; mode++) {
         int keys[256];
         uint8_t vals[256];
         int n_map = 0;
@@ -8170,6 +8461,4114 @@ static void run_tile_sym_ray_v1(ZTask *t) {
     }
 }
 
+/* ---------- Family 40: Monochromatic Block-Grid Summary (n_objs == ho * wo) ---------- */
+static void run_block_grid_summary_v1(ZTask *t) {
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_out[k].h > 10 || t->tr_out[k].w > 10 || t->tr_out[k].h * t->tr_out[k].w < 2) return;
+    }
+    for (int diag = 0; diag <= 1 && t->n_sols < MAX_SOLS; diag++) {
+        for (int sc = 0; sc <= 1 && t->n_sols < MAX_SOLS; sc++) {
+            int ok = 1;
+            int ho0 = -1, wo0 = -1;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+                int ho = y->h, wo = y->w;
+                if (ho0 < 0) { ho0 = ho; wo0 = wo; }
+                ObjInfo objs[128];
+                int n_objs = extract_objs_cfg(x, diag, sc, objs);
+                if (n_objs != ho * wo) { ok = 0; break; }
+                int order[128];
+                for (int i = 0; i < n_objs; i++) order[i] = i;
+                for (int i = 0; i < n_objs; i++) {
+                    for (int j = i + 1; j < n_objs; j++) {
+                        int ri = objs[order[i]].r0 + objs[order[i]].r1;
+                        int rj = objs[order[j]].r0 + objs[order[j]].r1;
+                        if (rj < ri) { int tmp = order[i]; order[i] = order[j]; order[j] = tmp; }
+                    }
+                }
+                for (int r = 0; r < ho && ok; r++) {
+                    int base = r * wo;
+                    for (int i = 0; i < wo; i++) {
+                        for (int j = i + 1; j < wo; j++) {
+                            int ci = objs[order[base + i]].c0 + objs[order[base + i]].c1;
+                            int cj = objs[order[base + j]].c0 + objs[order[base + j]].c1;
+                            if (cj < ci) { int tmp = order[base + i]; order[base + i] = order[base + j]; order[base + j] = tmp; }
+                        }
+                    }
+                    for (int c = 0; c < wo; c++) {
+                        if (objs[order[base + c]].color != y->c[r * wo + c]) { ok = 0; break; }
+                    }
+                }
+            }
+            if (!ok || ho0 <= 0 || wo0 <= 0) continue;
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
+                const Grid *x = &t->te_in[k];
+                ObjInfo objs[128];
+                int n_objs = extract_objs_cfg(x, diag, sc, objs);
+                if (n_objs != ho0 * wo0) { te_ok = 0; break; }
+                int order[128];
+                for (int i = 0; i < n_objs; i++) order[i] = i;
+                for (int i = 0; i < n_objs; i++) {
+                    for (int j = i + 1; j < n_objs; j++) {
+                        int ri = objs[order[i]].r0 + objs[order[i]].r1;
+                        int rj = objs[order[j]].r0 + objs[order[j]].r1;
+                        if (rj < ri) { int tmp = order[i]; order[i] = order[j]; order[j] = tmp; }
+                    }
+                }
+                te_p[k].h = ho0; te_p[k].w = wo0;
+                for (int r = 0; r < ho0; r++) {
+                    int base = r * wo0;
+                    for (int i = 0; i < wo0; i++) {
+                        for (int j = i + 1; j < wo0; j++) {
+                            int ci = objs[order[base + i]].c0 + objs[order[base + i]].c1;
+                            int cj = objs[order[base + j]].c0 + objs[order[base + j]].c1;
+                            if (cj < ci) { int tmp = order[base + i]; order[base + i] = order[base + j]; order[base + j] = tmp; }
+                        }
+                    }
+                    for (int c = 0; c < wo0; c++) {
+                        te_p[k].c[r * wo0 + c] = objs[order[base + c]].color;
+                    }
+                }
+            }
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_block_grid_summary_%d_%d", diag, sc);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+}
+
+/* ---------- Family 41: Collinear Same-Color Pair Connector (Ortho + Diag) ---------- */
+static void apply_pair_connect(const Grid *x, Grid *out, int allow_diag, int fill_mode) {
+    *out = *x;
+    int h = x->h, w = x->w;
+    uint8_t bg = g_bg(x);
+    for (int r = 0; r < h; r++) {
+        for (int c = 0; c < w; c++) {
+            uint8_t col = x->c[r * w + c];
+            if (col == bg) continue;
+            int dirs[4][2] = {{0, 1}, {1, 0}, {1, 1}, {1, -1}};
+            int nd = allow_diag ? 4 : 2;
+            for (int d = 0; d < nd; d++) {
+                int dr = dirs[d][0], dc = dirs[d][1];
+                int rr = r + dr, cc = c + dc;
+                int steps = 0;
+                while (rr >= 0 && rr < h && cc >= 0 && cc < w && x->c[rr * w + cc] == bg) {
+                    rr += dr; cc += dc; steps++;
+                }
+                if (steps > 0 && rr >= 0 && rr < h && cc >= 0 && cc < w && x->c[rr * w + cc] == col) {
+                    uint8_t fc = (fill_mode == 0) ? col : (uint8_t)fill_mode;
+                    int wr = r + dr, wc = c + dc;
+                    while (wr != rr || wc != cc) {
+                        out->c[wr * w + wc] = fc;
+                        wr += dr; wc += dc;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void run_dot_pair_connect_v1(ZTask *t) {
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    for (int allow_diag = 0; allow_diag <= 1 && t->n_sols < MAX_SOLS; allow_diag++) {
+        for (int fm = 0; fm < 10 && t->n_sols < MAX_SOLS; fm++) {
+            int ok = 1, any_chg = 0;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                Grid p;
+                apply_pair_connect(&t->tr_in[k], &p, allow_diag, fm);
+                if (!g_eq(&p, &t->tr_out[k])) { ok = 0; break; }
+                if (!g_eq(&p, &t->tr_in[k])) any_chg = 1;
+            }
+            if (ok && any_chg) {
+                Grid te_p[MAX_TEST];
+                for (int k = 0; k < t->n_te; k++) apply_pair_connect(&t->te_in[k], &te_p[k], allow_diag, fm);
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_pair_connect_%d_%d", allow_diag, fm);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+}
+
+/* ---------- Family 42: Adjacent Marker-Touch Object Recolor ---------- */
+static void apply_marker_touch_recol(const Grid *x, Grid *out, int diag, int absorb_marker) {
+    *out = *x;
+    int h = x->h, w = x->w;
+    uint8_t bg = g_bg(x);
+    ObjInfo objs[128];
+    int n_objs = extract_objs_cfg(x, diag, 1, objs);
+    if (n_objs < 2) return;
+    for (int i = 0; i < n_objs; i++) {
+        if (objs[i].n_cells <= 1) continue;
+        uint8_t hit_col = 0;
+        int hit_cnt = 0;
+        for (int j = 0; j < n_objs; j++) {
+            if (i == j || objs[j].n_cells != 1) continue;
+            int mr = objs[j].cells[0] / w, mc = objs[j].cells[0] % w;
+            int adj = 0;
+            for (int m = 0; m < objs[i].n_cells && !adj; m++) {
+                int or_ = objs[i].cells[m] / w, oc = objs[i].cells[m] % w;
+                int dr = abs(mr - or_), dc = abs(mc - oc);
+                if ((diag == 0 && dr + dc == 1) || (diag == 1 && dr <= 1 && dc <= 1 && (dr + dc) > 0)) adj = 1;
+            }
+            if (adj) {
+                if (hit_cnt == 0) { hit_col = objs[j].color; hit_cnt = 1; }
+                else if (hit_col != objs[j].color) { hit_cnt = 99; break; }
+            }
+        }
+        if (hit_cnt == 1) {
+            for (int m = 0; m < objs[i].n_cells; m++) out->c[objs[i].cells[m]] = hit_col;
+            if (absorb_marker) {
+                for (int j = 0; j < n_objs; j++) {
+                    if (objs[j].n_cells == 1 && objs[j].color == hit_col) {
+                        int mr = objs[j].cells[0] / w, mc = objs[j].cells[0] % w;
+                        for (int m = 0; m < objs[i].n_cells; m++) {
+                            int or_ = objs[i].cells[m] / w, oc = objs[i].cells[m] % w;
+                            int dr = abs(mr - or_), dc = abs(mc - oc);
+                            if ((diag == 0 && dr + dc == 1) || (diag == 1 && dr <= 1 && dc <= 1)) {
+                                out->c[objs[j].cells[0]] = bg;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void run_marker_touch_recolor_v1(ZTask *t) {
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    for (int diag = 0; diag <= 1 && t->n_sols < MAX_SOLS; diag++) {
+        for (int absorb = 0; absorb <= 1 && t->n_sols < MAX_SOLS; absorb++) {
+            int ok = 1, any_chg = 0;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                Grid p;
+                apply_marker_touch_recol(&t->tr_in[k], &p, diag, absorb);
+                if (!g_eq(&p, &t->tr_out[k])) { ok = 0; break; }
+                if (!g_eq(&p, &t->tr_in[k])) any_chg = 1;
+            }
+            if (ok && any_chg) {
+                Grid te_p[MAX_TEST];
+                for (int k = 0; k < t->n_te; k++) apply_marker_touch_recol(&t->te_in[k], &te_p[k], diag, absorb);
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_marker_touch_%d_%d", diag, absorb);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+}
+
+/* ---------- Family 43: Masked Solid-Rectangle Symmetry & Lattice Crop ---------- */
+static int find_solid_mask_rect(const Grid *g, int want_h, int want_w, uint8_t force_col, int use_force, int *out_r0, int *out_c0, uint8_t *out_mc) {
+    int h = g->h, w = g->w;
+    int best_cnt = 0;
+    int best_r0 = -1, best_c0 = -1;
+    uint8_t best_mc = 0;
+    for (int mc = 0; mc <= 9; mc++) {
+        if (use_force && mc != (int)force_col) continue;
+        int r0 = h, r1 = -1, c0 = w, c1 = -1, cnt = 0;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            if (g->c[r * w + c] == (uint8_t)mc) {
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+                cnt++;
+            }
+        }
+        if (r1 < r0 || c1 < c0) continue;
+        int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+        if (cnt != bh * bw) continue;
+        if (want_h > 0 && (bh != want_h || bw != want_w)) continue;
+        if (bh < 2 || bw < 2 || bh * bw >= h * w / 2) continue;
+        /* Prefer mask colors that form an exact isolated solid rectangle and don't appear elsewhere */
+        best_r0 = r0; best_c0 = c0; best_mc = (uint8_t)mc; best_cnt++;
+    }
+    if (best_cnt == 1) {
+        *out_r0 = best_r0; *out_c0 = best_c0; *out_mc = best_mc;
+        return 1;
+    }
+    return 0;
+}
+
+static int find_solid_mask_rect_any(const Grid *g, uint8_t force_col, int use_force, int *out_r0, int *out_c0, int *out_bh, int *out_bw, uint8_t *out_mc) {
+    int h = g->h, w = g->w;
+    int found = 0;
+    for (int mc = 0; mc <= 9; mc++) {
+        if (use_force && mc != (int)force_col) continue;
+        int r0 = h, r1 = -1, c0 = w, c1 = -1, cnt = 0;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            if (g->c[r * w + c] == (uint8_t)mc) {
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+                cnt++;
+            }
+        }
+        if (r1 < r0 || c1 < c0) continue;
+        int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+        if (cnt == bh * bw && bh >= 2 && bw >= 2 && bh * bw < h * w / 2) {
+            *out_r0 = r0; *out_c0 = c0; *out_bh = bh; *out_bw = bw; *out_mc = (uint8_t)mc;
+            found++;
+        }
+    }
+    return found == 1;
+}
+
+static void run_masked_rect_symmetry_crop_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    /* Check if all train outputs match a single solid mask rectangle in each train input */
+    int tr_r0[MAX_PAIRS], tr_c0[MAX_PAIRS];
+    uint8_t tr_mc[MAX_PAIRS];
+    int common_mc = -1;
+    for (int k = 0; k < t->n_tr; k++) {
+        const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+        if (!find_solid_mask_rect(x, y->h, y->w, 0, 0, &tr_r0[k], &tr_c0[k], &tr_mc[k])) return;
+        if (k == 0) common_mc = tr_mc[k];
+        else if (common_mc != tr_mc[k]) common_mc = -2;
+    }
+    int use_force = (common_mc >= 0);
+    uint8_t force_col = use_force ? (uint8_t)common_mc : 0;
+
+    /* Try D4 global symmetries + 2D periodic lattice */
+    for (int sym = 0; sym <= 7 && t->n_sols < MAX_SOLS; sym++) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            Grid tx;
+            if (sym <= 5) {
+                op_d4_geom(x, &tx, sym);
+                if (tx.h != x->h || tx.w != x->w) { ok = 0; break; }
+            } else if (sym == 6) {
+                /* Vertical mirror across center: r' = h - 1 - r, c' = c */
+                op_d4_geom(x, &tx, 4);
+            } else {
+                /* 90-deg + flip or 4-way: transpose if square */
+                if (x->h != x->w) { ok = 0; break; }
+                op_d4_geom(x, &tx, 5);
+            }
+            for (int r = 0; r < y->h && ok; r++) {
+                for (int c = 0; c < y->w; c++) {
+                    uint8_t v = tx.c[(tr_r0[k] + r) * tx.w + (tr_c0[k] + c)];
+                    if (v != y->c[r * y->w + c] || v == tr_mc[k]) { ok = 0; break; }
+                }
+            }
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
+                const Grid *x = &t->te_in[k];
+                int r0, c0, bh, bw; uint8_t mc;
+                if (!find_solid_mask_rect_any(x, force_col, use_force, &r0, &c0, &bh, &bw, &mc)) { te_ok = 0; break; }
+                Grid tx;
+                if (sym <= 5) op_d4_geom(x, &tx, sym);
+                else if (sym == 6) op_d4_geom(x, &tx, 4);
+                else { if (x->h != x->w) { te_ok = 0; break; } op_d4_geom(x, &tx, 5); }
+                if (tx.h != x->h || tx.w != x->w) { te_ok = 0; break; }
+                te_p[k].h = bh; te_p[k].w = bw;
+                for (int r = 0; r < bh && te_ok; r++) {
+                    for (int c = 0; c < bw; c++) {
+                        uint8_t v = tx.c[(r0 + r) * tx.w + (c0 + c)];
+                        if (v == mc) { te_ok = 0; break; }
+                        te_p[k].c[r * bw + c] = v;
+                    }
+                }
+            }
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_masked_rect_sym_%d", sym);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+
+    /* Try 4-way quadrant mirror / center-symmetry vote (works when mask overlaps 1 quadrant of D4-symmetric image) */
+    if (t->n_sols < MAX_SOLS) {
+        for (int mode = 0; mode < 2 && t->n_sols < MAX_SOLS; mode++) {
+            /* mode 0: 4-way D4 flip consensus; mode 1: 8-way D4 + transpose consensus */
+            int ok = 1;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+                int h = x->h, w = x->w;
+                for (int r = 0; r < y->h && ok; r++) {
+                    for (int c = 0; c < y->w; c++) {
+                        int gr = tr_r0[k] + r, gc = tr_c0[k] + c;
+                        int cand_r[7] = {gr, h - 1 - gr, h - 1 - gr, gc, h - 1 - gc, w - 1 - gr, w - 1 - gc};
+                        int cand_c[7] = {w - 1 - gc, gc, w - 1 - gc, gr, w - 1 - gr, gc, h - 1 - gr};
+                        int n_c = (mode == 1 && h == w) ? 7 : 3;
+                        uint8_t picked = tr_mc[k];
+                        int counts[10] = {0};
+                        for (int q = 0; q < n_c; q++) {
+                            int rr = cand_r[q], cc = cand_c[q];
+                            if (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                                uint8_t v = x->c[rr * w + cc];
+                                if (v != tr_mc[k] && v < 10) counts[v]++;
+                            }
+                        }
+                        int best_cnt = 0;
+                        for (int col = 0; col < 10; col++) {
+                            if (counts[col] > best_cnt) { best_cnt = counts[col]; picked = (uint8_t)col; }
+                        }
+                        if (best_cnt == 0 || picked != y->c[r * y->w + c]) { ok = 0; break; }
+                    }
+                }
+            }
+            if (ok) {
+                Grid te_p[MAX_TEST];
+                int te_ok = 1;
+                for (int k = 0; k < t->n_te && te_ok; k++) {
+                    const Grid *x = &t->te_in[k];
+                    int r0, c0, bh, bw; uint8_t mc;
+                    if (!find_solid_mask_rect_any(x, force_col, use_force, &r0, &c0, &bh, &bw, &mc)) { te_ok = 0; break; }
+                    int h = x->h, w = x->w;
+                    te_p[k].h = bh; te_p[k].w = bw;
+                    for (int r = 0; r < bh && te_ok; r++) {
+                        for (int c = 0; c < bw; c++) {
+                            int gr = r0 + r, gc = c0 + c;
+                            int cand_r[7] = {gr, h - 1 - gr, h - 1 - gr, gc, h - 1 - gc, w - 1 - gr, w - 1 - gc};
+                            int cand_c[7] = {w - 1 - gc, gc, w - 1 - gc, gr, w - 1 - gr, gc, h - 1 - gr};
+                            int n_c = (mode == 1 && h == w) ? 7 : 3;
+                            int counts[10] = {0};
+                            for (int q = 0; q < n_c; q++) {
+                                int rr = cand_r[q], cc = cand_c[q];
+                                if (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                                    uint8_t v = x->c[rr * w + cc];
+                                    if (v != mc && v < 10) counts[v]++;
+                                }
+                            }
+                            uint8_t picked = mc; int best_cnt = 0;
+                            for (int col = 0; col < 10; col++) {
+                                if (counts[col] > best_cnt) { best_cnt = counts[col]; picked = (uint8_t)col; }
+                            }
+                            if (best_cnt == 0) { te_ok = 0; break; }
+                            te_p[k].c[r * bw + c] = picked;
+                        }
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "c11_masked_rect_d4vote_%d", mode);
+                    record_sol(t, nm, 2, te_p);
+                }
+            }
+        }
+    }
+
+    /* Per-grid visible-consistency best self-symmetry crop (tr/antitr/axis-flip/pt-sym, zero peeking at y!) */
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            int h = x->h, w = x->w;
+            uint8_t mc = tr_mc[k];
+            int best_kind = -1, best_rs = 0, best_cs = 0, best_score = -1;
+            /* kind 0: vert flip r'=rs-r, kind 1: horiz flip c'=cs-c, kind 2: transpose (dr_off, dc_off=0), kind 3: antitranspose */
+            for (int rs = h - 9; rs <= h + 7; rs++) {
+                int matches = 0, mismatches = 0, covered = 0;
+                for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                    uint8_t v = x->c[r * w + c];
+                    int rr = rs - r;
+                    if (rr < 0 || rr >= h) continue;
+                    uint8_t v2 = x->c[rr * w + c];
+                    if (v == mc) { if (v2 != mc) covered++; }
+                    else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                }
+                if (mismatches == 0 && covered == y->h * y->w && matches > best_score) {
+                    best_score = matches; best_kind = 0; best_rs = rs;
+                }
+            }
+            for (int cs = w - 9; cs <= w + 7; cs++) {
+                int matches = 0, mismatches = 0, covered = 0;
+                for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                    uint8_t v = x->c[r * w + c];
+                    int cc = cs - c;
+                    if (cc < 0 || cc >= w) continue;
+                    uint8_t v2 = x->c[r * w + cc];
+                    if (v == mc) { if (v2 != mc) covered++; }
+                    else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                }
+                if (mismatches == 0 && covered == y->h * y->w && matches > best_score) {
+                    best_score = matches; best_kind = 1; best_cs = cs;
+                }
+            }
+            if (h == w) {
+                for (int kd = 2; kd <= 3; kd++) {
+                    int matches = 0, mismatches = 0, covered = 0;
+                    for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                        uint8_t v = x->c[r * w + c];
+                        int rr = (kd == 2) ? c : (w - 1 - c);
+                        int cc = (kd == 2) ? r : (h - 1 - r);
+                        uint8_t v2 = x->c[rr * w + cc];
+                        if (v == mc) { if (v2 != mc) covered++; }
+                        else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                    }
+                    if (mismatches == 0 && covered == y->h * y->w && matches > best_score) {
+                        best_score = matches; best_kind = kd;
+                    }
+                }
+            }
+            if (best_kind < 0) { ok = 0; break; }
+            for (int r = 0; r < y->h && ok; r++) for (int c = 0; c < y->w; c++) {
+                int gr = tr_r0[k] + r, gc = tr_c0[k] + c;
+                int rr = (best_kind == 0) ? (best_rs - gr) : (best_kind == 1 ? gr : (best_kind == 2 ? gc : (w - 1 - gc)));
+                int cc = (best_kind == 1) ? (best_cs - gc) : (best_kind == 0 ? gc : (best_kind == 2 ? gr : (h - 1 - gr)));
+                if (x->c[rr * w + cc] != y->c[r * y->w + c]) { ok = 0; break; }
+            }
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
+                const Grid *x = &t->te_in[k];
+                int r0, c0, bh, bw; uint8_t mc;
+                if (!find_solid_mask_rect_any(x, force_col, use_force, &r0, &c0, &bh, &bw, &mc)) { te_ok = 0; break; }
+                int h = x->h, w = x->w;
+                int best_kind = -1, best_rs = 0, best_cs = 0, best_score = -1;
+                for (int rs = h - 9; rs <= h + 7; rs++) {
+                    int matches = 0, mismatches = 0, covered = 0;
+                    for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                        uint8_t v = x->c[r * w + c];
+                        int rr = rs - r;
+                        if (rr < 0 || rr >= h) continue;
+                        uint8_t v2 = x->c[rr * w + c];
+                        if (v == mc) { if (v2 != mc) covered++; }
+                        else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                    }
+                    if (mismatches == 0 && covered == bh * bw && matches > best_score) {
+                        best_score = matches; best_kind = 0; best_rs = rs;
+                    }
+                }
+                for (int cs = w - 9; cs <= w + 7; cs++) {
+                    int matches = 0, mismatches = 0, covered = 0;
+                    for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                        uint8_t v = x->c[r * w + c];
+                        int cc = cs - c;
+                        if (cc < 0 || cc >= w) continue;
+                        uint8_t v2 = x->c[r * w + cc];
+                        if (v == mc) { if (v2 != mc) covered++; }
+                        else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                    }
+                    if (mismatches == 0 && covered == bh * bw && matches > best_score) {
+                        best_score = matches; best_kind = 1; best_cs = cs;
+                    }
+                }
+                if (h == w) {
+                    for (int kd = 2; kd <= 3; kd++) {
+                        int matches = 0, mismatches = 0, covered = 0;
+                        for (int r = 0; r < h && mismatches == 0; r++) for (int c = 0; c < w; c++) {
+                            uint8_t v = x->c[r * w + c];
+                            int rr = (kd == 2) ? c : (w - 1 - c);
+                            int cc = (kd == 2) ? r : (h - 1 - r);
+                            uint8_t v2 = x->c[rr * w + cc];
+                            if (v == mc) { if (v2 != mc) covered++; }
+                            else if (v2 != mc) { if (v == v2) matches++; else { mismatches++; break; } }
+                        }
+                        if (mismatches == 0 && covered == bh * bw && matches > best_score) {
+                            best_score = matches; best_kind = kd;
+                        }
+                    }
+                }
+                if (best_kind < 0) { te_ok = 0; break; }
+                te_p[k].h = bh; te_p[k].w = bw;
+                for (int r = 0; r < bh; r++) for (int c = 0; c < bw; c++) {
+                    int gr = r0 + r, gc = c0 + c;
+                    int rr = (best_kind == 0) ? (best_rs - gr) : (best_kind == 1 ? gr : (best_kind == 2 ? gc : (w - 1 - gc)));
+                    int cc = (best_kind == 1) ? (best_cs - gc) : (best_kind == 0 ? gc : (best_kind == 2 ? gr : (h - 1 - gr)));
+                    te_p[k].c[r * bw + c] = x->c[rr * w + cc];
+                }
+            }
+            if (te_ok) {
+                record_sol(t, "c11_masked_rect_per_grid_sym", 2, te_p);
+            }
+        }
+    }
+
+    /* Multi-symmetry consensus inpaint: exact mm==0 symmetries first, low-mismatch fallback for uncovered mask cells */
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            int h = x->h, w = x->w;
+            uint8_t mc = tr_mc[k];
+            for (int r = 0; r < y->h && ok; r++) for (int c = 0; c < y->w; c++) {
+                int gr = tr_r0[k] + r, gc = tr_c0[k] + c;
+                int votes_exact[10] = {0}, votes_near[10] = {0};
+                for (int rs = h - 9; rs <= h + 7; rs++) {
+                    int rr = rs - gr;
+                    if (rr < 0 || rr >= h) continue;
+                    uint8_t cand = x->c[rr * w + gc];
+                    if (cand == mc) continue;
+                    int m = 0, mm = 0;
+                    for (int r2 = 0; r2 < h; r2++) {
+                        int r2p = rs - r2;
+                        if (r2p < 0 || r2p >= h) continue;
+                        for (int c2 = 0; c2 < w; c2++) {
+                            uint8_t a = x->c[r2 * w + c2], b = x->c[r2p * w + c2];
+                            if (a != mc && b != mc) { if (a == b) m++; else mm++; }
+                        }
+                    }
+                    if (mm == 0 && m > 20) votes_exact[cand] += m;
+                    else if (m > 20 && mm * 12 <= m) votes_near[cand] += (m - 10 * mm);
+                }
+                for (int cs = w - 9; cs <= w + 7; cs++) {
+                    int cc = cs - gc;
+                    if (cc < 0 || cc >= w) continue;
+                    uint8_t cand = x->c[gr * w + cc];
+                    if (cand == mc) continue;
+                    int m = 0, mm = 0;
+                    for (int r2 = 0; r2 < h; r2++) for (int c2 = 0; c2 < w; c2++) {
+                        int c2p = cs - c2;
+                        if (c2p < 0 || c2p >= w) continue;
+                        uint8_t a = x->c[r2 * w + c2], b = x->c[r2 * w + c2p];
+                        if (a != mc && b != mc) { if (a == b) m++; else mm++; }
+                    }
+                    if (mm == 0 && m > 20) votes_exact[cand] += m;
+                    else if (m > 20 && mm * 12 <= m) votes_near[cand] += (m - 10 * mm);
+                }
+                if (h == w) {
+                    int tr_r = gc, tr_c = gr;
+                    uint8_t cand = x->c[tr_r * w + tr_c];
+                    if (cand != mc) {
+                        int m = 0, mm = 0;
+                        for (int r2 = 0; r2 < h; r2++) for (int c2 = 0; c2 < w; c2++) {
+                            uint8_t a = x->c[r2 * w + c2], b = x->c[c2 * w + r2];
+                            if (a != mc && b != mc) { if (a == b) m++; else mm++; }
+                        }
+                        if (mm == 0 && m > 20) votes_exact[cand] += m;
+                        else if (m > 20 && mm * 8 <= m) votes_near[cand] += (m - 8 * mm);
+                    }
+                }
+                uint8_t picked = mc; int best_v = 0;
+                for (int col = 0; col < 10; col++) if (votes_exact[col] > best_v) { best_v = votes_exact[col]; picked = (uint8_t)col; }
+                if (best_v == 0) {
+                    for (int col = 0; col < 10; col++) if (votes_near[col] > best_v) { best_v = votes_near[col]; picked = (uint8_t)col; }
+                }
+                if (best_v == 0 || picked != y->c[r * y->w + c]) { ok = 0; break; }
+            }
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
+                const Grid *x = &t->te_in[k];
+                int r0, c0, bh, bw; uint8_t mc;
+                if (!find_solid_mask_rect_any(x, force_col, use_force, &r0, &c0, &bh, &bw, &mc)) { te_ok = 0; break; }
+                int h = x->h, w = x->w;
+                /* Precompute valid symmetries for this test grid once */
+                int fv_m[32] = {0}, fv_mm[32] = {0}, fh_m[32] = {0}, fh_mm[32] = {0};
+                int tr_m = 0, tr_mm = 0;
+                for (int i = 0; i < 17; i++) {
+                    int rs = (h - 9) + i;
+                    int m = 0, mm = 0;
+                    for (int r2 = 0; r2 < h; r2++) {
+                        int r2p = rs - r2;
+                        if (r2p < 0 || r2p >= h) continue;
+                        for (int c2 = 0; c2 < w; c2++) {
+                            uint8_t a = x->c[r2 * w + c2], b = x->c[r2p * w + c2];
+                            if (a != mc && b != mc) { if (a == b) m++; else mm++; }
+                        }
+                    }
+                    fv_m[i] = m; fv_mm[i] = mm;
+                }
+                for (int i = 0; i < 17; i++) {
+                    int cs = (w - 9) + i;
+                    int m = 0, mm = 0;
+                    for (int r2 = 0; r2 < h; r2++) for (int c2 = 0; c2 < w; c2++) {
+                        int c2p = cs - c2;
+                        if (c2p < 0 || c2p >= w) continue;
+                        uint8_t a = x->c[r2 * w + c2], b = x->c[r2 * w + c2p];
+                        if (a != mc && b != mc) { if (a == b) m++; else mm++; }
+                    }
+                    fh_m[i] = m; fh_mm[i] = mm;
+                }
+                if (h == w) {
+                    for (int r2 = 0; r2 < h; r2++) for (int c2 = 0; c2 < w; c2++) {
+                        uint8_t a = x->c[r2 * w + c2], b = x->c[c2 * w + r2];
+                        if (a != mc && b != mc) { if (a == b) tr_m++; else tr_mm++; }
+                    }
+                }
+                te_p[k].h = bh; te_p[k].w = bw;
+                for (int r = 0; r < bh && te_ok; r++) for (int c = 0; c < bw; c++) {
+                    int gr = r0 + r, gc = c0 + c;
+                    int votes_exact[10] = {0}, votes_near[10] = {0};
+                    for (int i = 0; i < 17; i++) {
+                        int rr = (h - 9 + i) - gr;
+                        if (rr < 0 || rr >= h) continue;
+                        uint8_t cand = x->c[rr * w + gc];
+                        if (cand == mc) continue;
+                        if (fv_mm[i] == 0 && fv_m[i] > 20) votes_exact[cand] += fv_m[i];
+                        else if (fv_m[i] > 20 && fv_mm[i] * 12 <= fv_m[i]) votes_near[cand] += (fv_m[i] - 10 * fv_mm[i]);
+                    }
+                    for (int i = 0; i < 17; i++) {
+                        int cc = (w - 9 + i) - gc;
+                        if (cc < 0 || cc >= w) continue;
+                        uint8_t cand = x->c[gr * w + cc];
+                        if (cand == mc) continue;
+                        if (fh_mm[i] == 0 && fh_m[i] > 20) votes_exact[cand] += fh_m[i];
+                        else if (fh_m[i] > 20 && fh_mm[i] * 12 <= fh_m[i]) votes_near[cand] += (fh_m[i] - 10 * fh_mm[i]);
+                    }
+                    if (h == w) {
+                        uint8_t cand = x->c[gc * w + gr];
+                        if (cand != mc) {
+                            if (tr_mm == 0 && tr_m > 20) votes_exact[cand] += tr_m;
+                            else if (tr_m > 20 && tr_mm * 8 <= tr_m) votes_near[cand] += (tr_m - 8 * tr_mm);
+                        }
+                    }
+                    uint8_t picked = mc; int best_v = 0;
+                    for (int col = 0; col < 10; col++) if (votes_exact[col] > best_v) { best_v = votes_exact[col]; picked = (uint8_t)col; }
+                    if (best_v == 0) {
+                        for (int col = 0; col < 10; col++) if (votes_near[col] > best_v) { best_v = votes_near[col]; picked = (uint8_t)col; }
+                    }
+                    if (best_v == 0) { te_ok = 0; break; }
+                    te_p[k].c[r * bw + c] = picked;
+                }
+            }
+            if (te_ok) record_sol(t, "c11_masked_rect_multi_sym", 2, te_p);
+        }
+    }
+}
+
+/* ---------- Family 44: Hollow vs Solid Uniform-Box Object Grid Pack ---------- */
+static int apply_hollow_solid_pack(const Grid *x, Grid *out, int diag, int hollow_first, int sort_by_pos) {
+    ObjInfo objs[128];
+    int n_objs = extract_objs_cfg(x, diag, 1, objs);
+    if (n_objs < 2 || n_objs > 64) return 0;
+    int bh = objs[0].r1 - objs[0].r0 + 1;
+    int bw = objs[0].c1 - objs[0].c0 + 1;
+    if (bh < 2 || bw < 2 || bh > 12 || bw > 12) return 0;
+    for (int i = 1; i < n_objs; i++) {
+        if ((objs[i].r1 - objs[i].r0 + 1) != bh || (objs[i].c1 - objs[i].c0 + 1) != bw) return 0;
+    }
+    int grp_a[64], na = 0, grp_b[64], nb = 0;
+    for (int i = 0; i < n_objs; i++) {
+        int is_hollow = (objs[i].holes > 0 || objs[i].n_cells < bh * bw) ? 1 : 0;
+        if ((is_hollow && hollow_first) || (!is_hollow && !hollow_first)) grp_a[na++] = i;
+        else grp_b[nb++] = i;
+    }
+    if (na == 0 && nb == 0) return 0;
+    int rows = na > nb ? na : nb;
+    if (rows * bh > MAX_DIM || 2 * bw > MAX_DIM) return 0;
+    if (sort_by_pos) {
+        for (int i = 0; i < na; i++) for (int j = i + 1; j < na; j++) {
+            int ka = objs[grp_a[i]].r0 * 64 + objs[grp_a[i]].c0;
+            int kb = objs[grp_a[j]].r0 * 64 + objs[grp_a[j]].c0;
+            if (kb < ka) { int t = grp_a[i]; grp_a[i] = grp_a[j]; grp_a[j] = t; }
+        }
+        for (int i = 0; i < nb; i++) for (int j = i + 1; j < nb; j++) {
+            int ka = objs[grp_b[i]].r0 * 64 + objs[grp_b[i]].c0;
+            int kb = objs[grp_b[j]].r0 * 64 + objs[grp_b[j]].c0;
+            if (kb < ka) { int t = grp_b[i]; grp_b[i] = grp_b[j]; grp_b[j] = t; }
+        }
+    }
+    uint8_t bg = g_bg(x);
+    out->h = rows * bh;
+    out->w = 2 * bw;
+    memset(out->c, bg, (size_t)(out->h * out->w));
+    for (int r = 0; r < rows; r++) {
+        if (r < na) {
+            const ObjInfo *o = &objs[grp_a[r]];
+            for (int m = 0; m < o->n_cells; m++) {
+                int rr = o->cells[m] / x->w - o->r0, cc = o->cells[m] % x->w - o->c0;
+                out->c[(r * bh + rr) * out->w + cc] = x->c[o->cells[m]];
+            }
+        }
+        if (r < nb) {
+            const ObjInfo *o = &objs[grp_b[r]];
+            for (int m = 0; m < o->n_cells; m++) {
+                int rr = o->cells[m] / x->w - o->r0, cc = o->cells[m] % x->w - o->c0;
+                out->c[(r * bh + rr) * out->w + (bw + cc)] = x->c[o->cells[m]];
+            }
+        }
+    }
+    return 1;
+}
+
+static void run_hollow_solid_object_pack_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    for (int diag = 0; diag <= 1 && t->n_sols < MAX_SOLS; diag++) {
+        for (int hf = 0; hf <= 1 && t->n_sols < MAX_SOLS; hf++) {
+            for (int sp = 0; sp <= 1 && t->n_sols < MAX_SOLS; sp++) {
+                int ok = 1;
+                for (int k = 0; k < t->n_tr && ok; k++) {
+                    Grid p;
+                    if (!apply_hollow_solid_pack(&t->tr_in[k], &p, diag, hf, sp) || !g_eq(&p, &t->tr_out[k])) ok = 0;
+                }
+                if (ok) {
+                    Grid te_p[MAX_TEST];
+                    int te_ok = 1;
+                    for (int k = 0; k < t->n_te && te_ok; k++) {
+                        if (!apply_hollow_solid_pack(&t->te_in[k], &te_p[k], diag, hf, sp)) te_ok = 0;
+                    }
+                    if (te_ok) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "c11_hollow_solid_pack_%d_%d_%d", diag, hf, sp);
+                        record_sol(t, nm, 3, te_p);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Family 45: Half-Grid Fold / Crop-Overlay Synthesis ---------- */
+static void run_divider_half_fold_overlay_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    int all_same_h = 1, all_same_w = 1;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_out[k].w >= t->tr_in[k].w) all_same_h = 0;
+        if (t->tr_in[k].w != t->tr_out[k].w || t->tr_out[k].h >= t->tr_in[k].h) all_same_w = 0;
+    }
+    if (!all_same_h && !all_same_w) return;
+    /* Try horizontal fold-overlay (keep left [0..wo), fold right [wo..w) with flipH/direct/rot180) */
+    for (int axis = 0; axis < 2 && t->n_sols < MAX_SOLS; axis++) {
+        if ((axis == 0 && !all_same_h) || (axis == 1 && !all_same_w)) continue;
+        for (int fold_mode = 0; fold_mode < 3 && t->n_sols < MAX_SOLS; fold_mode++) {
+            /* fold_mode 0: flip across cut, 1: direct shift, 2: rot180 */
+            int ok = 1;
+            int cut_ratio_num = -1, cut_ratio_den = -1;
+            int const_out_dim = t->tr_out[0].w;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+                uint8_t bg = g_bg(x);
+                int ho = y->h, wo = y->w;
+                if (axis == 0 && wo != const_out_dim) const_out_dim = -1;
+                if (axis == 1 && ho != t->tr_out[0].h) const_out_dim = -1;
+                (void)cut_ratio_num; (void)cut_ratio_den;
+                Grid out; out.h = ho; out.w = wo;
+                if (axis == 0) {
+                    int rem_w = x->w - wo;
+                    for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                        uint8_t v = x->c[r * x->w + c];
+                        int sc = (fold_mode == 0) ? (x->w - 1 - c) : ((fold_mode == 1) ? (wo + c) : (x->w - 1 - c));
+                        int sr = (fold_mode == 2) ? (ho - 1 - r) : r;
+                        if (sc >= wo && sc < x->w && (sc - wo) < rem_w) {
+                            uint8_t ov = x->c[sr * x->w + sc];
+                            if (v == bg && ov != bg) v = ov;
+                        }
+                        out.c[r * wo + c] = v;
+                    }
+                } else {
+                    int rem_h = x->h - ho;
+                    for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                        uint8_t v = x->c[r * x->w + c];
+                        int sr = (fold_mode == 0) ? (x->h - 1 - r) : ((fold_mode == 1) ? (ho + r) : (x->h - 1 - r));
+                        int sc = (fold_mode == 2) ? (wo - 1 - c) : c;
+                        if (sr >= ho && sr < x->h && (sr - ho) < rem_h) {
+                            uint8_t ov = x->c[sr * x->w + sc];
+                            if (v == bg && ov != bg) v = ov;
+                        }
+                        out.c[r * wo + c] = v;
+                    }
+                }
+                if (!g_eq(&out, y)) ok = 0;
+            }
+            if (ok && const_out_dim > 0) {
+                Grid te_p[MAX_TEST];
+                int te_ok = 1;
+                for (int k = 0; k < t->n_te && te_ok; k++) {
+                    const Grid *x = &t->te_in[k];
+                    uint8_t bg = g_bg(x);
+                    int ho = (axis == 0) ? x->h : t->tr_out[0].h;
+                    int wo = (axis == 0) ? t->tr_out[0].w : x->w;
+                    if (ho > x->h || wo > x->w) { te_ok = 0; break; }
+                    te_p[k].h = ho; te_p[k].w = wo;
+                    if (axis == 0) {
+                        for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                            uint8_t v = x->c[r * x->w + c];
+                            int sc = (fold_mode == 0 || fold_mode == 2) ? (x->w - 1 - c) : (wo + c);
+                            int sr = (fold_mode == 2) ? (ho - 1 - r) : r;
+                            if (sc >= wo && sc < x->w) { uint8_t ov = x->c[sr * x->w + sc]; if (v == bg && ov != bg) v = ov; }
+                            te_p[k].c[r * wo + c] = v;
+                        }
+                    } else {
+                        for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                            uint8_t v = x->c[r * x->w + c];
+                            int sr = (fold_mode == 0 || fold_mode == 2) ? (x->h - 1 - r) : (ho + r);
+                            int sc = (fold_mode == 2) ? (wo - 1 - c) : c;
+                            if (sr >= ho && sr < x->h) { uint8_t ov = x->c[sr * x->w + sc]; if (v == bg && ov != bg) v = ov; }
+                            te_p[k].c[r * wo + c] = v;
+                        }
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "c11_half_fold_overlay_%d_%d", axis, fold_mode);
+                    record_sol(t, nm, 3, te_p);
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Family 46: Object-Size-Threshold Recolor ---------- */
+static int apply_obj_size_thresh_recol(const Grid *x, Grid *out, int diag, int sc, int cmp_le, int thresh, uint8_t tgt_col) {
+    *out = *x;
+    ObjInfo objs[128];
+    int n_objs = extract_objs_cfg(x, diag, sc, objs);
+    if (n_objs <= 0) return 0;
+    int chg = 0;
+    for (int i = 0; i < n_objs; i++) {
+        int hit = cmp_le ? (objs[i].n_cells <= thresh) : (objs[i].n_cells >= thresh);
+        if (hit) {
+            for (int m = 0; m < objs[i].n_cells; m++) {
+                if (out->c[objs[i].cells[m]] != tgt_col) {
+                    out->c[objs[i].cells[m]] = tgt_col;
+                    chg = 1;
+                }
+            }
+        }
+    }
+    return chg;
+}
+
+static void run_object_size_threshold_recolor_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    /* Infer candidate target colors from changed output pixels */
+    uint8_t cand_cols[10] = {0};
+    int n_cc = 0;
+    for (int k = 0; k < t->n_tr; k++) {
+        int n = t->tr_in[k].h * t->tr_in[k].w;
+        for (int i = 0; i < n; i++) {
+            if (t->tr_in[k].c[i] != t->tr_out[k].c[i]) {
+                uint8_t c = t->tr_out[k].c[i];
+                int seen = 0;
+                for (int j = 0; j < n_cc; j++) if (cand_cols[j] == c) seen = 1;
+                if (!seen && n_cc < 10) cand_cols[n_cc++] = c;
+            }
+        }
+    }
+    if (n_cc == 0 || n_cc > 3) return;
+    for (int ci = 0; ci < n_cc && t->n_sols < MAX_SOLS; ci++) {
+        uint8_t tc = cand_cols[ci];
+        for (int diag = 0; diag <= 1 && t->n_sols < MAX_SOLS; diag++) {
+            for (int sc = 0; sc <= 1 && t->n_sols < MAX_SOLS; sc++) {
+                for (int cmp_le = 1; cmp_le >= 0 && t->n_sols < MAX_SOLS; cmp_le--) {
+                    for (int thresh = 1; thresh <= 6 && t->n_sols < MAX_SOLS; thresh++) {
+                        int ok = 1, any_chg = 0;
+                        for (int k = 0; k < t->n_tr && ok; k++) {
+                            Grid p;
+                            int chg = apply_obj_size_thresh_recol(&t->tr_in[k], &p, diag, sc, cmp_le, thresh, tc);
+                            if (!g_eq(&p, &t->tr_out[k])) { ok = 0; break; }
+                            if (chg) any_chg = 1;
+                        }
+                        if (ok && any_chg) {
+                            Grid te_p[MAX_TEST];
+                            for (int k = 0; k < t->n_te; k++) {
+                                apply_obj_size_thresh_recol(&t->te_in[k], &te_p[k], diag, sc, cmp_le, thresh, tc);
+                            }
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "c11_obj_size_recol_%d_%d_%d_%d_%d", diag, sc, cmp_le, thresh, (int)tc);
+                            record_sol(t, nm, 2, te_p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Family 47: Corner 2x2 Legend Pair-Swap ---------- */
+static int apply_corner_legend_swap(const Grid *x, Grid *out, int corner, int by_row) {
+    int h = x->h, w = x->w;
+    if (h < 5 || w < 5) return 0;
+    uint8_t bg = g_bg(x);
+    int r0 = (corner < 2) ? 0 : (h - 2);
+    int c0 = (corner % 2 == 0) ? 0 : (w - 2);
+    uint8_t v00 = x->c[r0 * w + c0], v01 = x->c[r0 * w + c0 + 1];
+    uint8_t v10 = x->c[(r0 + 1) * w + c0], v11 = x->c[(r0 + 1) * w + c0 + 1];
+    if (v00 == bg || v01 == bg || v10 == bg || v11 == bg) return 0;
+    /* Check isolated from rest by bg border */
+    int adj_r = (corner < 2) ? (r0 + 2) : (r0 - 1);
+    int adj_c = (corner % 2 == 0) ? (c0 + 2) : (c0 - 1);
+    if (x->c[adj_r * w + c0] != bg || x->c[adj_r * w + c0 + 1] != bg) return 0;
+    if (x->c[r0 * w + adj_c] != bg || x->c[(r0 + 1) * w + adj_c] != bg) return 0;
+    uint8_t lut[10];
+    for (int i = 0; i < 10; i++) lut[i] = (uint8_t)i;
+    if (by_row) {
+        if (v00 != v01 && v00 < 10 && v01 < 10) { lut[v00] = v01; lut[v01] = v00; }
+        if (v10 != v11 && v10 < 10 && v11 < 10) { lut[v10] = v11; lut[v11] = v10; }
+    } else {
+        if (v00 != v10 && v00 < 10 && v10 < 10) { lut[v00] = v10; lut[v10] = v00; }
+        if (v01 != v11 && v01 < 10 && v11 < 10) { lut[v01] = v11; lut[v11] = v01; }
+    }
+    *out = *x;
+    int chg = 0;
+    for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+        if (r >= r0 && r <= r0 + 1 && c >= c0 && c <= c0 + 1) continue;
+        uint8_t v = x->c[r * w + c];
+        if (v < 10 && lut[v] != v) { out->c[r * w + c] = lut[v]; chg = 1; }
+    }
+    return chg;
+}
+
+static void run_corner_legend_color_swap_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    for (int corner = 0; corner < 4 && t->n_sols < MAX_SOLS; corner++) {
+        for (int by_row = 0; by_row <= 1 && t->n_sols < MAX_SOLS; by_row++) {
+            int ok = 1, any_chg = 0;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                Grid p;
+                int chg = apply_corner_legend_swap(&t->tr_in[k], &p, corner, by_row);
+                if (!g_eq(&p, &t->tr_out[k])) { ok = 0; break; }
+                if (chg) any_chg = 1;
+            }
+            if (ok && any_chg) {
+                Grid te_p[MAX_TEST];
+                for (int k = 0; k < t->n_te; k++) apply_corner_legend_swap(&t->te_in[k], &te_p[k], corner, by_row);
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_corner_legend_swap_%d_%d", corner, by_row);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+}
+
+/* ---------- Family 48: Unbroken Full-Span Line Color -> 1x1 ---------- */
+static void run_unbroken_line_color_1x1_v1(ZTask *t) {
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_out[k].h != 1 || t->tr_out[k].w != 1) return;
+    }
+    int ok = 1;
+    for (int k = 0; k < t->n_tr && ok; k++) {
+        const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+        uint8_t bg = g_bg(x);
+        int h = x->h, w = x->w;
+        int n_solid = 0; uint8_t found_c = bg;
+        for (int r = 0; r < h; r++) {
+            uint8_t c0 = x->c[r * w];
+            if (c0 == bg) continue;
+            int all = 1;
+            for (int c = 1; c < w; c++) if (x->c[r * w + c] != c0) { all = 0; break; }
+            if (all) {
+                if (n_solid == 0 || found_c == c0) { found_c = c0; n_solid = 1; }
+                else n_solid = 99;
+            }
+        }
+        for (int c = 0; c < w; c++) {
+            uint8_t c0 = x->c[c];
+            if (c0 == bg) continue;
+            int all = 1;
+            for (int r = 1; r < h; r++) if (x->c[r * w + c] != c0) { all = 0; break; }
+            if (all) {
+                if (n_solid == 0 || found_c == c0) { found_c = c0; n_solid = 1; }
+                else n_solid = 99;
+            }
+        }
+        if (n_solid != 1 || found_c != y->c[0]) ok = 0;
+    }
+    if (ok) {
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            const Grid *x = &t->te_in[k];
+            uint8_t bg = g_bg(x);
+            int h = x->h, w = x->w, n_solid = 0; uint8_t found_c = bg;
+            for (int r = 0; r < h; r++) {
+                uint8_t c0 = x->c[r * w]; if (c0 == bg) continue;
+                int all = 1; for (int c = 1; c < w; c++) if (x->c[r * w + c] != c0) { all = 0; break; }
+                if (all) { if (n_solid == 0 || found_c == c0) { found_c = c0; n_solid = 1; } else n_solid = 99; }
+            }
+            for (int c = 0; c < w; c++) {
+                uint8_t c0 = x->c[c]; if (c0 == bg) continue;
+                int all = 1; for (int r = 1; r < h; r++) if (x->c[r * w + c] != c0) { all = 0; break; }
+                if (all) { if (n_solid == 0 || found_c == c0) { found_c = c0; n_solid = 1; } else n_solid = 99; }
+            }
+            if (n_solid != 1) { te_ok = 0; break; }
+            te_p[k].h = 1; te_p[k].w = 1; te_p[k].c[0] = found_c;
+        }
+        if (te_ok) record_sol(t, "c11_unbroken_line_1x1", 2, te_p);
+    }
+}
+
+/* ---------- Family 49: Kronecker Per-Color Motif Expansion & Uniform-Line Tile ---------- */
+static void run_kronecker_motif_and_tile_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    /* Mode A: Per-color k x k motif learned from train pairs */
+    int k0 = t->tr_out[0].h / (t->tr_in[0].h > 0 ? t->tr_in[0].h : 1);
+    if (k0 >= 2 && k0 <= 4 && t->tr_in[0].h * k0 == t->tr_out[0].h && t->tr_in[0].w * k0 == t->tr_out[0].w) {
+        int all_k = 1;
+        for (int k = 1; k < t->n_tr; k++) {
+            if (t->tr_in[k].h * k0 != t->tr_out[k].h || t->tr_in[k].w * k0 != t->tr_out[k].w) { all_k = 0; break; }
+        }
+        if (all_k) {
+            uint8_t motifs[10][16];
+            int has_m[10] = {0};
+            int ok = 1;
+            for (int m = 0; m < t->n_tr && ok; m++) {
+                const Grid *x = &t->tr_in[m], *y = &t->tr_out[m];
+                for (int r = 0; r < x->h && ok; r++) for (int c = 0; c < x->w && ok; c++) {
+                    uint8_t vc = x->c[r * x->w + c];
+                    if (vc >= 10) { ok = 0; break; }
+                    if (!has_m[vc]) {
+                        has_m[vc] = 1;
+                        for (int dr = 0; dr < k0; dr++) for (int dc = 0; dc < k0; dc++) {
+                            motifs[vc][dr * k0 + dc] = y->c[(r * k0 + dr) * y->w + (c * k0 + dc)];
+                        }
+                    } else {
+                        for (int dr = 0; dr < k0; dr++) for (int dc = 0; dc < k0; dc++) {
+                            if (motifs[vc][dr * k0 + dc] != y->c[(r * k0 + dr) * y->w + (c * k0 + dc)]) { ok = 0; break; }
+                        }
+                    }
+                }
+            }
+            if (ok) {
+                Grid te_p[MAX_TEST];
+                int te_ok = 1;
+                for (int m = 0; m < t->n_te && te_ok; m++) {
+                    const Grid *x = &t->te_in[m];
+                    int ho = x->h * k0, wo = x->w * k0;
+                    if (ho > MAX_DIM || wo > MAX_DIM) { te_ok = 0; break; }
+                    te_p[m].h = ho; te_p[m].w = wo;
+                    for (int r = 0; r < x->h && te_ok; r++) for (int c = 0; c < x->w && te_ok; c++) {
+                        uint8_t vc = x->c[r * x->w + c];
+                        if (vc >= 10 || !has_m[vc]) { te_ok = 0; break; }
+                        for (int dr = 0; dr < k0; dr++) for (int dc = 0; dc < k0; dc++) {
+                            te_p[m].c[(r * k0 + dr) * wo + (c * k0 + dc)] = motifs[vc][dr * k0 + dc];
+                        }
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "c11_kronecker_motif_%d", k0);
+                    record_sol(t, nm, 2, te_p);
+                }
+            }
+        }
+    }
+    /* Mode B: Self-Kronecker by uniform-row or uniform-col indicator (either/both axes) */
+    int all_sq = 1;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_out[k].h != t->tr_in[k].h * t->tr_in[k].h || t->tr_out[k].w != t->tr_in[k].w * t->tr_in[k].w) { all_sq = 0; break; }
+    }
+    if (all_sq && t->n_sols < MAX_SOLS) {
+        for (int axis = 0; axis < 3 && t->n_sols < MAX_SOLS; axis++) {
+            for (int bg_mode = 0; bg_mode < 2 && t->n_sols < MAX_SOLS; bg_mode++) {
+                int ok = 1;
+                for (int k = 0; k < t->n_tr && ok; k++) {
+                    const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+                    int h = x->h, w = x->w;
+                    uint8_t bg = (bg_mode == 0) ? 0 : g_bg(x);
+                    Grid out; out.h = h * h; out.w = w * w;
+                    memset(out.c, bg, (size_t)(out.h * out.w));
+                    for (int br = 0; br < h; br++) {
+                        int row_u = 1;
+                        for (int c = 1; c < w; c++) if (x->c[br * w + c] != x->c[br * w]) { row_u = 0; break; }
+                        for (int bc = 0; bc < w; bc++) {
+                            int col_u = 1;
+                            for (int r = 1; r < h; r++) if (x->c[r * w + bc] != x->c[bc]) { col_u = 0; break; }
+                            int fire = (axis == 0) ? row_u : (axis == 1 ? col_u : (row_u || col_u));
+                            if (fire) {
+                                for (int dr = 0; dr < h; dr++) for (int dc = 0; dc < w; dc++) {
+                                    out.c[(br * h + dr) * out.w + (bc * w + dc)] = x->c[dr * w + dc];
+                                }
+                            }
+                        }
+                    }
+                    if (!g_eq(&out, y)) ok = 0;
+                }
+                if (ok) {
+                    Grid te_p[MAX_TEST];
+                    int te_ok = 1;
+                    for (int k = 0; k < t->n_te && te_ok; k++) {
+                        const Grid *x = &t->te_in[k];
+                        int h = x->h, w = x->w;
+                        if (h * h > MAX_DIM || w * w > MAX_DIM) { te_ok = 0; break; }
+                        uint8_t bg = (bg_mode == 0) ? 0 : g_bg(x);
+                        te_p[k].h = h * h; te_p[k].w = w * w;
+                        memset(te_p[k].c, bg, (size_t)(h * h * w * w));
+                        for (int br = 0; br < h; br++) {
+                            int row_u = 1;
+                            for (int c = 1; c < w; c++) if (x->c[br * w + c] != x->c[br * w]) { row_u = 0; break; }
+                            for (int bc = 0; bc < w; bc++) {
+                                int col_u = 1;
+                                for (int r = 1; r < h; r++) if (x->c[r * w + bc] != x->c[bc]) { col_u = 0; break; }
+                                int fire = (axis == 0) ? row_u : (axis == 1 ? col_u : (row_u || col_u));
+                                if (fire) {
+                                    for (int dr = 0; dr < h; dr++) for (int dc = 0; dc < w; dc++) {
+                                        te_p[k].c[(br * h + dr) * te_p[k].w + (bc * w + dc)] = x->c[dr * w + dc];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (te_ok) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "c11_kronecker_uniform_%d_%d", axis, bg_mode);
+                        record_sol(t, nm, 2, te_p);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Family 50: C11 Port of ARCGraph Optical 2x2 L-Triomino Bounce ---------- */
+static int c11_apply_triomino_bounce(const Grid *g, Grid *out, int sign) {
+    int h = g->h, w = g->w;
+    uint8_t bg = g_bg(g);
+    uint8_t vis[MAX_CELLS] = {0};
+    uint8_t is_obs[MAX_CELLS] = {0};
+    int em_sr[64], em_sc[64], em_dr[64], em_dc[64];
+    uint8_t em_col[64];
+    int n_em = 0;
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    for (int r = 0; r < h; r++) {
+        for (int c = 0; c < w; c++) {
+            uint8_t col = g->c[r * w + c];
+            if (col == bg || vis[r * w + c]) continue;
+            int qh = 0, qt = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis[r * w + c] = 1;
+            int r0 = r, r1 = r, c0 = c, c1 = c;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                if (cr < r0) r0 = cr;
+                if (cr > r1) r1 = cr;
+                if (cc < c0) c0 = cc;
+                if (cc > c1) c1 = cc;
+                for (int d = 0; d < 4; d++) {
+                    int nr = cr + d4r[d], nc = cc + d4c[d];
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && !vis[nr * w + nc] && g->c[nr * w + nc] == col) {
+                        vis[nr * w + nc] = 1;
+                        qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            if (qt == 3 && (r1 - r0 + 1) == 2 && (c1 - c0 + 1) == 2 && n_em < 64) {
+                uint8_t present[2][2] = {{0, 0}, {0, 0}};
+                for (int i = 0; i < qt; i++) present[qr[i] - r0][qc[i] - c0] = 1;
+                for (int mr = r0; mr <= r0 + 1; mr++) {
+                    for (int mc = c0; mc <= c0 + 1; mc++) {
+                        if (!present[mr - r0][mc - c0] && n_em < 64) {
+                            int opp_r = 2 * r0 + 1 - mr, opp_c = 2 * c0 + 1 - mc;
+                            int dr = sign * (opp_r > mr ? 1 : -1);
+                            int dc = sign * (opp_c > mc ? 1 : -1);
+                            int sr = (sign == 1) ? (opp_r + dr) : (mr + dr);
+                            int sc = (sign == 1) ? (opp_c + dc) : (mc + dc);
+                            em_sr[n_em] = sr; em_sc[n_em] = sc;
+                            em_dr[n_em] = dr; em_dc[n_em] = dc;
+                            em_col[n_em] = col; n_em++;
+                        }
+                    }
+                }
+            } else {
+                for (int i = 0; i < qt; i++) is_obs[qr[i] * w + qc[i]] = 1;
+            }
+        }
+    }
+    if (n_em == 0) return 0;
+    *out = *g;
+    for (int e = 0; e < n_em; e++) {
+        int rr = em_sr[e], cc = em_sc[e], dr = em_dr[e], dc = em_dc[e];
+        uint8_t cur_col = em_col[e];
+        for (int step = 0; step < h * w; step++) {
+            if (rr < 0 || rr >= h || cc < 0 || cc >= w || g->c[rr * w + cc] != bg) break;
+            int hit_v = (rr + dr >= 0 && rr + dr < h && is_obs[(rr + dr) * w + cc]);
+            int hit_h = (cc + dc >= 0 && cc + dc < w && is_obs[rr * w + (cc + dc)]);
+            if (hit_v && !hit_h) { cur_col = g->c[(rr + dr) * w + cc]; dr = -dr; }
+            else if (hit_h && !hit_v) { cur_col = g->c[rr * w + (cc + dc)]; dc = -dc; }
+            else if (hit_v && hit_h) { cur_col = g->c[(rr + dr) * w + cc]; dr = -dr; dc = -dc; }
+            out->c[rr * w + cc] = cur_col;
+            rr += dr; cc += dc;
+        }
+    }
+    return 1;
+}
+
+static void run_arcgraph_triomino_bounce_v1(ZTask *t) {
+    for (int sidx = 0; sidx < 2 && t->n_sols < MAX_SOLS; sidx++) {
+        int sign = (sidx == 0) ? 1 : -1;
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+            Grid out;
+            if (!c11_apply_triomino_bounce(&t->tr_in[k], &out, sign) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) {
+                if (!c11_apply_triomino_bounce(&t->te_in[k], &te_p[k], sign)) te_ok = 0;
+            }
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_arcgraph_triomino_bounce_%d", sign);
+                record_sol(t, nm, 3, te_p);
+            }
+        }
+    }
+}
+
+/* ---------- Family 51: C11 Port of ARCGraph Frame-Marker Intersection Stamp ---------- */
+static int c11_apply_frame_marker_stamp(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 5 || w < 5) return 0;
+    uint8_t bg = g_bg(g);
+    int fc = -1;
+    for (int c = w - 4; c >= 2; c--) {
+        int b_ok = 1;
+        for (int cc = c; cc < w && b_ok; cc++) {
+            if (g->c[cc] == bg || g->c[(h - 1) * w + cc] == bg) b_ok = 0;
+        }
+        for (int r = 0; r < h && b_ok; r++) {
+            if (g->c[r * w + c] == bg || g->c[r * w + (w - 1)] == bg) b_ok = 0;
+        }
+        if (!b_ok) continue;
+        int int_nonbg = 0;
+        for (int r = 1; r < h - 1; r++) for (int cc = c + 1; cc < w - 1; cc++) {
+            if (g->c[r * w + cc] != bg) { int_nonbg = 1; break; }
+        }
+        if (!int_nonbg) { fc = c; break; }
+    }
+    if (fc < 2) return 0;
+    int sep = 1;
+    uint8_t sep_c = g->c[fc - 1];
+    if (sep_c == bg) sep = 0;
+    else {
+        for (int r = 0; r < h; r++) if (g->c[r * w + (fc - 1)] != sep_c) { sep = 0; break; }
+    }
+    int shelf_end = sep ? (fc - 1) : fc;
+    int bcnt[10] = {0};
+    for (int cc = fc; cc < w; cc++) {
+        if (g->c[cc] < 10) bcnt[g->c[cc]]++;
+        if (g->c[(h - 1) * w + cc] < 10) bcnt[g->c[(h - 1) * w + cc]]++;
+    }
+    for (int r = 1; r < h - 1; r++) {
+        if (g->c[r * w + fc] < 10) bcnt[g->c[r * w + fc]]++;
+        if (g->c[r * w + (w - 1)] < 10) bcnt[g->c[r * w + (w - 1)]]++;
+    }
+    uint8_t frame_dom = 0;
+    for (int c = 1; c < 10; c++) if (bcnt[c] > bcnt[frame_dom]) frame_dom = (uint8_t)c;
+
+    int row_mr[10][MAX_DIM], n_rm[10] = {0};
+    int col_mc[10][MAX_DIM], n_cm[10] = {0};
+    int any_rm = 0, any_cm = 0;
+    for (int r = 1; r < h - 1; r++) {
+        uint8_t cl = g->c[r * w + fc];
+        if (cl < 10 && cl != frame_dom && cl == g->c[r * w + (w - 1)]) {
+            row_mr[cl][n_rm[cl]++] = r; any_rm = 1;
+        }
+    }
+    for (int cc = fc + 1; cc < w - 1; cc++) {
+        uint8_t ct = g->c[cc];
+        if (ct < 10 && ct != frame_dom && ct == g->c[(h - 1) * w + cc]) {
+            col_mc[ct][n_cm[ct]++] = cc; any_cm = 1;
+        }
+    }
+    if (!any_rm || !any_cm) return 0;
+
+    *out = *g;
+    uint8_t vis[MAX_CELLS] = {0};
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    for (int r = 0; r < h; r++) {
+        for (int c = 0; c < shelf_end; c++) {
+            uint8_t col = g->c[r * w + c];
+            if (col == bg || col >= 10 || vis[r * w + c]) continue;
+            int qh = 0, qt = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis[r * w + c] = 1;
+            int r0 = r, r1 = r, c0 = c, c1 = c;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                if (cr < r0) r0 = cr;
+                if (cr > r1) r1 = cr;
+                if (cc < c0) c0 = cc;
+                if (cc > c1) c1 = cc;
+                for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    int nr = cr + dr, nc = cc + dc;
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < shelf_end && !vis[nr * w + nc] && g->c[nr * w + nc] == col) {
+                        vis[nr * w + nc] = 1;
+                        qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            if (n_rm[col] > 0 && n_cm[col] > 0) {
+                int cr = (r0 + r1) / 2, cc = (c0 + c1) / 2;
+                for (int i = 0; i < qt; i++) out->c[qr[i] * w + qc[i]] = bg;
+                for (int ri = 0; ri < n_rm[col]; ri++) {
+                    for (int ci = 0; ci < n_cm[col]; ci++) {
+                        int mr = row_mr[col][ri], mc = col_mc[col][ci];
+                        for (int i = 0; i < qt; i++) {
+                            int nr = mr + (qr[i] - cr), nc = mc + (qc[i] - cc);
+                            if (nr >= 1 && nr < h - 1 && nc >= fc + 1 && nc < w - 1 && out->c[nr * w + nc] == bg) {
+                                out->c[nr * w + nc] = col;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+static void run_arcgraph_frame_marker_stamp_v1(ZTask *t) {
+    int ok = 1;
+    for (int k = 0; k < t->n_tr && ok; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+        Grid out;
+        if (!c11_apply_frame_marker_stamp(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+    }
+    if (ok) {
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            if (!c11_apply_frame_marker_stamp(&t->te_in[k], &te_p[k])) te_ok = 0;
+        }
+        if (te_ok) record_sol(t, "c11_arcgraph_frame_marker_stamp", 3, te_p);
+    }
+}
+
+/* ---------- Family 52: C11 Port of ARCGraph Room Ring-Distance Flood ---------- */
+static int c11_apply_room_ring_flood(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 4 || w < 4) return 0;
+    int cnt[10] = {0};
+    for (int i = 0; i < h * w; i++) if (g->c[i] < 10) cnt[g->c[i]]++;
+    int dom = 0;
+    for (int c = 1; c < 10; c++) if (cnt[c] > cnt[dom]) dom = c;
+    int min_hw = h < w ? h : w;
+    int order[10];
+    for (int i = 0; i < 10; i++) order[i] = i;
+    for (int i = 0; i < 10; i++) for (int j = i + 1; j < 10; j++) {
+        if (cnt[order[j]] > cnt[order[i]]) { int tmp = order[i]; order[i] = order[j]; order[j] = tmp; }
+    }
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    for (int oi = 0; oi < 10; oi++) {
+        int wall = order[oi];
+        if (wall == dom || cnt[wall] < min_hw) continue;
+        uint8_t vis[MAX_CELLS] = {0};
+        int room_id[MAX_CELLS];
+        for (int i = 0; i < h * w; i++) room_id[i] = -1;
+        int n_rooms = 0;
+        int qr[MAX_CELLS], qc[MAX_CELLS];
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            if (g->c[r * w + c] != wall && !vis[r * w + c]) {
+                int rid = n_rooms++;
+                int qh = 0, qt = 0;
+                qr[qt] = r; qc[qt] = c; qt++;
+                vis[r * w + c] = 1;
+                while (qh < qt) {
+                    int cr = qr[qh], cc = qc[qh]; qh++;
+                    room_id[cr * w + cc] = rid;
+                    for (int d = 0; d < 4; d++) {
+                        int nr = cr + d4r[d], nc = cc + d4c[d];
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w && !vis[nr * w + nc] && g->c[nr * w + nc] != wall) {
+                            vis[nr * w + nc] = 1; qr[qt] = nr; qc[qt] = nc; qt++;
+                        }
+                    }
+                }
+            }
+        }
+        if (n_rooms < 2) continue;
+        *out = *g;
+        int changed = 0;
+        for (int rid = 0; rid < n_rooms; rid++) {
+            int rcnt[10] = {0};
+            for (int i = 0; i < h * w; i++) if (room_id[i] == rid && g->c[i] < 10) rcnt[g->c[i]]++;
+            int rdom = 0;
+            for (int c = 1; c < 10; c++) if (rcnt[c] > rcnt[rdom]) rdom = c;
+            int has_seed = 0;
+            for (int i = 0; i < h * w; i++) if (room_id[i] == rid && g->c[i] != rdom) { has_seed = 1; break; }
+            if (!has_seed) continue;
+            int dist[MAX_CELLS];
+            for (int i = 0; i < h * w; i++) dist[i] = -1;
+            int qh = 0, qt = 0;
+            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                if (room_id[r * w + c] != rid) continue;
+                int bnd = (r == 0 || r == h - 1 || c == 0 || c == w - 1);
+                if (!bnd) {
+                    for (int dr = -1; dr <= 1 && !bnd; dr++) for (int dc = -1; dc <= 1 && !bnd; dc++) {
+                        if ((dr || dc) && g->c[(r + dr) * w + (c + dc)] == wall) bnd = 1;
+                    }
+                }
+                if (bnd) { dist[r * w + c] = 0; qr[qt] = r; qc[qt] = c; qt++; }
+            }
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                int nd = dist[cr * w + cc] + 1;
+                for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    int nr = cr + dr, nc = cc + dc;
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && room_id[nr * w + nc] == rid && dist[nr * w + nc] < 0) {
+                        dist[nr * w + nc] = nd; qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            uint8_t pal[MAX_CELLS];
+            for (int i = 0; i < h * w; i++) pal[i] = (uint8_t)rdom;
+            int max_d = 0, n_sd = 0;
+            for (int i = 0; i < h * w; i++) {
+                if (room_id[i] == rid && g->c[i] != rdom && dist[i] >= 0) {
+                    pal[dist[i]] = g->c[i];
+                    if (dist[i] > max_d) max_d = dist[i];
+                    n_sd++;
+                }
+            }
+            if (n_sd == 0) continue;
+            int period = max_d + 1;
+            for (int i = 0; i < h * w; i++) {
+                if (room_id[i] == rid) {
+                    int d = dist[i] >= 0 ? dist[i] : 0;
+                    out->c[i] = pal[d % period];
+                }
+            }
+            changed = 1;
+        }
+        if (changed) return 1;
+    }
+    return 0;
+}
+
+static void run_arcgraph_room_ring_flood_v1(ZTask *t) {
+    int ok = 1;
+    for (int k = 0; k < t->n_tr && ok; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+        Grid out;
+        if (!c11_apply_room_ring_flood(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+    }
+    if (ok) {
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            if (!c11_apply_room_ring_flood(&t->te_in[k], &te_p[k])) te_ok = 0;
+        }
+        if (te_ok) record_sol(t, "c11_arcgraph_room_ring_flood", 3, te_p);
+    }
+}
+
+/* ---------- Family 53: C11 Port of ARCGraph Cavity Apex Eject ---------- */
+static int c11_apply_cavity_apex_eject(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 4 || w < 4) return 0;
+    uint8_t bg = g_bg(g);
+    uint8_t vis[MAX_CELLS] = {0};
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    *out = *g;
+    int changed = 0;
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+        uint8_t hc = g->c[r * w + c];
+        if (hc == bg || vis[r * w + c]) continue;
+        int qh = 0, qt = 0;
+        qr[qt] = r; qc[qt] = c; qt++;
+        vis[r * w + c] = 1;
+        int r0 = r, r1 = r, c0 = c, c1 = c;
+        uint8_t hmask[MAX_CELLS] = {0};
+        while (qh < qt) {
+            int cr = qr[qh], cc = qc[qh]; qh++;
+            hmask[cr * w + cc] = 1;
+            if (cr < r0) r0 = cr;
+            if (cr > r1) r1 = cr;
+            if (cc < c0) c0 = cc;
+            if (cc > c1) c1 = cc;
+            for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                if (!dr && !dc) continue;
+                int nr = cr + dr, nc = cc + dc;
+                if (nr >= 0 && nr < h && nc >= 0 && nc < w && !vis[nr * w + nc] && g->c[nr * w + nc] == hc) {
+                    vis[nr * w + nc] = 1; qr[qt] = nr; qc[qt] = nc; qt++;
+                }
+            }
+        }
+        if (qt < 4) continue;
+        int trap_cnt[10] = {0}, any_trap = 0;
+        for (int rr = r0; rr <= r1; rr++) for (int cc = c0; cc <= c1; cc++) {
+            uint8_t v = g->c[rr * w + cc];
+            if (v != bg && v != hc && v < 10) { trap_cnt[v]++; any_trap = 1; }
+        }
+        if (!any_trap) continue;
+        int best_d = -1, best_sc = 0;
+        for (int d = 0; d < 4; d++) {
+            int dr = d4r[d], dc = d4c[d], sc = 0;
+            for (int rr = r0; rr <= r1; rr++) for (int cc = c0; cc <= c1; cc++) {
+                uint8_t v = g->c[rr * w + cc];
+                if (v == bg || v == hc) continue;
+                int blk = 0, r_ = rr + dr, c_ = cc + dc;
+                while (r_ >= r0 && r_ <= r1 && c_ >= c0 && c_ <= c1) {
+                    if (hmask[r_ * w + c_]) { blk = 1; break; }
+                    r_ += dr; c_ += dc;
+                }
+                int opn = 1; r_ = rr - dr; c_ = cc - dc;
+                while (r_ >= r0 && r_ <= r1 && c_ >= c0 && c_ <= c1) {
+                    if (hmask[r_ * w + c_]) { opn = 0; break; }
+                    r_ -= dr; c_ -= dc;
+                }
+                if (blk && opn) sc++;
+            }
+            if (sc > best_sc) { best_sc = sc; best_d = d; }
+        }
+        if (best_d < 0) continue;
+        int dr = d4r[best_d], dc = d4c[best_d];
+        int tip_r[MAX_CELLS], tip_c[MAX_CELLS], n_tips = 0;
+        for (int rr = r0; rr <= r1; rr++) for (int cc = c0; cc <= c1; cc++) {
+            if (!hmask[rr * w + cc]) continue;
+            if ((dr == -1 && rr == r0) || (dr == 1 && rr == r1) || (dc == -1 && cc == c0) || (dc == 1 && cc == c1)) {
+                tip_r[n_tips] = rr; tip_c[n_tips] = cc; n_tips++;
+            }
+        }
+        if (n_tips == 0) continue;
+        int tr_r = tip_r[n_tips / 2], tr_c = tip_c[n_tips / 2];
+        for (int rr = r0; rr <= r1; rr++) for (int cc = c0; cc <= c1; cc++) {
+            uint8_t v = g->c[rr * w + cc];
+            if (v != bg && v != hc) out->c[rr * w + cc] = bg;
+        }
+        for (int scol = 0; scol < 10; scol++) {
+            int n = trap_cnt[scol];
+            if (n <= 0) continue;
+            int r_ = tr_r + dr, c_ = tr_c + dc, k = 0;
+            while (k < n && r_ >= 0 && r_ < h && c_ >= 0 && c_ < w) {
+                out->c[r_ * w + c_] = (uint8_t)scol;
+                r_ += dr; c_ += dc; k++;
+            }
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+static void run_arcgraph_cavity_apex_eject_v1(ZTask *t) {
+    int ok = 1;
+    for (int k = 0; k < t->n_tr && ok; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+        Grid out;
+        if (!c11_apply_cavity_apex_eject(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+    }
+    if (ok) {
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            if (!c11_apply_cavity_apex_eject(&t->te_in[k], &te_p[k])) te_ok = 0;
+        }
+        if (te_ok) record_sol(t, "c11_arcgraph_cavity_apex_eject", 3, te_p);
+    }
+}
+
+/* ---------- Family 54: C11 Port of ARCGraph Concentric Fold, Legends & Crossbar ---------- */
+static int c11_apply_concentric_fold(const Grid *g, Grid *out, int axis) {
+    int h = g->h, w = g->w;
+    if (axis == 0) {
+        if (h < 3 || w < 2) return 0;
+        int n = 2 * h - 2;
+        if (n > MAX_DIM) return 0;
+        for (int r = 0; r < h; r++) for (int c = 1; c < w; c++) if (g->c[r * w + c] != g->c[r * w]) return 0;
+        out->h = n; out->w = n;
+        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+            int d = r < c ? r : c;
+            if (n - 1 - r < d) d = n - 1 - r;
+            if (n - 1 - c < d) d = n - 1 - c;
+            out->c[r * n + c] = g->c[d * w];
+        }
+        return 1;
+    } else {
+        if (w < 3 || h < 2) return 0;
+        int n = 2 * w - 2;
+        if (n > MAX_DIM) return 0;
+        for (int c = 0; c < w; c++) for (int r = 1; r < h; r++) if (g->c[r * w + c] != g->c[c]) return 0;
+        out->h = n; out->w = n;
+        for (int r = 0; r < n; r++) for (int c = 0; c < n; c++) {
+            int d = r < c ? r : c;
+            if (n - 1 - r < d) d = n - 1 - r;
+            if (n - 1 - c < d) d = n - 1 - c;
+            out->c[r * n + c] = g->c[d];
+        }
+        return 1;
+    }
+}
+
+static int c11_apply_legend_box_count(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 5 || w < 5) return 0;
+    uint8_t bg = g_bg(g);
+    uint8_t present[10] = {0};
+    int cnt[10] = {0};
+    for (int i = 0; i < h * w; i++) if (g->c[i] < 10) { present[g->c[i]] = 1; cnt[g->c[i]]++; }
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    for (int bc = 0; bc < 10; bc++) {
+        if (bc == bg || !present[bc] || cnt[bc] < 6) continue;
+        uint8_t vis[MAX_CELLS] = {0};
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            if (g->c[r * w + c] != bc || vis[r * w + c]) continue;
+            int qh = 0, qt = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis[r * w + c] = 1;
+            int r0 = r, r1 = r, c0 = c, c1 = c;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                if (cr < r0) r0 = cr;
+                if (cr > r1) r1 = cr;
+                if (cc < c0) c0 = cc;
+                if (cc > c1) c1 = cc;
+                for (int d = 0; d < 4; d++) {
+                    int nr = cr + d4r[d], nc = cc + d4c[d];
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && !vis[nr * w + nc] && g->c[nr * w + nc] == bc) {
+                        vis[nr * w + nc] = 1; qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+            if (bh < 3 || bw < 3 || qt * 4 < 3 * bh * bw) continue;
+            int sr[MAX_DIM], sc[MAX_DIM]; uint8_t scol[MAX_DIM];
+            int n_sd = 0, seed_ok = 1;
+            uint8_t used_r[MAX_DIM] = {0};
+            for (int rr = r0; rr <= r1 && seed_ok; rr++) for (int cc = c0; cc <= c1 && seed_ok; cc++) {
+                uint8_t v = g->c[rr * w + cc];
+                if (v != bc) {
+                    if (v == bg || used_r[rr] || n_sd >= MAX_DIM) { seed_ok = 0; break; }
+                    used_r[rr] = 1;
+                    sr[n_sd] = rr; sc[n_sd] = cc; scol[n_sd] = v; n_sd++;
+                }
+            }
+            if (!seed_ok || n_sd < 2) continue;
+            uint8_t vis8[MAX_CELLS] = {0};
+            int comp_cnt[10] = {0};
+            for (int rr = 0; rr < h; rr++) for (int cc = 0; cc < w; cc++) {
+                if (rr >= r0 && rr <= r1 && cc >= c0 && cc <= c1) continue;
+                uint8_t col = g->c[rr * w + cc];
+                if (col == bg || col == bc || col >= 10 || vis8[rr * w + cc]) continue;
+                int qh2 = 0, qt2 = 0;
+                qr[qt2] = rr; qc[qt2] = cc; qt2++;
+                vis8[rr * w + cc] = 1;
+                while (qh2 < qt2) {
+                    int cr = qr[qh2], ccc = qc[qh2]; qh2++;
+                    for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                        if (!dr && !dc) continue;
+                        int nr = cr + dr, nc = ccc + dc;
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w &&
+                            !(nr >= r0 && nr <= r1 && nc >= c0 && nc <= c1) &&
+                            !vis8[nr * w + nc] && g->c[nr * w + nc] == col) {
+                            vis8[nr * w + nc] = 1; qr[qt2] = nr; qc[qt2] = nc; qt2++;
+                        }
+                    }
+                }
+                comp_cnt[col]++;
+            }
+            out->h = bh; out->w = bw;
+            memset(out->c, (uint8_t)bc, (size_t)(bh * bw));
+            for (int s = 0; s < n_sd; s++) {
+                int n = comp_cnt[scol[s]];
+                for (int k = 0; k < n; k++) {
+                    int nc = (sc[s] - c0) + 2 * k;
+                    if (nc >= 0 && nc < bw) out->c[(sr[s] - r0) * bw + nc] = scol[s];
+                }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int c11_apply_legend_bbox_paint(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 4 || w < 4) return 0;
+    uint8_t bg = g_bg(g);
+    int best_len = 0, best_c0 = -1, best_r0 = -1, best_r1 = -1;
+    uint8_t best_k[MAX_DIM], best_f[MAX_DIM];
+    for (int c0 = 0; c0 < w - 1; c0++) {
+        int r = 0;
+        while (r < h) {
+            int ok_r = (g->c[r * w + c0] != bg) && (c0 == 0 || g->c[r * w + (c0 - 1)] == bg) && (c0 + 2 == w || g->c[r * w + (c0 + 2)] == bg);
+            if (!ok_r) { r++; continue; }
+            int r0 = r;
+            while (r + 1 < h && g->c[(r + 1) * w + c0] != bg &&
+                   (c0 == 0 || g->c[(r + 1) * w + (c0 - 1)] == bg) &&
+                   (c0 + 2 == w || g->c[(r + 1) * w + (c0 + 2)] == bg)) r++;
+            int r1 = r, len = r1 - r0 + 1;
+            r++;
+            if (len < 2) continue;
+            if (!(r0 == 0 || (g->c[(r0 - 1) * w + c0] == bg && g->c[(r0 - 1) * w + c0 + 1] == bg))) continue;
+            if (!(r1 == h - 1 || (g->c[(r1 + 1) * w + c0] == bg && g->c[(r1 + 1) * w + c0 + 1] == bg))) continue;
+            uint8_t seen_k[10] = {0};
+            int uniq = 1;
+            for (int rr = r0; rr <= r1; rr++) {
+                uint8_t kv = g->c[rr * w + c0];
+                if (kv >= 10 || seen_k[kv]) { uniq = 0; break; }
+                seen_k[kv] = 1;
+            }
+            if (uniq && len > best_len) {
+                best_len = len; best_c0 = c0; best_r0 = r0; best_r1 = r1;
+                for (int i = 0; i < len; i++) {
+                    best_k[i] = g->c[(r0 + i) * w + c0];
+                    best_f[i] = g->c[(r0 + i) * w + c0 + 1];
+                }
+            }
+        }
+    }
+    if (best_len < 2) return 0;
+    uint8_t active[10] = {0};
+    for (int i = 0; i < best_len; i++) if (!(best_f[i] == 0 && bg != 0)) active[best_k[i]] = 1;
+    *out = *g;
+    for (int i = best_len - 1; i >= 0; i--) {
+        uint8_t src = best_k[i], fill = best_f[i];
+        if (!active[src]) continue;
+        int npts = 0, r0 = h, r1 = -1, c0 = w, c1 = -1;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+            if (r >= best_r0 && r <= best_r1 && (c == best_c0 || c == best_c0 + 1)) continue;
+            if (g->c[r * w + c] == src) {
+                npts++;
+                if (r < r0) r0 = r;
+                if (r > r1) r1 = r;
+                if (c < c0) c0 = c;
+                if (c > c1) c1 = c;
+            }
+        }
+        if (npts == 0) continue;
+        if (npts == 4 && (r1 - r0 + 1) == 2 && (c1 - c0 + 1) == 2) {
+            for (int r = r0; r <= r1; r++) for (int c = c0; c <= c1; c++) {
+                if (r >= best_r0 && r <= best_r1 && (c == best_c0 || c == best_c0 + 1)) continue;
+                if (g->c[r * w + c] == src) out->c[r * w + c] = fill;
+            }
+            continue;
+        }
+        for (int r = r0; r <= r1; r++) for (int c = c0; c <= c1; c++) {
+            if (r >= best_r0 && r <= best_r1 && (c == best_c0 || c == best_c0 + 1)) continue;
+            if (g->c[r * w + c] == bg || !active[g->c[r * w + c]]) out->c[r * w + c] = fill;
+        }
+    }
+    return 1;
+}
+
+static int c11_apply_crossbar_span_sort(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 3 || w < 3) return 0;
+    uint8_t bg = g_bg(g);
+    int mid_r = 0, best_nonbg = -1;
+    for (int r = 0; r < h; r++) {
+        int nb = 0;
+        for (int c = 0; c < w; c++) if (g->c[r * w + c] != bg) nb++;
+        if (nb > best_nonbg) { best_nonbg = nb; mid_r = r; }
+    }
+    if (best_nonbg < (w / 2 > 3 ? w / 2 : 3)) return 0;
+    int mcnt[10] = {0};
+    for (int c = 0; c < w; c++) {
+        uint8_t v = g->c[mid_r * w + c];
+        if (v != bg && v < 10) mcnt[v]++;
+    }
+    uint8_t axis_col = 0;
+    for (int c = 1; c < 10; c++) if (mcnt[c] > mcnt[axis_col]) axis_col = (uint8_t)c;
+
+    int b_c0[MAX_DIM], b_c1[MAX_DIM], b_lo[MAX_DIM], b_hi[MAX_DIM];
+    uint8_t b_col[MAX_DIM];
+    int nb = 0, c = 0;
+    while (c < w && nb < MAX_DIM) {
+        uint32_t rmask = 0;
+        uint8_t first_col = 0;
+        int r_lo = mid_r, r_hi = mid_r;
+        for (int r = 0; r < h; r++) {
+            if (r != mid_r && g->c[r * w + c] != bg) {
+                if (!rmask) first_col = g->c[r * w + c];
+                rmask |= (1U << r);
+                if (r < r_lo) r_lo = r;
+                if (r > r_hi) r_hi = r;
+            }
+        }
+        if (!rmask) {
+            uint8_t v = g->c[mid_r * w + c];
+            if (v != bg && v != axis_col) {
+                int ce = c;
+                while (ce + 1 < w) {
+                    int has_other = 0;
+                    for (int r = 0; r < h; r++) if (r != mid_r && g->c[r * w + (ce + 1)] != bg) { has_other = 1; break; }
+                    if (!has_other && g->c[mid_r * w + (ce + 1)] == v) ce++;
+                    else break;
+                }
+                b_c0[nb] = c; b_c1[nb] = ce; b_col[nb] = v; b_lo[nb] = mid_r; b_hi[nb] = mid_r; nb++;
+                c = ce + 1; continue;
+            }
+            c++; continue;
+        }
+        int ce = c;
+        while (ce + 1 < w) {
+            uint32_t rm2 = 0;
+            uint8_t fc2 = 0;
+            for (int r = 0; r < h; r++) {
+                if (r != mid_r && g->c[r * w + (ce + 1)] != bg) {
+                    if (!rm2) fc2 = g->c[r * w + (ce + 1)];
+                    rm2 |= (1U << r);
+                }
+            }
+            if (rm2 == rmask && fc2 == first_col) ce++;
+            else break;
+        }
+        b_c0[nb] = c; b_c1[nb] = ce; b_col[nb] = first_col; b_lo[nb] = r_lo; b_hi[nb] = r_hi; nb++;
+        c = ce + 1;
+    }
+    if (nb < 2) return 0;
+    int s_lo[MAX_DIM], s_hi[MAX_DIM];
+    for (int i = 0; i < nb; i++) { s_lo[i] = b_lo[i]; s_hi[i] = b_hi[i]; }
+    for (int i = 0; i < nb; i++) for (int j = i + 1; j < nb; j++) {
+        int si = s_hi[i] - s_lo[i], sj = s_hi[j] - s_lo[j];
+        if (sj < si || (sj == si && s_lo[j] < s_lo[i])) {
+            int tl = s_lo[i], th = s_hi[i];
+            s_lo[i] = s_lo[j]; s_hi[i] = s_hi[j];
+            s_lo[j] = tl; s_hi[j] = th;
+        }
+    }
+    *out = *g;
+    for (int i = 0; i < nb; i++) {
+        for (int cc = b_c0[i]; cc <= b_c1[i]; cc++) {
+            for (int r = 0; r < h; r++) {
+                if (r == mid_r) continue;
+                out->c[r * w + cc] = (r >= s_lo[i] && r <= s_hi[i]) ? b_col[i] : bg;
+            }
+        }
+    }
+    return 1;
+}
+
+static void run_arcgraph_legend_and_crossbar_v1(ZTask *t) {
+    /* 1. Concentric stripe fold */
+    for (int axis = 0; axis < 2 && t->n_sols < MAX_SOLS; axis++) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_concentric_fold(&t->tr_in[k], &out, axis) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_concentric_fold(&t->te_in[k], &te_p[k], axis)) te_ok = 0;
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "c11_arcgraph_concentric_fold_%d", axis);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+    /* 2. Legend box object count */
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_legend_box_count(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_legend_box_count(&t->te_in[k], &te_p[k])) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_arcgraph_legend_box_count", 3, te_p);
+        }
+    }
+    /* 3. Legend bbox paint */
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+            Grid out;
+            if (!c11_apply_legend_bbox_paint(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_legend_bbox_paint(&t->te_in[k], &te_p[k])) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_arcgraph_legend_bbox_paint", 3, te_p);
+        }
+    }
+    /* 4. Crossbar span sort */
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { ok = 0; break; }
+            Grid out;
+            if (!c11_apply_crossbar_span_sort(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_crossbar_span_sort(&t->te_in[k], &te_p[k])) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_arcgraph_crossbar_span_sort", 3, te_p);
+        }
+    }
+}
+
+/* ---------- Family 55: C11 Port of ARCGraph Stencil Pocket Fill & Marker Dock Merge ---------- */
+static int c11_apply_stencil_pocket_fill(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 6 || w < 6) return 0;
+    int cnt[10] = {0}, n_cols = 0;
+    for (int i = 0; i < h * w; i++) if (g->c[i] < 10) { if (cnt[g->c[i]] == 0) n_cols++; cnt[g->c[i]]++; }
+    if (n_cols < 3) return 0;
+    uint8_t bg = 0, fc = 0;
+    int c1 = -1, c2 = -1;
+    for (int c = 0; c < 10; c++) {
+        if (c1 < 0 || cnt[c] > cnt[c1]) { c2 = c1; c1 = c; }
+        else if (c2 < 0 || cnt[c] > cnt[c2]) { c2 = c; }
+    }
+    bg = (uint8_t)c1; fc = (uint8_t)c2;
+
+    uint8_t vis[MAX_CELLS] = {0};
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    Grid sub[3];
+    int n_other[3] = {0};
+    int n_comps = 0;
+    for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+        if (g->c[r * w + c] != bg && !vis[r * w + c]) {
+            if (n_comps >= 2) return 0;
+            int qh = 0, qt = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis[r * w + c] = 1;
+            int r0 = r, r1 = r, c0 = c, c1b = c, no = 0;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                if (g->c[cr * w + cc] != fc) no++;
+                if (cr < r0) r0 = cr;
+                if (cr > r1) r1 = cr;
+                if (cc < c0) c0 = cc;
+                if (cc > c1b) c1b = cc;
+                for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    int nr = cr + dr, nc = cc + dc;
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && !vis[nr * w + nc] && g->c[nr * w + nc] != bg) {
+                        vis[nr * w + nc] = 1; qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            int sh = r1 - r0 + 1, sw = c1b - c0 + 1;
+            sub[n_comps].h = sh; sub[n_comps].w = sw;
+            memset(sub[n_comps].c, bg, (size_t)(sh * sw));
+            for (int i = 0; i < qt; i++) sub[n_comps].c[(qr[i] - r0) * sw + (qc[i] - c0)] = g->c[qr[i] * w + qc[i]];
+            n_other[n_comps] = no;
+            n_comps++;
+        }
+    }
+    if (n_comps != 2) return 0;
+    int s_idx = (n_other[0] <= n_other[1]) ? 0 : 1;
+    int d_idx = 1 - s_idx;
+    const Grid *don = &sub[d_idx];
+    int h1 = sub[s_idx].h, w1 = sub[s_idx].w, h2 = don->h, w2 = don->w;
+    Grid st; st.h = h1; st.w = w1;
+    for (int i = 0; i < h1 * w1; i++) st.c[i] = (sub[s_idx].c[i] == fc) ? fc : bg;
+
+    int pid_map[MAX_CELLS];
+    for (int i = 0; i < h1 * w1; i++) pid_map[i] = -1;
+    uint8_t vis_p[MAX_CELLS] = {0};
+    int n_pockets = 0;
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    for (int r = 0; r < h1; r++) for (int c = 0; c < w1; c++) {
+        if (st.c[r * w1 + c] == bg && !vis_p[r * w1 + c]) {
+            int qh = 0, qt = 0, touch = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis_p[r * w1 + c] = 1;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                if (cr == 0 || cr == h1 - 1 || cc == 0 || cc == w1 - 1) touch = 1;
+                for (int d = 0; d < 4; d++) {
+                    int nr = cr + d4r[d], nc = cc + d4c[d];
+                    if (nr >= 0 && nr < h1 && nc >= 0 && nc < w1 && !vis_p[nr * w1 + nc] && st.c[nr * w1 + nc] == bg) {
+                        vis_p[nr * w1 + nc] = 1; qr[qt] = nr; qc[qt] = nc; qt++;
+                    }
+                }
+            }
+            if (!touch && n_pockets < 64) {
+                int pid = n_pockets++;
+                for (int i = 0; i < qt; i++) pid_map[qr[i] * w1 + qc[i]] = pid;
+            }
+        }
+    }
+    if (n_pockets == 0) return 0;
+
+    int dp_r[MAX_CELLS], dp_c[MAX_CELLS]; uint8_t dp_v[MAX_CELLS]; int n_dp = 0;
+    int df_r[MAX_CELLS], df_c[MAX_CELLS]; int n_df = 0;
+    for (int r = 0; r < h2; r++) for (int c = 0; c < w2; c++) {
+        uint8_t v = don->c[r * w2 + c];
+        if (v == fc) { df_r[n_df] = r; df_c[n_df] = c; n_df++; }
+        else if (v != bg && v < 10) { dp_r[n_dp] = r; dp_c[n_dp] = c; dp_v[n_dp] = v; n_dp++; }
+    }
+    if (n_dp == 0) return 0;
+
+    int best_sc0 = -1, best_sc1 = -1, best_sc2 = -1;
+    int best_pcol[64];
+    for (int i = 0; i < 64; i++) best_pcol[i] = -1;
+    int best_ur[MAX_CELLS], best_uc[MAX_CELLS]; uint8_t best_uv[MAX_CELLS]; int best_nu = 0;
+
+    for (int dr = -h2 + 1; dr < h1; dr++) for (int dc = -w2 + 1; dc < w1; dc++) {
+        int in_p = 0, out_bg = 0, conflict = 0, n_filled = 0;
+        int pcol[64];
+        for (int i = 0; i < n_pockets; i++) pcol[i] = -1;
+        int ur[MAX_CELLS], uc[MAX_CELLS]; uint8_t uv[MAX_CELLS]; int nu = 0;
+        for (int i = 0; i < n_dp; i++) {
+            int nr = dp_r[i] + dr, nc = dp_c[i] + dc;
+            if (nr >= 0 && nr < h1 && nc >= 0 && nc < w1) {
+                int pid = pid_map[nr * w1 + nc];
+                if (pid >= 0) {
+                    in_p++;
+                    if (pcol[pid] < 0) { pcol[pid] = dp_v[i]; n_filled++; }
+                    else if (pcol[pid] != dp_v[i]) { conflict = 1; break; }
+                } else if (st.c[nr * w1 + nc] == fc) {
+                    ur[nu] = nr; uc[nu] = nc; uv[nu] = dp_v[i]; nu++;
+                } else { out_bg = 1; break; }
+            } else { out_bg = 1; break; }
+        }
+        if (conflict || out_bg || in_p == 0) continue;
+        int fh = 0;
+        for (int i = 0; i < n_df; i++) {
+            int nr = df_r[i] + dr, nc = df_c[i] + dc;
+            if (nr >= 0 && nr < h1 && nc >= 0 && nc < w1 && st.c[nr * w1 + nc] == fc) fh++;
+        }
+        if (n_filled > best_sc0 || (n_filled == best_sc0 && (fh > best_sc1 || (fh == best_sc1 && in_p > best_sc2)))) {
+            best_sc0 = n_filled; best_sc1 = fh; best_sc2 = in_p;
+            memcpy(best_pcol, pcol, sizeof(int) * (size_t)n_pockets);
+            best_nu = nu;
+            for (int i = 0; i < nu; i++) { best_ur[i] = ur[i]; best_uc[i] = uc[i]; best_uv[i] = uv[i]; }
+        }
+    }
+    if (best_sc0 < 0) return 0;
+    if (best_sc0 < n_pockets && best_nu > 0) {
+        for (int v = 0; v < 10; v++) {
+            int has_v = 0;
+            for (int i = 0; i < best_nu; i++) if (best_uv[i] == v) { has_v = 1; break; }
+            if (!has_v) continue;
+            int bhits = 0, bpid = -1;
+            for (int pid = 0; pid < n_pockets; pid++) {
+                if (best_pcol[pid] >= 0) continue;
+                for (int ddr = -2; ddr <= 2; ddr++) for (int ddc = -2; ddc <= 2; ddc++) {
+                    int hits = 0;
+                    for (int i = 0; i < best_nu; i++) if (best_uv[i] == v) {
+                        int nr = best_ur[i] + ddr, nc = best_uc[i] + ddc;
+                        if (nr >= 0 && nr < h1 && nc >= 0 && nc < w1 && pid_map[nr * w1 + nc] == pid) hits++;
+                    }
+                    if (hits > bhits) { bhits = hits; bpid = pid; }
+                }
+            }
+            if (bpid >= 0) best_pcol[bpid] = v;
+        }
+    }
+    *out = st;
+    for (int i = 0; i < h1 * w1; i++) {
+        int pid = pid_map[i];
+        if (pid >= 0 && best_pcol[pid] >= 0) out->c[i] = (uint8_t)best_pcol[pid];
+    }
+    return 1;
+}
+
+static int c11_get_2_comps(const Grid *g, uint8_t target, int diag,
+                           uint8_t m0[MAX_CELLS], int *n0,
+                           uint8_t m1[MAX_CELLS], int *n1) {
+    int h = g->h, w = g->w;
+    uint8_t vis[MAX_CELLS] = {0};
+    int qr[MAX_CELLS], qc[MAX_CELLS];
+    int nc = 0;
+    for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+        if (g->c[r * w + c] == target && !vis[r * w + c]) {
+            if (nc >= 2) return 0;
+            uint8_t *dst = (nc == 0) ? m0 : m1;
+            memset(dst, 0, (size_t)(h * w));
+            int qh = 0, qt = 0;
+            qr[qt] = r; qc[qt] = c; qt++;
+            vis[r * w + c] = 1;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh]; qh++;
+                dst[cr * w + cc] = 1;
+                for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    if (!diag && dr != 0 && dc != 0) continue;
+                    int nr = cr + dr, nc2 = cc + dc;
+                    if (nr >= 0 && nr < h && nc2 >= 0 && nc2 < w && !vis[nr * w + nc2] && g->c[nr * w + nc2] == target) {
+                        vis[nr * w + nc2] = 1; qr[qt] = nr; qc[qt] = nc2; qt++;
+                    }
+                }
+            }
+            if (nc == 0) *n0 = qt; else *n1 = qt;
+            nc++;
+        }
+    }
+    return nc == 2;
+}
+
+static int c11_min_dist_masks(int h, int w, const uint8_t a[MAX_CELLS], const uint8_t b[MAX_CELLS]) {
+    int md = 9999;
+    for (int r1 = 0; r1 < h; r1++) for (int c1 = 0; c1 < w; c1++) if (a[r1 * w + c1]) {
+        for (int r2 = 0; r2 < h; r2++) for (int c2 = 0; c2 < w; c2++) if (b[r2 * w + c2]) {
+            int d = (r1 > r2 ? r1 - r2 : r2 - r1) + (c1 > c2 ? c1 - c2 : c2 - c1);
+            if (d < md) md = d;
+        }
+    }
+    return md;
+}
+
+static int c11_apply_marker_dock_merge(const Grid *g, Grid *out) {
+    int h = g->h, w = g->w;
+    if (h < 3 || w < 3) return 0;
+    int cnt[10] = {0}, ncols = 0, cols[3];
+    for (int i = 0; i < h * w; i++) {
+        uint8_t v = g->c[i];
+        if (v >= 10) return 0;
+        if (cnt[v] == 0) { if (ncols >= 3) return 0; cols[ncols++] = v; }
+        cnt[v]++;
+    }
+    if (ncols != 3) return 0;
+    for (int i = 0; i < 3; i++) for (int j = i + 1; j < 3; j++) {
+        if (cnt[cols[j]] > cnt[cols[i]]) { int tmp = cols[i]; cols[i] = cols[j]; cols[j] = tmp; }
+    }
+    const int d4r[4] = {-1, 1, 0, 0}, d4c[4] = {0, 0, -1, 1};
+    uint8_t mk0[MAX_CELLS], mk1[MAX_CELLS], fg0[MAX_CELLS], fg1[MAX_CELLS];
+    int nmk0 = 0, nmk1 = 0, nfg0 = 0, nfg1 = 0;
+    for (int mi = 2; mi >= 0; mi--) {
+        int marker = cols[mi];
+        if (!c11_get_2_comps(g, (uint8_t)marker, 0, mk0, &nmk0, mk1, &nmk1) || nmk0 > 6 || nmk1 > 6) continue;
+        int rem0 = cols[(mi == 0) ? 1 : 0], rem1 = cols[(mi == 2) ? 1 : 2];
+        int pairs[2][2] = {{rem0, rem1}, {rem1, rem0}};
+        for (int pi = 0; pi < 2; pi++) {
+            uint8_t bg = (uint8_t)pairs[pi][0], fg = (uint8_t)pairs[pi][1];
+            if (!c11_get_2_comps(g, fg, 0, fg0, &nfg0, fg1, &nfg1)) {
+                if (!c11_get_2_comps(g, fg, 1, fg0, &nfg0, fg1, &nfg1)) continue;
+            }
+            if (nfg0 < nmk0 || nfg1 < nmk1) continue;
+            int d00 = c11_min_dist_masks(h, w, fg0, mk0), d11 = c11_min_dist_masks(h, w, fg1, mk1);
+            int d01 = c11_min_dist_masks(h, w, fg0, mk1), d10 = c11_min_dist_masks(h, w, fg1, mk0);
+            const uint8_t *a_fg = fg0, *b_fg = fg1, *a_mk, *b_mk;
+            if (d00 + d11 <= d01 + d10) { a_mk = mk0; b_mk = mk1; }
+            else { a_mk = mk1; b_mk = mk0; }
+            if (c11_min_dist_masks(h, w, a_fg, a_mk) != 1 || c11_min_dist_masks(h, w, b_fg, b_mk) != 1) continue;
+            int ar0 = h, ac0 = w, br0 = h, bc0 = w;
+            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                if (a_mk[r * w + c]) { if (r < ar0) ar0 = r; if (c < ac0) ac0 = c; }
+                if (b_mk[r * w + c]) { if (r < br0) br0 = r; if (c < bc0) bc0 = c; }
+            }
+            int dcnt[4] = {0};
+            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) if (a_mk[r * w + c]) {
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + d4r[d], nc = c + d4c[d];
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && a_fg[nr * w + nc]) dcnt[d]++;
+                }
+            }
+            int best_d = -1;
+            for (int d = 0; d < 4; d++) if (dcnt[d] > 0 && (best_d < 0 || dcnt[d] > dcnt[best_d])) best_d = d;
+            if (best_d < 0) continue;
+            int dr = (ar0 + d4r[best_d]) - br0, dc = (ac0 + d4c[best_d]) - bc0;
+            int pr[MAX_CELLS], pc[MAX_CELLS], np = 0;
+            int r0 = h, r1 = -1, c0 = w, c1 = -1;
+            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) {
+                if (a_fg[r * w + c]) {
+                    pr[np] = r; pc[np] = c; np++;
+                    if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c;
+                }
+                if (b_fg[r * w + c]) {
+                    int nr = r + dr, nc = c + dc;
+                    pr[np] = nr; pc[np] = nc; np++;
+                    if (nr < r0) r0 = nr; if (nr > r1) r1 = nr; if (nc < c0) c0 = nc; if (nc > c1) c1 = nc;
+                }
+            }
+            int oh = r1 - r0 + 1, ow = c1 - c0 + 1;
+            if (oh < 1 || ow < 1 || oh > MAX_DIM || ow > MAX_DIM) continue;
+            out->h = oh; out->w = ow;
+            memset(out->c, bg, (size_t)(oh * ow));
+            for (int i = 0; i < np; i++) out->c[(pr[i] - r0) * ow + (pc[i] - c0)] = fg;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void run_arcgraph_stencil_and_dock_v1(ZTask *t) {
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_stencil_pocket_fill(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_stencil_pocket_fill(&t->te_in[k], &te_p[k])) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_arcgraph_stencil_pocket_fill", 3, te_p);
+        }
+    }
+    if (t->n_sols < MAX_SOLS) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_marker_dock_merge(&t->tr_in[k], &out) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_marker_dock_merge(&t->te_in[k], &te_p[k])) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_arcgraph_marker_dock_merge", 3, te_p);
+        }
+    }
+}
+
+/* ---------- Families 56-59: Local Ring Symmetry, D4 Quilt, Framed/Component Subgrid, Role Teleport ---------- */
+static void c11_d4_transform_grid(const Grid *in, Grid *out, int mode) {
+    int h = in->h, w = in->w;
+    if (mode == 0) { *out = *in; return; }
+    if (mode == 1) { /* flip_h */
+        out->h = h; out->w = w;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[r * w + (w - 1 - c)] = in->c[r * w + c];
+    } else if (mode == 2) { /* flip_v */
+        out->h = h; out->w = w;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[(h - 1 - r) * w + c] = in->c[r * w + c];
+    } else if (mode == 3) { /* rot180 */
+        out->h = h; out->w = w;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[(h - 1 - r) * w + (w - 1 - c)] = in->c[r * w + c];
+    } else if (mode == 4) { /* transpose */
+        out->h = w; out->w = h;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[c * h + r] = in->c[r * w + c];
+    } else if (mode == 5) { /* rot90 cw */
+        out->h = w; out->w = h;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[c * h + (h - 1 - r)] = in->c[r * w + c];
+    } else if (mode == 6) { /* rot270 cw */
+        out->h = w; out->w = h;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[(w - 1 - c) * h + r] = in->c[r * w + c];
+    } else { /* anti_transpose */
+        out->h = w; out->w = h;
+        for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) out->c[(w - 1 - c) * h + (h - 1 - r)] = in->c[r * w + c];
+    }
+}
+
+static int c11_apply_local_ring_sym_extract(const Grid *in, Grid *out, int force_col) {
+    int H = in->h, W = in->w;
+    if (H < 4 || W < 4) return 0;
+    for (int col = 0; col < 10; col++) {
+        if (force_col >= 0 && col != force_col) continue;
+        int r0 = H, r1 = -1, c0 = W, c1 = -1, cnt = 0;
+        for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+            if (in->c[r * W + c] == col) {
+                cnt++;
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+            }
+        }
+        int ok_rect = 0;
+        if (cnt >= 4) {
+            int mh0 = r1 - r0 + 1, mw0 = c1 - c0 + 1;
+            if (mh0 >= 2 && mw0 >= 2 && mh0 * mw0 == cnt && !(mh0 == H && mw0 == W)) ok_rect = 1;
+            else if (find_largest_solid_rect_of_color(in, col, &r0, &r1, &c0, &c1)) ok_rect = 1;
+        }
+        if (!ok_rect) continue;
+        int mh = r1 - r0 + 1, mw = c1 - c0 + 1;
+        if (mh < 2 || mw < 2 || (mh == H && mw == W)) continue;
+
+        /* Collect 1-cell immediate boundary ring outside [r0..r1, c0..c1] */
+        int r_dr[512], r_dc[512], n_ring = 0;
+        uint8_t r_val[512];
+        int ra = r0 - 1 < 0 ? 0 : r0 - 1, rb = r1 + 1 >= H ? H - 1 : r1 + 1;
+        int ca = c0 - 1 < 0 ? 0 : c0 - 1, cb = c1 + 1 >= W ? W - 1 : c1 + 1;
+        for (int r = ra; r <= rb && n_ring < 512; r++) {
+            for (int c = ca; c <= cb && n_ring < 512; c++) {
+                if (r >= r0 && r <= r1 && c >= c0 && c <= c1) continue;
+                r_dr[n_ring] = r - r0;
+                r_dc[n_ring] = c - c0;
+                r_val[n_ring] = in->c[r * W + c];
+                n_ring++;
+            }
+        }
+        if (n_ring < 6) continue;
+
+        int best_hits = -1, best_m = -1, best_ar = 0, best_ac = 0;
+        for (int m = 0; m < 8; m++) {
+            int bh = (m >= 4) ? mw : mh;
+            int bw = (m >= 4) ? mh : mw;
+            for (int ar = 0; ar <= H - bh; ar++) {
+                for (int ac = 0; ac <= W - bw; ac++) {
+                    if (!(ar + bh <= r0 || ar > r1 || ac + bw <= c0 || ac > c1)) continue;
+                    int has_occl = 0;
+                    for (int dr = 0; dr < bh && !has_occl; dr++) {
+                        for (int dc = 0; dc < bw; dc++) {
+                            if (in->c[(ar + dr) * W + (ac + dc)] == col) { has_occl = 1; break; }
+                        }
+                    }
+                    if (has_occl) continue;
+                    int ok = 1, hits = 0;
+                    for (int i = 0; i < n_ring; i++) {
+                        int dr = r_dr[i], dc = r_dc[i];
+                        int qr, qc;
+                        if (m < 4) {
+                            qr = ar + ((m == 2 || m == 3) ? (mh - 1 - dr) : dr);
+                            qc = ac + ((m == 1 || m == 3) ? (mw - 1 - dc) : dc);
+                        } else if (m == 4) {
+                            qr = ar + dc; qc = ac + dr;
+                        } else if (m == 5) {
+                            qr = ar + (mw - 1 - dc); qc = ac + dr;
+                        } else if (m == 6) {
+                            qr = ar + dc; qc = ac + (mh - 1 - dr);
+                        } else {
+                            qr = ar + (mw - 1 - dc); qc = ac + (mh - 1 - dr);
+                        }
+                        if (qr >= 0 && qr < H && qc >= 0 && qc < W) {
+                            if (in->c[qr * W + qc] != r_val[i]) { ok = 0; break; }
+                            hits++;
+                        }
+                    }
+                    if (ok && hits >= 6 && hits > best_hits) {
+                        best_hits = hits; best_m = m; best_ar = ar; best_ac = ac;
+                    }
+                }
+            }
+        }
+        if (best_m >= 0) {
+            out->h = mh; out->w = mw;
+            for (int dr = 0; dr < mh; dr++) for (int dc = 0; dc < mw; dc++) {
+                int qr, qc;
+                if (best_m < 4) {
+                    qr = best_ar + ((best_m == 2 || best_m == 3) ? (mh - 1 - dr) : dr);
+                    qc = best_ac + ((best_m == 1 || best_m == 3) ? (mw - 1 - dc) : dc);
+                } else if (best_m == 4) {
+                    qr = best_ar + dc; qc = best_ac + dr;
+                } else if (best_m == 5) {
+                    qr = best_ar + (mw - 1 - dc); qc = best_ac + dr;
+                } else if (best_m == 6) {
+                    qr = best_ar + dc; qc = best_ac + (mh - 1 - dr);
+                } else {
+                    qr = best_ar + (mw - 1 - dc); qc = best_ac + (mh - 1 - dr);
+                }
+                out->c[dr * mw + dc] = in->c[qr * W + qc];
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void run_local_ring_sym_extract_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    for (int fc = -1; fc < 10 && t->n_sols < MAX_SOLS; fc++) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_local_ring_sym_extract(&t->tr_in[k], &out, fc) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_local_ring_sym_extract(&t->te_in[k], &te_p[k], fc)) te_ok = 0;
+            if (te_ok) record_sol(t, "c11_local_ring_sym_extract", 2, te_p);
+        }
+    }
+}
+
+static void run_d4_quilt_tile_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    int ih0 = t->tr_in[0].h, iw0 = t->tr_in[0].w;
+    int oh0 = t->tr_out[0].h, ow0 = t->tr_out[0].w;
+    if (ih0 <= 0 || iw0 <= 0 || oh0 % ih0 != 0 || ow0 % iw0 != 0) return;
+    int nr = oh0 / ih0, nc = ow0 / iw0;
+    if (nr * nc < 2 || nr * nc > 16) return;
+    for (int k = 1; k < t->n_tr; k++) {
+        if (t->tr_in[k].h * nr != t->tr_out[k].h || t->tr_in[k].w * nc != t->tr_out[k].w) return;
+    }
+
+    int ops_tbl[16];
+    int n_modes = (ih0 == iw0) ? 8 : 4;
+    for (int inv_opt = 0; inv_opt <= 1 && t->n_sols < MAX_SOLS; inv_opt++) {
+        /* inv_opt=1 allows 2-color inversion on tiles if input is 2-color */
+        int inv_tbl[16];
+        Grid d4s[8];
+        for (int m = 0; m < n_modes; m++) c11_d4_transform_grid(&t->tr_in[0], &d4s[m], m);
+        int found_all = 1;
+        for (int rr = 0; rr < nr && found_all; rr++) {
+            for (int cc = 0; cc < nc && found_all; cc++) {
+                int idx = rr * nc + cc;
+                int matched = 0;
+                for (int m = 0; m < n_modes && !matched; m++) {
+                    int eq = 1;
+                    for (int r = 0; r < ih0 && eq; r++) for (int c = 0; c < iw0; c++) {
+                        if (t->tr_out[0].c[(rr * ih0 + r) * ow0 + (cc * iw0 + c)] != d4s[m].c[r * iw0 + c]) { eq = 0; break; }
+                    }
+                    if (eq) { ops_tbl[idx] = m; inv_tbl[idx] = 0; matched = 1; }
+                }
+                if (!matched && inv_opt == 1) {
+                    /* Try swapping the 2 colors in tr[0].in */
+                    uint8_t c_a = t->tr_in[0].c[0], c_b = 255;
+                    int two_col = 1;
+                    for (int p = 0; p < ih0 * iw0; p++) {
+                        uint8_t v = t->tr_in[0].c[p];
+                        if (v != c_a) {
+                            if (c_b == 255) c_b = v;
+                            else if (v != c_b) { two_col = 0; break; }
+                        }
+                    }
+                    if (two_col && c_b != 255) {
+                        for (int m = 0; m < n_modes && !matched; m++) {
+                            int eq = 1;
+                            for (int r = 0; r < ih0 && eq; r++) for (int c = 0; c < iw0; c++) {
+                                uint8_t sv = d4s[m].c[r * iw0 + c];
+                                uint8_t iv = (sv == c_a) ? c_b : c_a;
+                                if (t->tr_out[0].c[(rr * ih0 + r) * ow0 + (cc * iw0 + c)] != iv) { eq = 0; break; }
+                            }
+                            if (eq) { ops_tbl[idx] = m; inv_tbl[idx] = 1; matched = 1; }
+                        }
+                    }
+                }
+                if (!matched) found_all = 0;
+            }
+        }
+        if (!found_all) continue;
+        /* Verify across all train pairs */
+        int all_ok = 1;
+        for (int k = 1; k < t->n_tr && all_ok; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            uint8_t c_a = x->c[0], c_b = 255;
+            int two_col = 1;
+            for (int p = 0; p < x->h * x->w; p++) {
+                uint8_t v = x->c[p];
+                if (v != c_a) { if (c_b == 255) c_b = v; else if (v != c_b) { two_col = 0; break; } }
+            }
+            Grid td4[8];
+            int km = (x->h == x->w) ? 8 : 4;
+            for (int m = 0; m < km; m++) c11_d4_transform_grid(x, &td4[m], m);
+            for (int rr = 0; rr < nr && all_ok; rr++) for (int cc = 0; cc < nc && all_ok; cc++) {
+                int idx = rr * nc + cc;
+                int m = ops_tbl[idx];
+                if (m >= km) { all_ok = 0; break; }
+                int ivf = inv_tbl[idx];
+                if (ivf && (!two_col || c_b == 255)) { all_ok = 0; break; }
+                for (int r = 0; r < x->h && all_ok; r++) for (int c = 0; c < x->w; c++) {
+                    uint8_t v = td4[m].c[r * x->w + c];
+                    if (ivf) v = (v == c_a) ? c_b : c_a;
+                    if (y->c[(rr * x->h + r) * y->w + (cc * x->w + c)] != v) { all_ok = 0; break; }
+                }
+            }
+        }
+        if (!all_ok) continue;
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            const Grid *x = &t->te_in[k];
+            Grid *y = &te_p[k];
+            int th = x->h, tw = x->w;
+            if (th * nr > MAX_DIM || tw * nc > MAX_DIM) { te_ok = 0; break; }
+            y->h = th * nr; y->w = tw * nc;
+            uint8_t c_a = x->c[0], c_b = 255;
+            int two_col = 1;
+            for (int p = 0; p < th * tw; p++) {
+                uint8_t v = x->c[p];
+                if (v != c_a) { if (c_b == 255) c_b = v; else if (v != c_b) { two_col = 0; break; } }
+            }
+            Grid td4[8];
+            int km = (th == tw) ? 8 : 4;
+            for (int m = 0; m < km; m++) c11_d4_transform_grid(x, &td4[m], m);
+            for (int rr = 0; rr < nr && te_ok; rr++) for (int cc = 0; cc < nc && te_ok; cc++) {
+                int idx = rr * nc + cc;
+                int m = ops_tbl[idx];
+                if (m >= km) { te_ok = 0; break; }
+                int ivf = inv_tbl[idx];
+                if (ivf && (!two_col || c_b == 255)) { te_ok = 0; break; }
+                for (int r = 0; r < th; r++) for (int c = 0; c < tw; c++) {
+                    uint8_t v = td4[m].c[r * tw + c];
+                    if (ivf) v = (v == c_a) ? c_b : c_a;
+                    y->c[(rr * th + r) * y->w + (cc * tw + c)] = v;
+                }
+            }
+        }
+        if (te_ok) { record_sol(t, "c11_d4_quilt_tile", 2, te_p); return; }
+    }
+}
+
+static int c11_apply_framed_or_solid_subgrid(const Grid *in, Grid *out, int mode) {
+    /* mode 0: interior of largest uniform-border rect; mode 1: full rect of largest uniform-border rect;
+       mode 2: largest solid monochrome square; mode 3: largest solid monochrome rect;
+       mode 4: interior of uniform-border rect with max distinct colors */
+    int H = in->h, W = in->w;
+    uint8_t bg = g_bg(in);
+    if (mode == 2) {
+        /* Exact O(H*W) DP largest solid monochrome square of any non-bg color */
+        int best_k = 0;
+        uint8_t bcol = 0;
+        for (int col = 0; col < 10; col++) {
+            if (col == bg) continue;
+            int dp[MAX_DIM * MAX_DIM] = {0};
+            for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+                if (in->c[r * W + c] == col) {
+                    int v = 1;
+                    if (r > 0 && c > 0) {
+                        int a = dp[(r - 1) * W + c], b = dp[r * W + (c - 1)], d = dp[(r - 1) * W + (c - 1)];
+                        int mn = a < b ? a : b;
+                        if (d < mn) mn = d;
+                        v = mn + 1;
+                    }
+                    dp[r * W + c] = v;
+                    if (v > best_k && v < H && v < W) { best_k = v; bcol = (uint8_t)col; }
+                }
+            }
+        }
+        if (best_k < 2) return 0;
+        out->h = best_k; out->w = best_k;
+        memset(out->c, bcol, (size_t)(best_k * best_k));
+        return 1;
+    }
+    if (mode == 3) {
+        int best_area = 0, br0 = 0, br1 = -1, bc0 = 0, bc1 = -1;
+        uint8_t bcol = 0;
+        for (int col = 0; col < 10; col++) {
+            if (col == bg) continue;
+            int r0, r1, c0, c1;
+            if (!find_largest_solid_rect_of_color(in, (uint8_t)col, &r0, &r1, &c0, &c1)) continue;
+            int hh = r1 - r0 + 1, ww = c1 - c0 + 1;
+            if (hh * ww > best_area && !(hh == H && ww == W)) {
+                best_area = hh * ww; br0 = r0; br1 = r1; bc0 = c0; bc1 = c1; bcol = (uint8_t)col;
+            }
+        }
+        if (best_area < 4) return 0;
+        out->h = br1 - br0 + 1; out->w = bc1 - bc0 + 1;
+        memset(out->c, bcol, (size_t)(out->h * out->w));
+        return 1;
+    }
+    int best_score = -1, br0 = 0, br1 = -1, bc0 = 0, bc1 = -1;
+    for (int r0 = 0; r0 < H - 2; r0++) {
+        for (int c0 = 0; c0 < W - 2; c0++) {
+            uint8_t bcol = in->c[r0 * W + c0];
+            if (bcol == bg) continue;
+            /* Extend top border right */
+            int max_c1 = c0;
+            while (max_c1 + 1 < W && in->c[r0 * W + max_c1 + 1] == bcol) max_c1++;
+            if (max_c1 - c0 + 1 < 3) continue;
+            int max_r1 = r0;
+            while (max_r1 + 1 < H && in->c[(max_r1 + 1) * W + c0] == bcol) max_r1++;
+            if (max_r1 - r0 + 1 < 3) continue;
+            for (int r1 = r0 + 2; r1 <= max_r1; r1++) {
+                for (int c1 = c0 + 2; c1 <= max_c1; c1++) {
+                    if (in->c[r1 * W + c1] != bcol) continue;
+                    int ok = 1;
+                    for (int c = c0; c <= c1 && ok; c++) if (in->c[r1 * W + c] != bcol) ok = 0;
+                    for (int r = r0; r <= r1 && ok; r++) if (in->c[r * W + c1] != bcol) ok = 0;
+                    if (!ok) continue;
+                    int area = (r1 - r0 + 1) * (c1 - c0 + 1);
+                    int sc = area;
+                    if (mode == 4) {
+                        int seen_c[10] = {0}, ncols = 0, nz = 0;
+                        for (int r = r0 + 1; r < r1; r++) for (int c = c0 + 1; c < c1; c++) {
+                            uint8_t v = in->c[r * W + c];
+                            if (v != bg) nz++;
+                            if (!seen_c[v]) { seen_c[v] = 1; ncols++; }
+                        }
+                        if (nz == 0) continue;
+                        sc = ncols * 1000 + area;
+                    }
+                    if (sc > best_score) { best_score = sc; br0 = r0; br1 = r1; bc0 = c0; bc1 = c1; }
+                }
+            }
+        }
+    }
+    if (best_score < 0) return 0;
+    int sr0 = (mode == 1) ? br0 : br0 + 1;
+    int sr1 = (mode == 1) ? br1 : br1 - 1;
+    int sc0 = (mode == 1) ? bc0 : bc0 + 1;
+    int sc1 = (mode == 1) ? bc1 : bc1 - 1;
+    out->h = sr1 - sr0 + 1; out->w = sc1 - sc0 + 1;
+    for (int r = sr0; r <= sr1; r++) for (int c = sc0; c <= sc1; c++) {
+        out->c[(r - sr0) * out->w + (c - sc0)] = in->c[r * W + c];
+    }
+    return 1;
+}
+
+static void run_framed_and_component_subgrid_v1(ZTask *t) {
+    for (int m = 0; m <= 4 && t->n_sols < MAX_SOLS; m++) {
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            Grid out;
+            if (!c11_apply_framed_or_solid_subgrid(&t->tr_in[k], &out, m) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+        }
+        if (ok) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_framed_or_solid_subgrid(&t->te_in[k], &te_p[k], m)) te_ok = 0;
+            if (te_ok) {
+                char nm[48]; snprintf(nm, sizeof(nm), "c11_framed_solid_subgrid_%d", m);
+                record_sol(t, nm, 2, te_p);
+            }
+        }
+    }
+}
+
+static int c11_apply_component_teleport_backfill(const Grid *in, Grid *out, int mode) {
+    /* mode 0..99: c_src = mode/10, c_dst = mode%10.
+       If c_src and c_dst have equal counts and <= 15% of grid:
+       swap/teleport c_src onto c_dst when c_src is surrounded by non-wall corridor color,
+       backfilling c_src's old cells with its modal 4-neighbor color! */
+    int H = in->h, W = in->w;
+    uint8_t c_src = (uint8_t)(mode / 10), c_dst = (uint8_t)(mode % 10);
+    if (c_src == c_dst) return 0;
+    int cnt_s = 0, cnt_d = 0;
+    for (int i = 0; i < H * W; i++) {
+        if (in->c[i] == c_src) cnt_s++;
+        else if (in->c[i] == c_dst) cnt_d++;
+    }
+    if (cnt_s == 0 || cnt_s != cnt_d || cnt_s * 5 > H * W) return 0;
+    /* Find modal 4-neighbor outside c_src & c_dst */
+    int nb_s[10] = {0}, nb_d[10] = {0};
+    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+    for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+        uint8_t v = in->c[r * W + c];
+        if (v != c_src && v != c_dst) continue;
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr4[d], nc = c + dc4[d];
+            if (nr >= 0 && nr < H && nc >= 0 && nc < W) {
+                uint8_t nv = in->c[nr * W + nc];
+                if (nv != c_src && nv != c_dst) {
+                    if (v == c_src) nb_s[nv]++; else nb_d[nv]++;
+                }
+            }
+        }
+    }
+    int best_s_col = -1, best_s_cnt = 0, best_d_col = -1, best_d_cnt = 0;
+    for (int c = 0; c < 10; c++) {
+        if (nb_s[c] > best_s_cnt) { best_s_cnt = nb_s[c]; best_s_col = c; }
+        if (nb_d[c] > best_d_cnt) { best_d_cnt = nb_d[c]; best_d_col = c; }
+    }
+    if (best_s_col < 0 || best_d_col < 0) return 0;
+    *out = *in;
+    /* Dominant 4-neighbor count determines whether c_src moves to c_dst or swaps with c_dst */
+    if (best_s_col != best_d_col) {
+        for (int i = 0; i < H * W; i++) {
+            if (in->c[i] == c_src) out->c[i] = (uint8_t)best_s_col;
+            else if (in->c[i] == c_dst) out->c[i] = c_src;
+        }
+    } else {
+        for (int i = 0; i < H * W; i++) {
+            if (in->c[i] == c_src) out->c[i] = c_dst;
+            else if (in->c[i] == c_dst) out->c[i] = c_src;
+        }
+    }
+    return !g_eq(in, out);
+}
+
+static void run_component_teleport_backfill_v1(ZTask *t) {
+    if (t->n_tr < 2) return;
+    for (int k = 0; k < t->n_tr; k++) if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    for (int cs = 0; cs < 10 && t->n_sols < MAX_SOLS; cs++) {
+        for (int cd = 0; cd < 10 && t->n_sols < MAX_SOLS; cd++) {
+            if (cs == cd) continue;
+            int mode = cs * 10 + cd;
+            int ok = 1;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                Grid out;
+                if (!c11_apply_component_teleport_backfill(&t->tr_in[k], &out, mode) || !g_eq(&out, &t->tr_out[k])) ok = 0;
+            }
+            if (ok) {
+                Grid te_p[MAX_TEST];
+                int te_ok = 1;
+                for (int k = 0; k < t->n_te && te_ok; k++) if (!c11_apply_component_teleport_backfill(&t->te_in[k], &te_p[k], mode)) te_ok = 0;
+                if (te_ok) record_sol(t, "c11_component_teleport_backfill", 3, te_p);
+            }
+        }
+    }
+}
+
+static void run_subgrid_zorder_stack_v1(ZTask *t) {
+    /* General bg-transparent z-order overlay of kr x kc subgrid tiles:
+       mode 0: top-to-bottom (tile 0 on top);
+       mode 1: bottom-to-top (tile nt-1 on top);
+       mode 2: sparse-on-top (ascending non-bg pixel count);
+       mode 3: dense-on-top (descending non-bg pixel count);
+       mode 4: inferred topological z-order from pairwise non-bg conflicts across train pairs! */
+    if (t->n_tr < 2) return;
+    int kr = t->tr_in[0].h / (t->tr_out[0].h > 0 ? t->tr_out[0].h : 1);
+    int kc = t->tr_in[0].w / (t->tr_out[0].w > 0 ? t->tr_out[0].w : 1);
+    if (kr <= 0 || kc <= 0 || kr * kc < 2 || kr * kc > 16) return;
+    int nt = kr * kc;
+    for (int k = 0; k < t->n_tr; k++) {
+        int hi = t->tr_in[k].h, wi = t->tr_in[k].w;
+        int ho = t->tr_out[k].h, wo = t->tr_out[k].w;
+        if (ho <= 0 || wo <= 0 || hi != kr * ho || wi != kc * wo) return;
+    }
+
+    int fixed_order[16];
+    for (int i = 0; i < nt; i++) fixed_order[i] = i;
+    int has_topo = 0;
+    if (nt <= 8) {
+        int above[8][8] = {{0}};
+        for (int k = 0; k < t->n_tr; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            int ho = y->h, wo = y->w;
+            uint8_t bg = g_bg(x);
+            for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                uint8_t ov = y->c[r * wo + c];
+                if (ov == bg) continue;
+                for (int a = 0; a < nt; a++) {
+                    int ar = a / kc, ac = a % kc;
+                    uint8_t va = x->c[(ar * ho + r) * x->w + (ac * wo + c)];
+                    if (va != ov) continue;
+                    for (int b = 0; b < nt; b++) {
+                        if (a == b) continue;
+                        int br = b / kc, bc = b % kc;
+                        uint8_t vb = x->c[(br * ho + r) * x->w + (bc * wo + c)];
+                        if (vb != bg && vb != ov) above[a][b] = 1;
+                    }
+                }
+            }
+        }
+        /* Topological sort: repeatedly pick node with 0 incoming "someone else above me" edges */
+        int used[8] = {0}, pos = 0;
+        for (int step = 0; step < nt; step++) {
+            int pick = -1;
+            for (int u = 0; u < nt; u++) {
+                if (used[u]) continue;
+                int blocked = 0;
+                for (int v = 0; v < nt; v++) if (!used[v] && v != u && above[v][u]) { blocked = 1; break; }
+                if (!blocked) { pick = u; break; }
+            }
+            if (pick < 0) break;
+            used[pick] = 1;
+            fixed_order[pos++] = pick;
+        }
+        if (pos == nt) has_topo = 1;
+    }
+
+    for (int mode = 0; mode <= 4 && t->n_sols < MAX_SOLS; mode++) {
+        if (mode == 4 && !has_topo) continue;
+        int ok = 1;
+        for (int k = 0; k < t->n_tr && ok; k++) {
+            const Grid *x = &t->tr_in[k], *y = &t->tr_out[k];
+            int ho = y->h, wo = y->w;
+            uint8_t bg = g_bg(x);
+            int ord[16], nz[16];
+            for (int i = 0; i < nt; i++) {
+                ord[i] = (mode == 1) ? (nt - 1 - i) : (mode == 4 ? fixed_order[i] : i);
+                nz[i] = 0;
+                int tr_i = i / kc, tc_i = i % kc;
+                for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                    if (x->c[(tr_i * ho + r) * x->w + (tc_i * wo + c)] != bg) nz[i]++;
+                }
+            }
+            if (mode == 2 || mode == 3) {
+                for (int i = 0; i < nt; i++) for (int j = i + 1; j < nt; j++) {
+                    int swap = (mode == 2) ? (nz[ord[j]] < nz[ord[i]]) : (nz[ord[j]] > nz[ord[i]]);
+                    if (swap) { int tmp = ord[i]; ord[i] = ord[j]; ord[j] = tmp; }
+                }
+            }
+            for (int r = 0; r < ho && ok; r++) for (int c = 0; c < wo; c++) {
+                uint8_t pv = bg;
+                for (int idx = 0; idx < nt; idx++) {
+                    int ti = ord[idx];
+                    uint8_t v = x->c[((ti / kc) * ho + r) * x->w + ((ti % kc) * wo + c)];
+                    if (v != bg) { pv = v; break; }
+                }
+                if (pv != y->c[r * wo + c]) { ok = 0; break; }
+            }
+        }
+        if (!ok) continue;
+        Grid te_p[MAX_TEST];
+        int te_ok = 1;
+        for (int k = 0; k < t->n_te && te_ok; k++) {
+            const Grid *x = &t->te_in[k];
+            if (x->h % kr != 0 || x->w % kc != 0) { te_ok = 0; break; }
+            int ho = x->h / kr, wo = x->w / kc;
+            uint8_t bg = g_bg(x);
+            int ord[16], nz[16];
+            for (int i = 0; i < nt; i++) {
+                ord[i] = (mode == 1) ? (nt - 1 - i) : (mode == 4 ? fixed_order[i] : i);
+                nz[i] = 0;
+                int tr_i = i / kc, tc_i = i % kc;
+                for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                    if (x->c[(tr_i * ho + r) * x->w + (tc_i * wo + c)] != bg) nz[i]++;
+                }
+            }
+            if (mode == 2 || mode == 3) {
+                for (int i = 0; i < nt; i++) for (int j = i + 1; j < nt; j++) {
+                    int swap = (mode == 2) ? (nz[ord[j]] < nz[ord[i]]) : (nz[ord[j]] > nz[ord[i]]);
+                    if (swap) { int tmp = ord[i]; ord[i] = ord[j]; ord[j] = tmp; }
+                }
+            }
+            te_p[k].h = ho; te_p[k].w = wo;
+            for (int r = 0; r < ho; r++) for (int c = 0; c < wo; c++) {
+                uint8_t pv = bg;
+                for (int idx = 0; idx < nt; idx++) {
+                    int ti = ord[idx];
+                    uint8_t v = x->c[((ti / kc) * ho + r) * x->w + ((ti % kc) * wo + c)];
+                    if (v != bg) { pv = v; break; }
+                }
+                te_p[k].c[r * wo + c] = pv;
+            }
+        }
+        if (te_ok) {
+            char nm[48]; snprintf(nm, sizeof(nm), "c11_subgrid_zorder_%d", mode);
+            record_sol(t, nm, 2, te_p);
+        }
+    }
+}
+
+/* ---------- Family 61: All-BG Quadrant / Minority-Color Tight Crop ---------- */
+static void run_bg_quadrant_or_minority_crop_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    /* Mode 0..1: tight bbox of unique/least-frequent non-BG color; Mode 2..3: all-BG divider band quadrant */
+    for (int mode = 0; mode < 4 && t->n_sols < MAX_SOLS; mode++) {
+        Grid tr_p[MAX_PAIRS], te_p[MAX_TEST];
+        int ok = 1;
+        for (int pass = 0; pass < 2 && ok; pass++) {
+            int n = (pass == 0) ? t->n_tr : t->n_te;
+            for (int k = 0; k < n && ok; k++) {
+                const Grid *x = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                Grid *dst = (pass == 0) ? &tr_p[k] : &te_p[k];
+                uint8_t bg = g_bg(x);
+                if (mode < 2) {
+                    int cnt[10] = {0};
+                    for (int i = 0; i < x->h * x->w; i++) {
+                        uint8_t v = x->c[i];
+                        if (v < 10 && v != bg) cnt[v]++;
+                    }
+                    int best_c = -1, best_cnt = (mode == 0) ? 100000 : -1;
+                    for (int c = 0; c < 10; c++) {
+                        if (cnt[c] <= 0) continue;
+                        if ((mode == 0 && cnt[c] < best_cnt) || (mode == 1 && cnt[c] > best_cnt)) {
+                            best_cnt = cnt[c]; best_c = c;
+                        }
+                    }
+                    if (best_c < 0) { ok = 0; break; }
+                    int r0 = x->h, r1 = -1, c0 = x->w, c1 = -1;
+                    for (int r = 0; r < x->h; r++) for (int c = 0; c < x->w; c++) {
+                        if (x->c[r * x->w + c] == best_c) {
+                            if (r < r0) r0 = r; if (r > r1) r1 = r;
+                            if (c < c0) c0 = c; if (c > c1) c1 = c;
+                        }
+                    }
+                    if (r1 < r0 || c1 < c0) { ok = 0; break; }
+                    dst->h = r1 - r0 + 1; dst->w = c1 - c0 + 1;
+                    for (int r = 0; r < dst->h; r++) for (int c = 0; c < dst->w; c++) {
+                        dst->c[r * dst->w + c] = x->c[(r0 + r) * x->w + (c0 + c)];
+                    }
+                } else {
+                    int row_bg[MAX_DIM], col_bg[MAX_DIM];
+                    int mid_r0 = -1, mid_r1 = -1, mid_c0 = -1, mid_c1 = -1;
+                    for (int r = 0; r < x->h; r++) {
+                        row_bg[r] = 1;
+                        for (int c = 0; c < x->w; c++) if (x->c[r * x->w + c] != bg) { row_bg[r] = 0; break; }
+                        if (r > 0 && r + 1 < x->h && row_bg[r]) {
+                            if (mid_r0 < 0) mid_r0 = r;
+                            mid_r1 = r;
+                        }
+                    }
+                    for (int c = 0; c < x->w; c++) {
+                        col_bg[c] = 1;
+                        for (int r = 0; r < x->h; r++) if (x->c[r * x->w + c] != bg) { col_bg[c] = 0; break; }
+                        if (c > 0 && c + 1 < x->w && col_bg[c]) {
+                            if (mid_c0 < 0) mid_c0 = c;
+                            mid_c1 = c;
+                        }
+                    }
+                    if (mid_r0 < 0 || mid_c0 < 0) { ok = 0; break; }
+                    int qr[4] = {0, mid_r1 + 1, 0, mid_r1 + 1};
+                    int qre[4] = {mid_r0 - 1, x->h - 1, mid_r0 - 1, x->h - 1};
+                    int qc[4] = {0, 0, mid_c1 + 1, mid_c1 + 1};
+                    int qce[4] = {mid_c0 - 1, mid_c0 - 1, x->w - 1, x->w - 1};
+                    int best_q = -1, best_cols = (mode == 2) ? 99 : -1;
+                    for (int q = 0; q < 4; q++) {
+                        int cmask = 0, n_c = 0;
+                        for (int r = qr[q]; r <= qre[q]; r++) for (int c = qc[q]; c <= qce[q]; c++) {
+                            uint8_t v = x->c[r * x->w + c];
+                            if (v != bg && v < 10 && !(cmask & (1 << v))) { cmask |= (1 << v); n_c++; }
+                        }
+                        if (n_c == 0) continue;
+                        if ((mode == 2 && n_c < best_cols) || (mode == 3 && n_c > best_cols)) {
+                            best_cols = n_c; best_q = q;
+                        }
+                    }
+                    if (best_q < 0) { ok = 0; break; }
+                    dst->h = qre[best_q] - qr[best_q] + 1;
+                    dst->w = qce[best_q] - qc[best_q] + 1;
+                    for (int r = 0; r < dst->h; r++) for (int c = 0; c < dst->w; c++) {
+                        dst->c[r * dst->w + c] = x->c[(qr[best_q] + r) * x->w + (qc[best_q] + c)];
+                    }
+                }
+                if (pass == 0 && !g_eq(dst, &t->tr_out[k])) { ok = 0; break; }
+            }
+        }
+        if (ok) {
+            char nm[48]; snprintf(nm, sizeof(nm), "c11_bg_quad_crop_%d", mode);
+            record_sol(t, nm, 2, te_p);
+        }
+    }
+}
+
+/* ---------- Family 62: Induced Per-Color 5x5 Relative Stencil Stamp ---------- */
+static void run_per_color_5x5_stencil_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    /* Induce consistent (cin, dr+2, dc+2) -> cout in [-2..2]^2 over BG cells (require >= 2 witnesses per rule) */
+    for (int bg_only = 1; bg_only >= 0 && t->n_sols < MAX_SOLS; bg_only--) {
+        int8_t stamp[10][5][5];
+        int seen_cnt[10][5][5];
+        for (int c = 0; c < 10; c++) for (int r = 0; r < 5; r++) for (int cc = 0; cc < 5; cc++) {
+            stamp[c][r][cc] = -1;
+            seen_cnt[c][r][cc] = 0;
+        }
+        for (int k = 0; k < t->n_tr; k++) {
+            const Grid *gi = &t->tr_in[k], *go = &t->tr_out[k];
+            uint8_t bg = g_bg(gi);
+            for (int r = 0; r < gi->h; r++) for (int c = 0; c < gi->w; c++) {
+                uint8_t cin = gi->c[r * gi->w + c];
+                if (cin >= 10 || cin == bg) continue;
+                for (int dr = -2; dr <= 2; dr++) for (int dc = -2; dc <= 2; dc++) {
+                    if (dr == 0 && dc == 0) continue;
+                    int nr = r + dr, nc = c + dc;
+                    if (nr < 0 || nr >= gi->h || nc < 0 || nc >= gi->w) continue;
+                    uint8_t dst_in = gi->c[nr * gi->w + nc];
+                    if (bg_only && dst_in != bg) continue;
+                    uint8_t vout = go->c[nr * go->w + nc];
+                    int8_t *slot = &stamp[cin][dr + 2][dc + 2];
+                    if (*slot == -1) { *slot = (int8_t)vout; seen_cnt[cin][dr + 2][dc + 2] = 1; }
+                    else if (*slot != (int8_t)vout) *slot = -2;
+                    else seen_cnt[cin][dr + 2][dc + 2]++;
+                }
+            }
+        }
+        /* Prune identity/bg-only rules and 1-shot underdetermined rules so only generalizable stamps survive */
+        int any_active = 0, active_rules = 0;
+        for (int c = 0; c < 10; c++) for (int r = 0; r < 5; r++) for (int cc = 0; cc < 5; cc++) {
+            if (stamp[c][r][cc] < 0 || seen_cnt[c][r][cc] < 2) stamp[c][r][cc] = -1;
+            else if (stamp[c][r][cc] > 0) { any_active = 1; active_rules++; }
+        }
+        if (!any_active || active_rules > 20) continue;
+        int ok = 1, any_chg = 0;
+        Grid pred[MAX_TEST];
+        for (int pass = 0; pass < 2 && ok; pass++) {
+            int n = (pass == 0) ? t->n_tr : t->n_te;
+            for (int k = 0; k < n && ok; k++) {
+                const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                Grid out = *gi;
+                uint8_t bg = g_bg(gi);
+                for (int r = 0; r < gi->h; r++) for (int c = 0; c < gi->w; c++) {
+                    uint8_t cin = gi->c[r * gi->w + c];
+                    if (cin >= 10 || cin == bg) continue;
+                    for (int dr = -2; dr <= 2; dr++) for (int dc = -2; dc <= 2; dc++) {
+                        int8_t v = stamp[cin][dr + 2][dc + 2];
+                        if (v < 0 || (bg_only && v == (int8_t)bg)) continue;
+                        int nr = r + dr, nc = c + dc;
+                        if (nr < 0 || nr >= gi->h || nc < 0 || nc >= gi->w) continue;
+                        if (bg_only && gi->c[nr * gi->w + nc] != bg) continue;
+                        if (out.c[nr * out.w + nc] != (uint8_t)v) any_chg = 1;
+                        out.c[nr * out.w + nc] = (uint8_t)v;
+                    }
+                }
+                if (pass == 0) {
+                    if (!g_eq(&out, &t->tr_out[k])) ok = 0;
+                } else {
+                    pred[k] = out;
+                }
+            }
+        }
+        if (ok && any_chg) {
+            char nm[48]; snprintf(nm, sizeof(nm), "c11_5x5_stencil_%d", bg_only);
+            record_sol(t, nm, 2, pred);
+        }
+    }
+}
+
+/* ---------- Family 63: Divider-Lattice Collinear Pair Cell Bridge ---------- */
+static void run_divider_collinear_cell_bridge_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    Grid pred[MAX_TEST];
+    int ok = 1;
+    for (int pass = 0; pass < 2 && ok; pass++) {
+        int n = (pass == 0) ? t->n_tr : t->n_te;
+        for (int k = 0; k < n && ok; k++) {
+            const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+            uint8_t bg = g_bg(gi);
+            int div_r[MAX_DIM], div_c[MAX_DIM], nr_seg = 0, nc_seg = 0;
+            int r0[MAX_DIM], r1[MAX_DIM], c0[MAX_DIM], c1[MAX_DIM];
+            int div_col = -1;
+            for (int r = 0; r < gi->h; r++) {
+                uint8_t fc = gi->c[r * gi->w];
+                int uni = (fc != bg);
+                for (int c = 1; c < gi->w && uni; c++) if (gi->c[r * gi->w + c] != fc) uni = 0;
+                div_r[r] = uni;
+                if (uni && div_col < 0) div_col = fc;
+            }
+            for (int c = 0; c < gi->w; c++) {
+                uint8_t fc = gi->c[c];
+                int uni = (fc != bg);
+                for (int r = 1; r < gi->h && uni; r++) if (gi->c[r * gi->w + c] != fc) uni = 0;
+                div_c[c] = uni;
+            }
+            int cur = -1;
+            for (int r = 0; r < gi->h; r++) {
+                if (!div_r[r]) { if (cur < 0) cur = r; }
+                else if (cur >= 0) { r0[nr_seg] = cur; r1[nr_seg++] = r - 1; cur = -1; }
+            }
+            if (cur >= 0) { r0[nr_seg] = cur; r1[nr_seg++] = gi->h - 1; }
+            cur = -1;
+            for (int c = 0; c < gi->w; c++) {
+                if (!div_c[c]) { if (cur < 0) cur = c; }
+                else if (cur >= 0) { c0[nc_seg] = cur; c1[nc_seg++] = c - 1; cur = -1; }
+            }
+            if (cur >= 0) { c0[nc_seg] = cur; c1[nc_seg++] = gi->w - 1; }
+            if (nr_seg < 2 || nc_seg < 2 || div_col < 0) { ok = 0; break; }
+            uint8_t cell_col[MAX_DIM][MAX_DIM];
+            for (int rr = 0; rr < nr_seg; rr++) for (int cc = 0; cc < nc_seg; cc++) {
+                uint8_t found = bg;
+                for (int r = r0[rr]; r <= r1[rr]; r++) for (int c = c0[cc]; c <= c1[cc]; c++) {
+                    uint8_t v = gi->c[r * gi->w + c];
+                    if (v != bg && v != (uint8_t)div_col) found = v;
+                }
+                cell_col[rr][cc] = found;
+            }
+            Grid out = *gi;
+            /* Bridge along lattice rows and columns between matching colored cells */
+            for (int rr = 0; rr < nr_seg; rr++) {
+                for (int ca = 0; ca < nc_seg; ca++) {
+                    if (cell_col[rr][ca] == bg) continue;
+                    for (int cb = ca + 1; cb < nc_seg; cb++) {
+                        if (cell_col[rr][cb] == cell_col[rr][ca]) {
+                            for (int cm = ca + 1; cm < cb; cm++) {
+                                if (cell_col[rr][cm] != bg) continue;
+                                for (int r = r0[rr]; r <= r1[rr]; r++) for (int c = c0[cm]; c <= c1[cm]; c++) {
+                                    out.c[r * out.w + c] = cell_col[rr][ca];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (int cc = 0; cc < nc_seg; cc++) {
+                for (int ra = 0; ra < nr_seg; ra++) {
+                    if (cell_col[ra][cc] == bg) continue;
+                    for (int rb = ra + 1; rb < nr_seg; rb++) {
+                        if (cell_col[rb][cc] == cell_col[ra][cc]) {
+                            for (int rm = ra + 1; rm < rb; rm++) {
+                                if (cell_col[rm][cc] != bg) continue;
+                                for (int r = r0[rm]; r <= r1[rm]; r++) for (int c = c0[cc]; c <= c1[cc]; c++) {
+                                    out.c[r * out.w + c] = cell_col[ra][cc];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (pass == 0) { if (!g_eq(&out, &t->tr_out[k])) ok = 0; }
+            else pred[k] = out;
+        }
+    }
+    if (ok) record_sol(t, "c11_div_collinear_bridge", 2, pred);
+}
+
+/* ---------- Family 64: 2x2 Tiled Copy + Diag Halo Stamp ---------- */
+static void run_2x2_tile_and_halo_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_out[k].h != 2 * t->tr_in[k].h || t->tr_out[k].w != 2 * t->tr_in[k].w) return;
+    }
+    for (int halo_col = 0; halo_col <= 9 && t->n_sols < MAX_SOLS; halo_col++) {
+        Grid pred[MAX_TEST];
+        int ok = 1;
+        for (int pass = 0; pass < 2 && ok; pass++) {
+            int n = (pass == 0) ? t->n_tr : t->n_te;
+            for (int k = 0; k < n && ok; k++) {
+                const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                uint8_t bg = g_bg(gi);
+                Grid out; out.h = 2 * gi->h; out.w = 2 * gi->w;
+                for (int r = 0; r < out.h; r++) for (int c = 0; c < out.w; c++) {
+                    out.c[r * out.w + c] = gi->c[(r % gi->h) * gi->w + (c % gi->w)];
+                }
+                if (halo_col > 0) {
+                    Grid stamped = out;
+                    for (int r = 0; r < out.h; r++) for (int c = 0; c < out.w; c++) {
+                        if (out.c[r * out.w + c] == bg) continue;
+                        static const int drs[4] = {-1, -1, 1, 1}, dcs[4] = {-1, 1, -1, 1};
+                        for (int d = 0; d < 4; d++) {
+                            int nr = r + drs[d], nc = c + dcs[d];
+                            if (nr >= 0 && nr < out.h && nc >= 0 && nc < out.w && stamped.c[nr * out.w + nc] == bg) {
+                                stamped.c[nr * out.w + nc] = (uint8_t)halo_col;
+                            }
+                        }
+                    }
+                    out = stamped;
+                }
+                if (pass == 0) { if (!g_eq(&out, &t->tr_out[k])) ok = 0; }
+                else pred[k] = out;
+            }
+        }
+        if (ok) {
+            char nm[48]; snprintf(nm, sizeof(nm), "c11_2x2_tile_halo_%d", halo_col);
+            record_sol(t, nm, 2, pred);
+        }
+    }
+}
+
+/* ---------- Family 65: Corner-Chain Sequential Object Packing + Row Shear ---------- */
+static void run_corner_chain_pack_and_shear_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    /* Mode 0..1: pack color components from (0,0) chaining bottom-right corner; Mode 2..3: row-shear right/left */
+    for (int mode = 0; mode < 4 && t->n_sols < MAX_SOLS; mode++) {
+        Grid pred[MAX_TEST];
+        int ok = 1;
+        for (int pass = 0; pass < 2 && ok; pass++) {
+            int n = (pass == 0) ? t->n_tr : t->n_te;
+            for (int k = 0; k < n && ok; k++) {
+                const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                uint8_t bg = g_bg(gi);
+                Grid out; out.h = gi->h; out.w = gi->w;
+                memset(out.c, bg, (size_t)(out.h * out.w));
+                if (mode < 2) {
+                    /* Extract 8-connected components ordered left-to-right by min_c */
+                    int vis[MAX_CELLS] = {0};
+                    int or0[32], or1[32], oc0[32], oc1[32], nobj = 0;
+                    uint8_t ocol[32];
+                    for (int c = 0; c < gi->w && nobj < 32; c++) for (int r = 0; r < gi->h && nobj < 32; r++) {
+                        int idx = r * gi->w + c;
+                        if (vis[idx] || gi->c[idx] == bg) continue;
+                        uint8_t col = gi->c[idx];
+                        int qr[MAX_CELLS], qc[MAX_CELLS], qh = 0, qt = 0;
+                        qr[qt] = r; qc[qt++] = c; vis[idx] = 1;
+                        int mr0 = r, mr1 = r, mc0 = c, mc1 = c;
+                        while (qh < qt) {
+                            int cr = qr[qh], cc = qc[qh++];
+                            if (cr < mr0) mr0 = cr; if (cr > mr1) mr1 = cr;
+                            if (cc < mc0) mc0 = cc; if (cc > mc1) mc1 = cc;
+                            for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                                if (!dr && !dc) continue;
+                                int nr = cr + dr, nc = cc + dc;
+                                if (nr >= 0 && nr < gi->h && nc >= 0 && nc < gi->w) {
+                                    int ni = nr * gi->w + nc;
+                                    if (!vis[ni] && gi->c[ni] == col) {
+                                        vis[ni] = 1; qr[qt] = nr; qc[qt++] = nc;
+                                    }
+                                }
+                            }
+                        }
+                        or0[nobj] = mr0; or1[nobj] = mr1; oc0[nobj] = mc0; oc1[nobj] = mc1; ocol[nobj++] = col;
+                    }
+                    if (nobj == 0) { ok = 0; break; }
+                    int cur_r = 0, cur_c = 0;
+                    for (int m = 0; m < nobj; m++) {
+                        int oh = or1[m] - or0[m] + 1, ow = oc1[m] - oc0[m] + 1;
+                        for (int rr = 0; rr < oh; rr++) for (int cc = 0; cc < ow; cc++) {
+                            if (gi->c[(or0[m] + rr) * gi->w + (oc0[m] + cc)] == ocol[m]) {
+                                int tr_r = cur_r + rr, tr_c = cur_c + cc;
+                                if (tr_r >= 0 && tr_r < out.h && tr_c >= 0 && tr_c < out.w) {
+                                    out.c[tr_r * out.w + tr_c] = ocol[m];
+                                }
+                            }
+                        }
+                        cur_r = cur_r + oh - (mode == 0 ? 0 : 1);
+                        cur_c = cur_c + ow - (mode == 0 ? 1 : 0);
+                    }
+                } else {
+                    /* Row shear: align rightmost/leftmost non-BG pixel of each row to global max/min col */
+                    int g_min_c = gi->w, g_max_c = -1;
+                    for (int r = 0; r < gi->h; r++) for (int c = 0; c < gi->w; c++) {
+                        if (gi->c[r * gi->w + c] != bg) {
+                            if (c < g_min_c) g_min_c = c;
+                            if (c > g_max_c) g_max_c = c;
+                        }
+                    }
+                    if (g_max_c < g_min_c) { ok = 0; break; }
+                    for (int r = 0; r < gi->h; r++) {
+                        int r_min = gi->w, r_max = -1;
+                        for (int c = 0; c < gi->w; c++) if (gi->c[r * gi->w + c] != bg) {
+                            if (c < r_min) r_min = c; if (c > r_max) r_max = c;
+                        }
+                        if (r_max < r_min) continue;
+                        int sh = (mode == 2) ? (g_max_c - r_max) : (g_min_c - r_min);
+                        for (int c = r_min; c <= r_max; c++) {
+                            if (gi->c[r * gi->w + c] != bg && c + sh >= 0 && c + sh < out.w) {
+                                out.c[r * out.w + (c + sh)] = gi->c[r * gi->w + c];
+                            }
+                        }
+                    }
+                }
+                if (pass == 0) { if (!g_eq(&out, &t->tr_out[k])) ok = 0; }
+                else pred[k] = out;
+            }
+        }
+        if (ok) {
+            char nm[48]; snprintf(nm, sizeof(nm), "c11_pack_shear_%d", mode);
+            record_sol(t, nm, 2, pred);
+        }
+    }
+}
+
+/* ---------- Family 66: Glyph-Legend Recolor & Ordered L-Wire Routing ---------- */
+static void run_glyph_legend_recolor_and_wire_v1(ZTask *t) {
+    if (t->n_sols >= MAX_SOLS) return;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) return;
+    }
+    /* Mode A: Small legend component shape hash -> target main recolor */
+    typedef struct { uint64_t sig; uint8_t target_col; } GlyphEntry;
+    GlyphEntry table[MAX_PAIRS];
+    int n_tab = 0, glyph_ok = 1;
+    uint8_t common_key_col = 255, common_main_col = 255;
+    for (int k = 0; k < t->n_tr && glyph_ok; k++) {
+        const Grid *gi = &t->tr_in[k], *go = &t->tr_out[k];
+        uint8_t bg = g_bg(gi);
+        int cnt[10] = {0}, out_cnt[10] = {0};
+        for (int i = 0; i < gi->h * gi->w; i++) {
+            if (gi->c[i] != bg && gi->c[i] < 10) cnt[gi->c[i]]++;
+            if (go->c[i] != bg && go->c[i] < 10) out_cnt[go->c[i]]++;
+        }
+        int key_c = -1, main_c = -1;
+        for (int c = 0; c < 10; c++) {
+            if (cnt[c] > 0 && out_cnt[c] == 0) {
+                if (key_c < 0 || cnt[c] < cnt[key_c]) key_c = c;
+            }
+        }
+        for (int c = 0; c < 10; c++) {
+            if (cnt[c] > 0 && c != key_c && (main_c < 0 || cnt[c] > cnt[main_c])) main_c = c;
+        }
+        if (key_c < 0 || main_c < 0) { glyph_ok = 0; break; }
+        if (common_key_col == 255) common_key_col = (uint8_t)key_c;
+        if (common_main_col == 255) common_main_col = (uint8_t)main_c;
+        int new_c = -1;
+        for (int c = 0; c < 10; c++) if (out_cnt[c] > 0 && c != main_c) { new_c = c; break; }
+        if (new_c < 0) { glyph_ok = 0; break; }
+        int r0 = gi->h, r1 = -1, c0 = gi->w, c1 = -1;
+        for (int r = 0; r < gi->h; r++) for (int c = 0; c < gi->w; c++) {
+            if (gi->c[r * gi->w + c] == key_c) {
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+            }
+        }
+        if (r1 - r0 >= 6 || c1 - c0 >= 6) { glyph_ok = 0; break; }
+        uint64_t sig = (uint64_t)(r1 - r0 + 1) | ((uint64_t)(c1 - c0 + 1) << 4);
+        int bit = 8;
+        for (int r = r0; r <= r1; r++) for (int c = c0; c <= c1; c++) {
+            if (gi->c[r * gi->w + c] == key_c && bit < 63) sig |= (1ULL << bit);
+            bit++;
+        }
+        Grid chk = *gi;
+        for (int i = 0; i < chk.h * chk.w; i++) {
+            if (chk.c[i] == key_c) chk.c[i] = bg;
+            else if (chk.c[i] == main_c) chk.c[i] = (uint8_t)new_c;
+        }
+        if (!g_eq(&chk, go)) { glyph_ok = 0; break; }
+        table[n_tab].sig = sig; table[n_tab++].target_col = (uint8_t)new_c;
+    }
+    if (glyph_ok && n_tab == t->n_tr) {
+        Grid pred[MAX_TEST];
+        int all_ok = 1;
+        for (int k = 0; k < t->n_te && all_ok; k++) {
+            const Grid *gi = &t->te_in[k];
+            uint8_t bg = g_bg(gi);
+            int r0 = gi->h, r1 = -1, c0 = gi->w, c1 = -1;
+            for (int r = 0; r < gi->h; r++) for (int c = 0; c < gi->w; c++) {
+                if (gi->c[r * gi->w + c] == common_key_col) {
+                    if (r < r0) r0 = r; if (r > r1) r1 = r;
+                    if (c < c0) c0 = c; if (c > c1) c1 = c;
+                }
+            }
+            if (r1 < r0 || r1 - r0 >= 6 || c1 - c0 >= 6) { all_ok = 0; break; }
+            uint64_t sig = (uint64_t)(r1 - r0 + 1) | ((uint64_t)(c1 - c0 + 1) << 4);
+            int bit = 8;
+            for (int r = r0; r <= r1; r++) for (int c = c0; c <= c1; c++) {
+                if (gi->c[r * gi->w + c] == common_key_col && bit < 63) sig |= (1ULL << bit);
+                bit++;
+            }
+            int tgt = -1;
+            for (int j = 0; j < n_tab; j++) if (table[j].sig == sig) { tgt = table[j].target_col; break; }
+            if (tgt < 0) { all_ok = 0; break; }
+            pred[k] = *gi;
+            for (int i = 0; i < pred[k].h * pred[k].w; i++) {
+                if (pred[k].c[i] == common_key_col) pred[k].c[i] = bg;
+                else if (pred[k].c[i] == common_main_col) pred[k].c[i] = (uint8_t)tgt;
+            }
+        }
+        if (all_ok) record_sol(t, "c11_glyph_legend_recolor", 2, pred);
+    }
+}
+
+/* ---------- Family 67: MLA-v4 O(|V|^2) Relational Hypergraph Lifting + Semi-Persistent E-Graph Anti-Unification ---------- */
+typedef struct {
+    int r0, c0, r1, c1, bh, bw, area;
+    uint8_t color;
+    int n_holes, hole_area;
+    int8_t hole_inner_color; /* -1: none/mixed, 0..9: uniform color inside cavities */
+    int is_rect, is_inside, parent_idx;
+    int touches_mask, touch_major_col;
+    int is_largest, is_smallest, is_unique_area, area_rank;
+    uint64_t d4_shape_hash;
+    uint8_t mask[MAX_CELLS]; /* 1 for cells belonging to this object */
+} HyperObj;
+
+static uint64_t hyper_splitmix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static uint64_t hyper_d4_hash(const uint8_t *mask, int h, int w, int r0, int c0, int r1, int c1) {
+    int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+    uint64_t best = 0xFFFFFFFFFFFFFFFFULL;
+    for (int op = 0; op < 8; op++) {
+        int oh = (op & 4) ? bw : bh;
+        int ow = (op & 4) ? bh : bw;
+        uint64_t hv = hyper_splitmix64(((uint64_t)oh << 16) ^ (uint64_t)ow);
+        for (int rr = 0; rr < oh; rr++) for (int cc = 0; cc < ow; cc++) {
+            int sr = rr, sc = cc;
+            int t_r = sr, t_c = sc;
+            if (op & 4) { int tmp = t_r; t_r = t_c; t_c = tmp; }
+            int rot = op & 3;
+            int ar = t_r, ac = t_c;
+            if (rot == 1) { ar = bh - 1 - t_c; ac = t_r; }
+            else if (rot == 2) { ar = bh - 1 - t_r; ac = bw - 1 - t_c; }
+            else if (rot == 3) { ar = t_c; ac = bw - 1 - t_r; }
+            if (ar < 0 || ar >= bh || ac < 0 || ac >= bw) { hv = hyper_splitmix64(hv ^ 0ULL); continue; }
+            uint8_t bit = mask[(r0 + ar) * w + (c0 + ac)] ? 1 : 0;
+            hv = hyper_splitmix64(hv ^ ((uint64_t)bit << ((rr * ow + cc) & 63)) ^ (uint64_t)(rr * 37 + cc));
+        }
+        if (hv < best) best = hv;
+    }
+    return best;
+}
+
+static int extract_hyper_objs(const Grid *g, int conn8, int split_by_color, HyperObj *objs, int max_objs) {
+    int h = g->h, w = g->w, n = h * w;
+    uint8_t bg = g_bg(g);
+    uint8_t vis[MAX_CELLS] = {0};
+    int n_objs = 0;
+    for (int r = 0; r < h && n_objs < max_objs; r++) {
+        for (int c = 0; c < w && n_objs < max_objs; c++) {
+            int start = r * w + c;
+            if (vis[start] || g->c[start] == bg) continue;
+            uint8_t target_col = g->c[start];
+            HyperObj *o = &objs[n_objs];
+            memset(o, 0, sizeof(*o));
+            o->r0 = h; o->r1 = -1; o->c0 = w; o->c1 = -1;
+            o->color = target_col;
+            o->parent_idx = -1;
+            o->hole_inner_color = -1;
+            int qr[MAX_CELLS], qc[MAX_CELLS], qh = 0, qt = 0;
+            qr[qt] = r; qc[qt++] = c; vis[start] = 1;
+            int mixed = 0;
+            while (qh < qt) {
+                int cr = qr[qh], cc = qc[qh++];
+                int idx = cr * w + cc;
+                o->mask[idx] = 1;
+                o->area++;
+                if (g->c[idx] != target_col) mixed = 1;
+                if (cr < o->r0) o->r0 = cr; if (cr > o->r1) o->r1 = cr;
+                if (cc < o->c0) o->c0 = cc; if (cc > o->c1) o->c1 = cc;
+                for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    if (!conn8 && dr != 0 && dc != 0) continue;
+                    int nr = cr + dr, nc = cc + dc;
+                    if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+                    int ni = nr * w + nc;
+                    if (vis[ni] || g->c[ni] == bg) continue;
+                    if (split_by_color && g->c[ni] != target_col) continue;
+                    vis[ni] = 1;
+                    qr[qt] = nr; qc[qt++] = nc;
+                }
+            }
+            if (mixed) o->color = 255;
+            o->bh = o->r1 - o->r0 + 1;
+            o->bw = o->c1 - o->c0 + 1;
+            o->is_rect = (o->area == o->bh * o->bw) ? 1 : 0;
+            o->d4_shape_hash = hyper_d4_hash(o->mask, h, w, o->r0, o->c0, o->r1, o->c1);
+
+            /* Topological Cavity/Hole Lifting via padded bbox exterior flood fill */
+            int ph = o->bh + 2, pw = o->bw + 2;
+            uint8_t ext[32 * 32] = {0};
+            int pqr[32 * 32], pqc[32 * 32], pqh = 0, pqt = 0;
+            pqr[pqt] = 0; pqc[pqt++] = 0; ext[0] = 1;
+            while (pqh < pqt) {
+                int cr = pqr[pqh], cc = pqc[pqh++];
+                static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; d++) {
+                    int nr = cr + dr4[d], nc = cc + dc4[d];
+                    if (nr < 0 || nr >= ph || nc < 0 || nc >= pw) continue;
+                    int pidx = nr * pw + nc;
+                    if (ext[pidx]) continue;
+                    int gr = o->r0 + nr - 1, gc = o->c0 + nc - 1;
+                    if (gr >= 0 && gr < h && gc >= 0 && gc < w && o->mask[gr * w + gc]) continue;
+                    ext[pidx] = 1;
+                    pqr[pqt] = nr; pqc[pqt++] = nc;
+                }
+            }
+            uint8_t hvis[MAX_CELLS] = {0};
+            int inner_col = -2;
+            for (int rr = o->r0; rr <= o->r1; rr++) for (int cc = o->c0; cc <= o->c1; cc++) {
+                int gi_idx = rr * w + cc;
+                int pidx = (rr - o->r0 + 1) * pw + (cc - o->c0 + 1);
+                if (o->mask[gi_idx] || ext[pidx] || hvis[gi_idx]) continue;
+                o->n_holes++;
+                int hqr[MAX_CELLS], hqc[MAX_CELLS], hqh = 0, hqt = 0;
+                hqr[hqt] = rr; hqc[hqt++] = cc; hvis[gi_idx] = 1;
+                while (hqh < hqt) {
+                    int cr = hqr[hqh], cc2 = hqc[hqh++];
+                    int ci = cr * w + cc2;
+                    o->hole_area++;
+                    uint8_t cv = g->c[ci];
+                    if (inner_col == -2) inner_col = (int)cv;
+                    else if (inner_col != (int)cv) inner_col = -1;
+                    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                    for (int d = 0; d < 4; d++) {
+                        int nr = cr + dr4[d], nc = cc2 + dc4[d];
+                        if (nr < o->r0 || nr > o->r1 || nc < o->c0 || nc > o->c1) continue;
+                        int ni = nr * w + nc;
+                        int np = (nr - o->r0 + 1) * pw + (nc - o->c0 + 1);
+                        if (o->mask[ni] || ext[np] || hvis[ni]) continue;
+                        hvis[ni] = 1; hqr[hqt] = nr; hqc[hqt++] = nc;
+                    }
+                }
+            }
+            o->hole_inner_color = (inner_col >= 0 && inner_col < 10) ? (int8_t)inner_col : -1;
+
+            /* Touching neighbor colors */
+            int tcnt[10] = {0};
+            for (int rr = o->r0; rr <= o->r1; rr++) for (int cc = o->c0; cc <= o->c1; cc++) {
+                if (!o->mask[rr * w + cc]) continue;
+                static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; d++) {
+                    int nr = rr + dr4[d], nc = cc + dc4[d];
+                    if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+                    int ni = nr * w + nc;
+                    if (o->mask[ni]) continue;
+                    uint8_t nv = g->c[ni];
+                    if (nv != bg && nv < 10) {
+                        o->touches_mask |= (1 << nv);
+                        tcnt[nv]++;
+                    }
+                }
+            }
+            int best_tc = -1, best_tcnt = 0;
+            for (int col = 0; col < 10; col++) if (tcnt[col] > best_tcnt) { best_tcnt = tcnt[col]; best_tc = col; }
+            o->touch_major_col = best_tc;
+            n_objs++;
+        }
+    }
+    if (n_objs <= 0) return 0;
+
+    /* O(|V|^2) Relational Hypergraph Edge Lifting: INSIDE(i, j), area ranks, uniqueness */
+    int max_a = -1, min_a = MAX_CELLS + 1;
+    for (int i = 0; i < n_objs; i++) {
+        if (objs[i].area > max_a) max_a = objs[i].area;
+        if (objs[i].area < min_a) min_a = objs[i].area;
+    }
+    for (int i = 0; i < n_objs; i++) {
+        int cnt_same_a = 0, rank = 0;
+        int best_parent_area = MAX_CELLS + 1;
+        for (int j = 0; j < n_objs; j++) {
+            if (i == j) continue;
+            if (objs[j].area == objs[i].area) cnt_same_a++;
+            if (objs[j].area > objs[i].area) rank++;
+            if (objs[j].r0 <= objs[i].r0 && objs[i].r1 <= objs[j].r1 &&
+                objs[j].c0 <= objs[i].c0 && objs[i].c1 <= objs[j].c1 &&
+                objs[j].area > objs[i].area && objs[j].area < best_parent_area) {
+                /* Check if at least one cell of i sits inside a non-object interior bbox cell of j */
+                best_parent_area = objs[j].area;
+                objs[i].is_inside = 1;
+                objs[i].parent_idx = j;
+            }
+        }
+        objs[i].is_largest = (objs[i].area == max_a) ? 1 : 0;
+        objs[i].is_smallest = (objs[i].area == min_a) ? 1 : 0;
+        objs[i].is_unique_area = (cnt_same_a == 0) ? 1 : 0;
+        objs[i].area_rank = rank;
+    }
+    (void)n;
+    return n_objs;
+}
+
+static void fill_object_holes_grid(const Grid *gi, Grid *go, int conn8, int target_fill_col, int only_if_bg) {
+    *go = *gi;
+    HyperObj objs[64];
+    int n_objs = extract_hyper_objs(gi, conn8, 1, objs, 64);
+    uint8_t bg = g_bg(gi);
+    for (int oi = 0; oi < n_objs; oi++) {
+        HyperObj *o = &objs[oi];
+        if (o->n_holes <= 0) continue;
+        int h = gi->h, w = gi->w;
+        int ph = o->bh + 2, pw = o->bw + 2;
+        uint8_t ext[32 * 32] = {0};
+        int pqr[32 * 32], pqc[32 * 32], pqh = 0, pqt = 0;
+        pqr[pqt] = 0; pqc[pqt++] = 0; ext[0] = 1;
+        while (pqh < pqt) {
+            int cr = pqr[pqh], cc = pqc[pqh++];
+            static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+            for (int d = 0; d < 4; d++) {
+                int nr = cr + dr4[d], nc = cc + dc4[d];
+                if (nr < 0 || nr >= ph || nc < 0 || nc >= pw) continue;
+                int pidx = nr * pw + nc;
+                if (ext[pidx]) continue;
+                int gr = o->r0 + nr - 1, gc = o->c0 + nc - 1;
+                if (gr >= 0 && gr < h && gc >= 0 && gc < w && o->mask[gr * w + gc]) continue;
+                ext[pidx] = 1;
+                pqr[pqt] = nr; pqc[pqt++] = nc;
+            }
+        }
+        uint8_t fcol = (target_fill_col < 0) ? o->color : (uint8_t)target_fill_col;
+        if (fcol >= 10) continue;
+        for (int rr = o->r0; rr <= o->r1; rr++) for (int cc = o->c0; cc <= o->c1; cc++) {
+            int idx = rr * w + cc;
+            int pidx = (rr - o->r0 + 1) * pw + (cc - o->c0 + 1);
+            if (!o->mask[idx] && !ext[pidx]) {
+                if (!only_if_bg || gi->c[idx] == bg) go->c[idx] = fcol;
+            }
+        }
+    }
+}
+
+static uint64_t hyper_role_key(const HyperObj *o, int key_mode) {
+    switch (key_mode) {
+        case 0: return (uint64_t)o->n_holes;
+        case 1: return ((uint64_t)(o->n_holes > 0) << 8) | (uint64_t)o->color;
+        case 2: return ((uint64_t)o->is_inside << 8) | (uint64_t)o->color;
+        case 3: return ((uint64_t)o->is_largest << 2) | ((uint64_t)o->is_smallest << 1) | (uint64_t)(o->n_holes > 0);
+        case 4: return ((uint64_t)o->is_rect << 4) | ((uint64_t)(o->n_holes > 0) << 2) | (uint64_t)o->is_inside;
+        case 5: return (uint64_t)o->touches_mask;
+        case 6: return o->d4_shape_hash;
+        case 7: return ((uint64_t)o->n_holes << 4) | (uint64_t)o->is_inside;
+        case 8: return ((uint64_t)(o->bh == o->bw) << 4) | ((uint64_t)o->is_rect << 2) | (uint64_t)(o->n_holes > 0);
+        case 9: return (uint64_t)(o->touch_major_col + 1);
+        case 10: return ((uint64_t)o->area_rank << 4) | (uint64_t)(o->n_holes > 0);
+        case 11: return ((uint64_t)(o->n_holes & 1) << 8) | (uint64_t)o->color;
+        default: return (uint64_t)(o->area <= 16 ? o->area : 17);
+    }
+}
+
+static void run_relational_hypergraph_and_egraph_v1(ZTask *t) {
+    if (t->n_tr <= 0 || t->n_sols >= MAX_SOLS || now_ms() >= t->deadline_ms) return;
+
+    /* Part 67A: Topological Hole/Cavity Filling & Inner-Color Shell Fill */
+    int same_dim = 1;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { same_dim = 0; break; }
+    }
+    if (same_dim) {
+        for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+            for (int fcol = -1; fcol <= 9 && t->n_sols < MAX_SOLS; fcol++) {
+                Grid pred[MAX_TEST];
+                int ok = 1, any_chg = 0;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                        Grid out;
+                        fill_object_holes_grid(gi, &out, conn8, fcol, 1);
+                        if (pass == 0) {
+                            if (!g_eq(&out, &t->tr_out[k])) ok = 0;
+                            else if (!g_eq(&out, gi)) any_chg = 1;
+                        } else pred[k] = out;
+                    }
+                }
+                if (ok && any_chg) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_fill_holes_%d_%d", conn8, fcol);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+
+    /* Part 67B: Lifted Relational Role Recolor (Zero-FP Unseen-Key Abstention) */
+    if (same_dim && t->n_sols < MAX_SOLS) {
+        for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+            for (int km = 0; km <= 12 && t->n_sols < MAX_SOLS; km++) {
+                uint64_t map_k[256];
+                int map_v[256], map_cnt[256];
+                int n_map = 0, ok = 1, any_chg = 0;
+                for (int k = 0; k < t->n_tr && ok; k++) {
+                    const Grid *gi = &t->tr_in[k], *go = &t->tr_out[k];
+                    uint8_t bg = g_bg(gi);
+                    HyperObj objs[64];
+                    int n_objs = extract_hyper_objs(gi, conn8, 1, objs, 64);
+                    if (n_objs == 0) { ok = 0; break; }
+                    uint8_t covered[MAX_CELLS] = {0};
+                    for (int oi = 0; oi < n_objs && ok; oi++) {
+                        int tgt = -1;
+                        for (int idx = 0; idx < gi->h * gi->w; idx++) {
+                            if (!objs[oi].mask[idx]) continue;
+                            covered[idx] = 1;
+                            if (tgt < 0) tgt = (int)go->c[idx];
+                            else if (tgt != (int)go->c[idx]) { ok = 0; break; }
+                        }
+                        if (!ok || tgt < 0) { ok = 0; break; }
+                        uint64_t rk = hyper_role_key(&objs[oi], km);
+                        int found = -1;
+                        for (int m = 0; m < n_map; m++) if (map_k[m] == rk) { found = m; break; }
+                        if (found < 0) {
+                            if (n_map >= 256) { ok = 0; break; }
+                            map_k[n_map] = rk; map_v[n_map] = tgt; map_cnt[n_map] = 1; n_map++;
+                        } else {
+                            if (map_v[found] != tgt) { ok = 0; break; }
+                            map_cnt[found]++;
+                        }
+                        if (tgt != (int)objs[oi].color) any_chg = 1;
+                    }
+                    for (int idx = 0; idx < gi->h * gi->w && ok; idx++) {
+                        if (!covered[idx] && gi->c[idx] != go->c[idx]) {
+                            if (gi->c[idx] != bg || go->c[idx] != bg) ok = 0;
+                        }
+                    }
+                }
+                if (!ok || !any_chg || n_map == 0) continue;
+                /* Zero-FP guard: for high-cardinality keys (d4_shape, area, touches), require every test key to be seen */
+                Grid pred[MAX_TEST];
+                for (int k = 0; k < t->n_te && ok; k++) {
+                    const Grid *gi = &t->te_in[k];
+                    pred[k] = *gi;
+                    HyperObj objs[64];
+                    int n_objs = extract_hyper_objs(gi, conn8, 1, objs, 64);
+                    for (int oi = 0; oi < n_objs && ok; oi++) {
+                        uint64_t rk = hyper_role_key(&objs[oi], km);
+                        int found = -1;
+                        for (int m = 0; m < n_map; m++) if (map_k[m] == rk) { found = m; break; }
+                        if (found < 0) { ok = 0; break; }
+                        if (km == 6 && map_cnt[found] < 2) { ok = 0; break; }
+                        for (int idx = 0; idx < gi->h * gi->w; idx++) {
+                            if (objs[oi].mask[idx]) pred[k].c[idx] = (uint8_t)map_v[found];
+                        }
+                    }
+                }
+                if (ok) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_recolor_%d_%d", conn8, km);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+
+    /* Part 67C: Topological Object Extraction (Unique Hole / Most Holes / Inside / Unique D4 Shape) */
+    if (t->n_sols < MAX_SOLS) {
+        for (int role_sel = 0; role_sel < 5 && t->n_sols < MAX_SOLS; role_sel++) {
+            for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+                Grid pred[MAX_TEST];
+                int ok = 1;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                        uint8_t bg = g_bg(gi);
+                        HyperObj objs[64];
+                        int n_objs = extract_hyper_objs(gi, conn8, 0, objs, 64);
+                        if (n_objs < 2) { ok = 0; break; }
+                        int pick = -1, ties = 0;
+                        if (role_sel == 0) { /* unique object with holes */
+                            for (int i = 0; i < n_objs; i++) if (objs[i].n_holes > 0) { pick = i; ties++; }
+                        } else if (role_sel == 1) { /* object with strictly maximum n_holes */
+                            int mx = 0;
+                            for (int i = 0; i < n_objs; i++) {
+                                if (objs[i].n_holes > mx) { mx = objs[i].n_holes; pick = i; ties = 1; }
+                                else if (objs[i].n_holes == mx && mx > 0) ties++;
+                            }
+                        } else if (role_sel == 2) { /* unique object INSIDE another */
+                            for (int i = 0; i < n_objs; i++) if (objs[i].is_inside) { pick = i; ties++; }
+                        } else if (role_sel == 3) { /* unique object with unique D4 shape */
+                            for (int i = 0; i < n_objs; i++) {
+                                int cnt = 0;
+                                for (int j = 0; j < n_objs; j++) if (objs[j].d4_shape_hash == objs[i].d4_shape_hash) cnt++;
+                                if (cnt == 1) { pick = i; ties++; }
+                            }
+                        } else { /* unique object with NO holes when others have holes */
+                            int with_h = 0;
+                            for (int i = 0; i < n_objs; i++) if (objs[i].n_holes > 0) with_h++;
+                            if (with_h >= 1) {
+                                for (int i = 0; i < n_objs; i++) if (objs[i].n_holes == 0) { pick = i; ties++; }
+                            }
+                        }
+                        if (pick < 0 || ties != 1) { ok = 0; break; }
+                        const HyperObj *po = &objs[pick];
+                        Grid sub;
+                        sub.h = po->bh; sub.w = po->bw;
+                        for (int rr = 0; rr < sub.h; rr++) for (int cc = 0; cc < sub.w; cc++) {
+                            int gi_idx = (po->r0 + rr) * gi->w + (po->c0 + cc);
+                            sub.c[rr * sub.w + cc] = po->mask[gi_idx] ? gi->c[gi_idx] : bg;
+                        }
+                        if (pass == 0) { if (!g_eq(&sub, &t->tr_out[k])) ok = 0; }
+                        else pred[k] = sub;
+                    }
+                }
+                if (ok) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_crop_role_%d_%d", role_sel, conn8);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+
+    /* Part 67D: Semi-Persistent Observational E-Graph Saturation (mark/restore + 64-bit observational digests) */
+    if (same_dim && t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        enum { EG_CAP = 96, N_OPS = 11 };
+        typedef struct {
+            Grid tr[MAX_PAIRS];
+            Grid te[MAX_TEST];
+            uint64_t digest;
+            int depth;
+            int parent;
+            int op_id;
+        } EState;
+        EState *pool = (EState *)malloc(sizeof(EState) * EG_CAP);
+        if (!pool) return;
+        uint64_t target_dig = hash_gridset(t->tr_out, t->n_tr);
+        int n_states = 1;
+        for (int k = 0; k < t->n_tr; k++) pool[0].tr[k] = t->tr_in[k];
+        for (int k = 0; k < t->n_te; k++) pool[0].te[k] = t->te_in[k];
+        pool[0].digest = hash_gridset(pool[0].tr, t->n_tr);
+        pool[0].depth = 0; pool[0].parent = -1; pool[0].op_id = -1;
+
+        for (int idx = 0; idx < n_states && t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms; idx++) {
+            if (pool[idx].depth >= 2) continue;
+            for (int op = 0; op < N_OPS && n_states < EG_CAP && t->n_sols < MAX_SOLS; op++) {
+                /* mark(): stage next state in pool[n_states] and restore() by simply not incrementing n_states */
+                EState *cand = &pool[n_states];
+                int ok = 1;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *src = (pass == 0) ? &pool[idx].tr[k] : &pool[idx].te[k];
+                        Grid *dst = (pass == 0) ? &cand->tr[k] : &cand->te[k];
+                        if (op == 0) fill_object_holes_grid(src, dst, 0, -1, 1);
+                        else if (op == 1) fill_object_holes_grid(src, dst, 1, -1, 1);
+                        else if (op == 2) ok = op_fill_enclosed_holes(src, dst, 0);
+                        else if (op == 3) ok = op_connect_same_color(src, dst, 2);
+                        else if (op == 4) ok = op_symmetry_complete(src, dst, 1);
+                        else if (op == 5) ok = op_symmetry_complete(src, dst, 2);
+                        else if (op == 6) ok = op_geom_and_gravity(src, dst, 4);
+                        else if (op == 7) ok = op_geom_and_gravity(src, dst, 5);
+                        else if (op == 8) ok = op_geom_and_gravity(src, dst, 6);
+                        else if (op == 9) ok = op_geom_and_gravity(src, dst, 7);
+                        else ok = op_bbox_fill(src, dst, 1);
+                    }
+                }
+                if (!ok) continue;
+                uint64_t dig = hash_gridset(cand->tr, t->n_tr);
+                int seen = 0;
+                for (int s = 0; s < n_states; s++) {
+                    if (pool[s].digest == dig) { seen = 1; break; }
+                }
+                if (seen) continue; /* restore(): discard observational duplicate */
+                cand->digest = dig;
+                cand->depth = pool[idx].depth + 1;
+                cand->parent = idx;
+                cand->op_id = op;
+                if (dig == target_dig) {
+                    int exact = 1;
+                    for (int k = 0; k < t->n_tr; k++) if (!g_eq(&cand->tr[k], &t->tr_out[k])) { exact = 0; break; }
+                    if (exact) {
+                        char nm[48];
+                        snprintf(nm, sizeof(nm), "c11_hyper_eg_d%d_op%d_%d", cand->depth, pool[idx].op_id, op);
+                        record_sol(t, nm, cand->depth + 2, cand->te);
+                        free(pool);
+                        return;
+                    }
+                }
+                n_states++;
+            }
+        }
+        free(pool);
+    }
+}
+
+/* ---------- Family 68: Inside-Container Cavity Symmetry + Topological Corner Degree + Divider-Panel Mask + Diagonal Pack ---------- */
+static void run_hypergraph_cavity_symmetry_and_panel_v1(ZTask *t) {
+    if (t->n_tr <= 0 || t->n_sols >= MAX_SOLS || now_ms() >= t->deadline_ms) return;
+    int same_dim = 1;
+    for (int k = 0; k < t->n_tr; k++) {
+        if (t->tr_in[k].h != t->tr_out[k].h || t->tr_in[k].w != t->tr_out[k].w) { same_dim = 0; break; }
+    }
+
+    /* 68A: Inside-Container Cavity Symmetry Completion (H=1, V=2, HV=3, Rot180=4) */
+    if (same_dim && t->n_sols < MAX_SOLS) {
+        for (int sym_m = 1; sym_m <= 4 && t->n_sols < MAX_SOLS; sym_m++) {
+            for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+                Grid pred[MAX_TEST];
+                int ok = 1, any_chg = 0;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                        Grid out = *gi;
+                        uint8_t bg = g_bg(gi);
+                        HyperObj objs[48];
+                        int n_objs = extract_hyper_objs(gi, conn8, 1, objs, 48);
+                        for (int oi = 0; oi < n_objs; oi++) {
+                            HyperObj *o = &objs[oi];
+                            if (o->n_holes <= 0 || o->bh < 4 || o->bw < 4) continue;
+                            /* Symmetrize cells inside o's bbox that are NOT part of o itself (interior cavity + enclosed objects!) */
+                            int ir0 = o->r0 + 1, ir1 = o->r1 - 1, ic0 = o->c0 + 1, ic1 = o->c1 - 1;
+                            int ih = ir1 - ir0 + 1, iw = ic1 - ic0 + 1;
+                            if (ih <= 0 || iw <= 0) continue;
+                            for (int rr = ir0; rr <= ir1; rr++) for (int cc = ic0; cc <= ic1; cc++) {
+                                if (o->mask[rr * gi->w + cc]) continue;
+                                uint8_t cur = gi->c[rr * gi->w + cc];
+                                if (cur != bg) continue;
+                                int mr = ir1 - (rr - ir0), mc = ic1 - (cc - ic0);
+                                uint8_t fill = bg;
+                                if ((sym_m == 1 || sym_m == 3) && !o->mask[rr * gi->w + mc] && gi->c[rr * gi->w + mc] != bg) fill = gi->c[rr * gi->w + mc];
+                                if (fill == bg && (sym_m == 2 || sym_m == 3) && !o->mask[mr * gi->w + cc] && gi->c[mr * gi->w + cc] != bg) fill = gi->c[mr * gi->w + cc];
+                                if (fill == bg && (sym_m == 3 || sym_m == 4) && !o->mask[mr * gi->w + mc] && gi->c[mr * gi->w + mc] != bg) fill = gi->c[mr * gi->w + mc];
+                                if (fill != bg) out.c[rr * out.w + cc] = fill;
+                            }
+                        }
+                        if (pass == 0) {
+                            if (!g_eq(&out, &t->tr_out[k])) ok = 0;
+                            else if (!g_eq(&out, gi)) any_chg = 1;
+                        } else pred[k] = out;
+                    }
+                }
+                if (ok && any_chg) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_cavity_sym_%d_%d", sym_m, conn8);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+
+    /* 68B: Topological Degree & Cavity-Adjacency Cellular Rule (exact (is_fg, d4, d8, xv), >= 2 witness guard) */
+    if (same_dim && t->n_sols < MAX_SOLS) {
+        int *rule_out = (int *)malloc(sizeof(int) * 900);
+        int *rule_cnt = (int *)malloc(sizeof(int) * 900);
+        int *col_chg = (int *)malloc(sizeof(int) * 900);
+        if (rule_out && rule_cnt && col_chg) {
+            for (int i = 0; i < 900; i++) { rule_out[i] = -2; rule_cnt[i] = 0; col_chg[i] = 0; }
+            int ok = 1, any_chg = 0;
+            for (int k = 0; k < t->n_tr && ok; k++) {
+                const Grid *gi = &t->tr_in[k], *go = &t->tr_out[k];
+                uint8_t bg = g_bg(gi);
+                int h = gi->h, w = gi->w;
+                for (int r = 0; r < h && ok; r++) for (int c = 0; c < w; c++) {
+                    uint8_t xv = gi->c[r * w + c], yv = go->c[r * w + c];
+                    if (xv >= 10 || yv >= 10) { ok = 0; break; }
+                    int d4 = (r > 0 && gi->c[(r - 1) * w + c] == xv) + (r + 1 < h && gi->c[(r + 1) * w + c] == xv) +
+                             (c > 0 && gi->c[r * w + c - 1] == xv) + (c + 1 < w && gi->c[r * w + c + 1] == xv);
+                    int d8 = d4 +
+                             (r > 0 && c > 0 && gi->c[(r - 1) * w + c - 1] == xv) +
+                             (r > 0 && c + 1 < w && gi->c[(r - 1) * w + c + 1] == xv) +
+                             (r + 1 < h && c > 0 && gi->c[(r + 1) * w + c - 1] == xv) +
+                             (r + 1 < h && c + 1 < w && gi->c[(r + 1) * w + c + 1] == xv);
+                    int is_fg = (xv != bg) ? 1 : 0;
+                    int key = (is_fg * 450) + (d4 * 90) + (d8 * 10) + xv;
+                    if (key < 0 || key >= 900) { ok = 0; break; }
+                    if (xv != yv) { any_chg = 1; col_chg[key] = 1; }
+                    if (rule_out[key] == -2) { rule_out[key] = yv; rule_cnt[key] = 1; }
+                    else if (rule_out[key] != yv) { ok = 0; break; }
+                    else rule_cnt[key]++;
+                }
+            }
+            if (ok && any_chg) {
+                for (int i = 0; i < 900; i++) {
+                    if (col_chg[i] && rule_cnt[i] < 2) { ok = 0; break; }
+                }
+            }
+            if (ok && any_chg) {
+                Grid pred[MAX_TEST];
+                for (int k = 0; k < t->n_te && ok; k++) {
+                    const Grid *gi = &t->te_in[k];
+                    pred[k] = *gi;
+                    int h = gi->h, w = gi->w;
+                    uint8_t bg = g_bg(gi);
+                    for (int r = 0; r < h && ok; r++) for (int c = 0; c < w; c++) {
+                        uint8_t xv = gi->c[r * w + c];
+                        if (xv >= 10) continue;
+                        int d4 = (r > 0 && gi->c[(r - 1) * w + c] == xv) + (r + 1 < h && gi->c[(r + 1) * w + c] == xv) +
+                                 (c > 0 && gi->c[r * w + c - 1] == xv) + (c + 1 < w && gi->c[r * w + c + 1] == xv);
+                        int d8 = d4 +
+                                 (r > 0 && c > 0 && gi->c[(r - 1) * w + c - 1] == xv) +
+                                 (r > 0 && c + 1 < w && gi->c[(r - 1) * w + c + 1] == xv) +
+                                 (r + 1 < h && c > 0 && gi->c[(r + 1) * w + c - 1] == xv) +
+                                 (r + 1 < h && c + 1 < w && gi->c[(r + 1) * w + c + 1] == xv);
+                        int is_fg = (xv != bg) ? 1 : 0;
+                        int key = (is_fg * 450) + (d4 * 90) + (d8 * 10) + xv;
+                        if (rule_out[key] < 0) { ok = 0; break; }
+                        pred[k].c[r * w + c] = (uint8_t)rule_out[key];
+                    }
+                }
+                if (ok) record_sol(t, "c11_hyper_deg_cell", 3, pred);
+            }
+        }
+        free(rule_out); free(rule_cnt); free(col_chg);
+    }
+
+    /* 68C: Divider-Lattice Panel Template-to-Panel Recolor Transfer */
+    if (same_dim && t->n_sols < MAX_SOLS) {
+        Grid pred[MAX_TEST];
+        int ok = 1, any_chg = 0;
+        for (int pass = 0; pass < 2 && ok; pass++) {
+            int n = (pass == 0) ? t->n_tr : t->n_te;
+            for (int k = 0; k < n && ok; k++) {
+                const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                int h = gi->h, w = gi->w;
+                uint8_t bg = g_bg(gi);
+                int sep_c = -1;
+                int r_seps[16], n_rsep = 0, c_seps[16], n_csep = 0;
+                for (int r = 0; r < h; r++) {
+                    uint8_t v = gi->c[r * w];
+                    if (v == bg) continue;
+                    int uni = 1;
+                    for (int c = 1; c < w; c++) if (gi->c[r * w + c] != v) { uni = 0; break; }
+                    if (uni) {
+                        if (sep_c < 0) sep_c = v;
+                        if (v == sep_c && n_rsep < 16) r_seps[n_rsep++] = r;
+                    }
+                }
+                for (int c = 0; c < w; c++) {
+                    uint8_t v = gi->c[c];
+                    if (v == bg) continue;
+                    int uni = 1;
+                    for (int r = 1; r < h; r++) if (gi->c[r * w + c] != v) { uni = 0; break; }
+                    if (uni && (sep_c < 0 || v == sep_c) && n_csep < 16) {
+                        if (sep_c < 0) sep_c = v;
+                        c_seps[n_csep++] = c;
+                    }
+                }
+                if (sep_c < 0 || n_rsep == 0 || n_csep == 0) { ok = 0; break; }
+                int rb0[16], rb1[16], nrp = 0, cb0[16], cb1[16], ncp = 0;
+                int prev = 0;
+                for (int i = 0; i < n_rsep; i++) {
+                    if (r_seps[i] > prev && nrp < 16) { rb0[nrp] = prev; rb1[nrp] = r_seps[i] - 1; nrp++; }
+                    prev = r_seps[i] + 1;
+                }
+                if (prev < h && nrp < 16) { rb0[nrp] = prev; rb1[nrp] = h - 1; nrp++; }
+                prev = 0;
+                for (int i = 0; i < n_csep; i++) {
+                    if (c_seps[i] > prev && ncp < 16) { cb0[ncp] = prev; cb1[ncp] = c_seps[i] - 1; ncp++; }
+                    prev = c_seps[i] + 1;
+                }
+                if (prev < w && ncp < 16) { cb0[ncp] = prev; cb1[ncp] = w - 1; ncp++; }
+                if (nrp < 2 || ncp < 2) { ok = 0; break; }
+                int ph = rb1[0] - rb0[0] + 1, pw = cb1[0] - cb0[0] + 1;
+                for (int pr = 0; pr < nrp; pr++) if (rb1[pr] - rb0[pr] + 1 != ph) { ok = 0; break; }
+                for (int pc = 0; pc < ncp; pc++) if (cb1[pc] - cb0[pc] + 1 != pw) { ok = 0; break; }
+                if (!ok) break;
+                /* Find multi-color (>1 fg color) template panel and apply its color pattern to matching single-color panels */
+                int src_pr = -1, src_pc = -1;
+                for (int pr = 0; pr < nrp && src_pr < 0; pr++) for (int pc = 0; pc < ncp; pc++) {
+                    int cm = 0, nc = 0;
+                    for (int rr = 0; rr < ph; rr++) for (int cc = 0; cc < pw; cc++) {
+                        uint8_t v = gi->c[(rb0[pr] + rr) * w + (cb0[pc] + cc)];
+                        if (v != bg && v < 10 && !(cm & (1 << v))) { cm |= (1 << v); nc++; }
+                    }
+                    if (nc >= 2) { src_pr = pr; src_pc = pc; break; }
+                }
+                if (src_pr < 0) { ok = 0; break; }
+                Grid out = *gi;
+                for (int pr = 0; pr < nrp; pr++) for (int pc = 0; pc < ncp; pc++) {
+                    if (pr == src_pr && pc == src_pc) continue;
+                    int same_mask = 1;
+                    for (int rr = 0; rr < ph && same_mask; rr++) for (int cc = 0; cc < pw; cc++) {
+                        uint8_t sv = gi->c[(rb0[src_pr] + rr) * w + (cb0[src_pc] + cc)];
+                        uint8_t dv = gi->c[(rb0[pr] + rr) * w + (cb0[pc] + cc)];
+                        if ((sv != bg) != (dv != bg)) same_mask = 0;
+                    }
+                    if (same_mask) {
+                        for (int rr = 0; rr < ph; rr++) for (int cc = 0; cc < pw; cc++) {
+                            out.c[(rb0[pr] + rr) * w + (cb0[pc] + cc)] = gi->c[(rb0[src_pr] + rr) * w + (cb0[src_pc] + cc)];
+                        }
+                    }
+                }
+                if (pass == 0) {
+                    if (!g_eq(&out, &t->tr_out[k])) ok = 0;
+                    else if (!g_eq(&out, gi)) any_chg = 1;
+                } else pred[k] = out;
+            }
+        }
+        if (ok && any_chg) record_sol(t, "c11_hyper_panel_tpl_copy", 2, pred);
+    }
+
+    /* 68D: Diagonal Corner Object Pack (4-conn/8-conn objects, overlap 0 or 1 at corner) */
+    if (same_dim && t->n_sols < MAX_SOLS) {
+        for (int overlap = 0; overlap <= 1 && t->n_sols < MAX_SOLS; overlap++) {
+            for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+                Grid pred[MAX_TEST];
+                int ok = 1, any_chg = 0;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                        uint8_t bg = g_bg(gi);
+                        HyperObj objs[32];
+                        int n_objs = extract_hyper_objs(gi, conn8, 1, objs, 32);
+                        if (n_objs < 2) { ok = 0; break; }
+                        int ord[32];
+                        for (int i = 0; i < n_objs; i++) ord[i] = i;
+                        for (int i = 0; i < n_objs; i++) for (int j = i + 1; j < n_objs; j++) {
+                            if (objs[ord[j]].c0 < objs[ord[i]].c0 || (objs[ord[j]].c0 == objs[ord[i]].c0 && objs[ord[j]].r0 < objs[ord[i]].r0)) {
+                                int tmp = ord[i]; ord[i] = ord[j]; ord[j] = tmp;
+                            }
+                        }
+                        Grid out; out.h = gi->h; out.w = gi->w;
+                        memset(out.c, bg, (size_t)(out.h * out.w));
+                        int cur_r = 0, cur_c = 0;
+                        for (int idx = 0; idx < n_objs; idx++) {
+                            HyperObj *o = &objs[ord[idx]];
+                            for (int rr = 0; rr < o->bh; rr++) for (int cc = 0; cc < o->bw; cc++) {
+                                if (o->mask[(o->r0 + rr) * gi->w + (o->c0 + cc)]) {
+                                    if (cur_r + rr < out.h && cur_c + cc < out.w) {
+                                        out.c[(cur_r + rr) * out.w + (cur_c + cc)] = o->color;
+                                    }
+                                }
+                            }
+                            cur_r += (o->bh > overlap ? o->bh - overlap : o->bh);
+                            cur_c += (o->bw > overlap ? o->bw - overlap : o->bw);
+                        }
+                        if (pass == 0) {
+                            if (!g_eq(&out, &t->tr_out[k])) ok = 0;
+                            else if (!g_eq(&out, gi)) any_chg = 1;
+                        } else pred[k] = out;
+                    }
+                }
+                if (ok && any_chg) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_diag_pack_%d_%d", overlap, conn8);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+
+    /* 68E: 4-Quadrant Component Collage Pack (when 4 components assemble into 2*bh+gap x 2*bw+gap) */
+    if (t->n_sols < MAX_SOLS) {
+        for (int gap = 0; gap <= 1 && t->n_sols < MAX_SOLS; gap++) {
+            for (int conn8 = 0; conn8 <= 1 && t->n_sols < MAX_SOLS; conn8++) {
+                Grid pred[MAX_TEST];
+                int ok = 1;
+                for (int pass = 0; pass < 2 && ok; pass++) {
+                    int n = (pass == 0) ? t->n_tr : t->n_te;
+                    for (int k = 0; k < n && ok; k++) {
+                        const Grid *gi = (pass == 0) ? &t->tr_in[k] : &t->te_in[k];
+                        uint8_t bg = g_bg(gi);
+                        HyperObj objs[16];
+                        int n_objs = extract_hyper_objs(gi, conn8, 0, objs, 16);
+                        if (n_objs != 4) { ok = 0; break; }
+                        int bh = objs[0].bh, bw = objs[0].bw;
+                        for (int i = 1; i < 4; i++) if (objs[i].bh != bh || objs[i].bw != bw) { ok = 0; break; }
+                        if (!ok) break;
+                        int out_h = 2 * bh + gap, out_w = 2 * bw + gap;
+                        if (out_h > MAX_DIM || out_w > MAX_DIM) { ok = 0; break; }
+                        /* Sort into top-2 vs bottom-2 by r0, then left vs right by c0 */
+                        int ord[4] = {0, 1, 2, 3};
+                        for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) {
+                            if (objs[ord[j]].r0 < objs[ord[i]].r0) { int t_i = ord[i]; ord[i] = ord[j]; ord[j] = t_i; }
+                        }
+                        if (objs[ord[1]].c0 < objs[ord[0]].c0) { int t_i = ord[0]; ord[0] = ord[1]; ord[1] = t_i; }
+                        if (objs[ord[3]].c0 < objs[ord[2]].c0) { int t_i = ord[2]; ord[2] = ord[3]; ord[3] = t_i; }
+                        Grid out; out.h = out_h; out.w = out_w;
+                        memset(out.c, bg, (size_t)(out_h * out_w));
+                        int qr_off[4] = {0, 0, bh + gap, bh + gap};
+                        int qc_off[4] = {0, bw + gap, 0, bw + gap};
+                        for (int q = 0; q < 4; q++) {
+                            HyperObj *o = &objs[ord[q]];
+                            for (int rr = 0; rr < bh; rr++) for (int cc = 0; cc < bw; cc++) {
+                                int gi_idx = (o->r0 + rr) * gi->w + (o->c0 + cc);
+                                if (o->mask[gi_idx]) out.c[(qr_off[q] + rr) * out_w + (qc_off[q] + cc)] = gi->c[gi_idx];
+                            }
+                        }
+                        if (pass == 0) { if (!g_eq(&out, &t->tr_out[k])) ok = 0; }
+                        else pred[k] = out;
+                    }
+                }
+                if (ok) {
+                    char nm[48]; snprintf(nm, sizeof(nm), "c11_hyper_quad4_pack_%d_%d", gap, conn8);
+                    record_sol(t, nm, 2, pred);
+                }
+            }
+        }
+    }
+}
+
 /* ---------- Public Entrypoint Called via ctypes ---------- */
 int zbdd_solve_task(
     int n_tr,
@@ -8216,7 +12615,7 @@ int zbdd_solve_task(
         char nm[32]; snprintf(nm, sizeof(nm), "fill_holes_%d", col);
         verify_op(t, nm, 2, op_fill_enclosed_holes, col);
     }
-    static const int sym_masks[] = {1, 2, 3, 4, 7, 8, 16, 24, 31, 33, 34, 35, 36, 39};
+    static const int sym_masks[] = {1, 2, 3, 4, 7, 8, 16, 24, 31, 33, 34, 35, 36, 63, 39};
     for (int i = 0; i < (int)(sizeof(sym_masks) / sizeof(sym_masks[0])) && t->n_sols < MAX_SOLS; i++) {
         char nm[32]; snprintf(nm, sizeof(nm), "sym_%d", sym_masks[i]);
         verify_op(t, nm, 2, op_symmetry_complete, sym_masks[i]);
@@ -8379,6 +12778,93 @@ int zbdd_solve_task(
     }
     if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
         run_tile_sym_ray_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_block_grid_summary_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_dot_pair_connect_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_marker_touch_recolor_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_masked_rect_symmetry_crop_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_hollow_solid_object_pack_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_divider_half_fold_overlay_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_object_size_threshold_recolor_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_corner_legend_color_swap_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_unbroken_line_color_1x1_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_kronecker_motif_and_tile_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_triomino_bounce_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_frame_marker_stamp_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_room_ring_flood_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_cavity_apex_eject_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_legend_and_crossbar_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_arcgraph_stencil_and_dock_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_local_ring_sym_extract_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_d4_quilt_tile_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_framed_and_component_subgrid_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_component_teleport_backfill_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_subgrid_zorder_stack_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_bg_quadrant_or_minority_crop_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_per_color_5x5_stencil_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_divider_collinear_cell_bridge_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_2x2_tile_and_halo_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_corner_chain_pack_and_shear_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_glyph_legend_recolor_and_wire_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_relational_hypergraph_and_egraph_v1(t);
+    }
+    if (t->n_sols < MAX_SOLS && now_ms() < t->deadline_ms) {
+        run_hypergraph_cavity_symmetry_and_panel_v1(t);
     }
 
     /* Phase 2: OE ZBDD-hashed 4-depth compositional beam search + ARC-Forge refiner */

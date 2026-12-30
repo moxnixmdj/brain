@@ -1,0 +1,1244 @@
+// Native C++17 Zero-Mem Bipartite PPR + Plotkin IR Anti-Unifier + E-Graph Canonicalizer
+// Zero neural weights (`neural_weights=0`). Compiled to `_cpp_egraph_ppr.so`.
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace {
+
+static std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+        } else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+// ============================================================================
+// 1. Native C++17 Bipartite Entity-Context Personalized PageRank (Zero-Mem)
+// Input protocol (tab-delimited UTF-8 safe):
+//   Line 0: query_tok1 \x1f query_tok2 ...
+//   Line i>=1: doc_idx \t token1 \x1f token2 ...
+// ============================================================================
+static std::string run_bipartite_ppr(const std::string& payload, int limit, double alpha, int iters) {
+    std::vector<std::string> q_toks;
+    std::vector<int> doc_ids;
+    std::vector<std::vector<std::string>> doc_toks;
+
+    size_t pos = 0;
+    int line_no = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string line = payload.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (line.empty()) {
+            if (line_no == 0) line_no++;
+            continue;
+        }
+        if (line_no == 0) {
+            size_t p = 0;
+            while (p < line.size()) {
+                size_t sp = line.find('\x1f', p);
+                if (sp == std::string::npos) sp = line.size();
+                if (sp > p) q_toks.push_back(line.substr(p, sp - p));
+                p = sp + 1;
+            }
+        } else {
+            size_t tb = line.find('\t');
+            if (tb != std::string::npos) {
+                int did = std::atoi(line.substr(0, tb).c_str());
+                std::vector<std::string> toks;
+                size_t p = tb + 1;
+                while (p < line.size()) {
+                    size_t sp = line.find('\x1f', p);
+                    if (sp == std::string::npos) sp = line.size();
+                    if (sp > p) toks.push_back(line.substr(p, sp - p));
+                    p = sp + 1;
+                }
+                doc_ids.push_back(did);
+                doc_toks.push_back(std::move(toks));
+            }
+        }
+        line_no++;
+        if (nl == payload.size()) break;
+    }
+
+    const int n_docs = static_cast<int>(doc_ids.size());
+    if (n_docs == 0 || q_toks.empty()) return "{\"hits\":[],\"seed_entities\":[]}";
+
+    std::unordered_map<std::string, int> ent_id;
+    std::vector<std::string> ent_names;
+    std::vector<std::vector<int>> d2e(n_docs);
+    std::vector<std::vector<int>> e2d;
+
+    for (int i = 0; i < n_docs; ++i) {
+        std::unordered_set<int> seen_local;
+        for (const auto& t : doc_toks[i]) {
+            auto it = ent_id.find(t);
+            int eid;
+            if (it == ent_id.end()) {
+                eid = static_cast<int>(ent_names.size());
+                ent_id.emplace(t, eid);
+                ent_names.push_back(t);
+                e2d.emplace_back();
+            } else {
+                eid = it->second;
+            }
+            if (seen_local.insert(eid).second) {
+                d2e[i].push_back(eid);
+                e2d[eid].push_back(i);
+            }
+        }
+    }
+
+    const int n_ents = static_cast<int>(ent_names.size());
+    if (n_ents == 0) return "{\"hits\":[],\"seed_entities\":[]}";
+
+    std::vector<double> seed_e(n_ents, 0.0);
+    std::vector<int> seeds_used;
+    double seed_sum = 0.0;
+    for (const auto& qt : q_toks) {
+        auto it = ent_id.find(qt);
+        if (it != ent_id.end() && seed_e[it->second] == 0.0) {
+            seed_e[it->second] = 1.0;
+            seeds_used.push_back(it->second);
+            seed_sum += 1.0;
+        }
+    }
+    if (seed_sum <= 0.0) return "{\"hits\":[],\"seed_entities\":[]}";
+    for (int eid : seeds_used) seed_e[eid] /= seed_sum;
+
+    std::vector<double> pe = seed_e;
+    std::vector<double> pd(n_docs, 0.0);
+    std::vector<double> next_pe(n_ents, 0.0);
+
+    for (int it = 0; it < std::max(1, iters); ++it) {
+        std::fill(pd.begin(), pd.end(), 0.0);
+        for (int e = 0; e < n_ents; ++e) {
+            if (pe[e] <= 0.0 || e2d[e].empty()) continue;
+            double share = pe[e] / static_cast<double>(e2d[e].size());
+            for (int d : e2d[e]) pd[d] += share;
+        }
+        std::fill(next_pe.begin(), next_pe.end(), 0.0);
+        for (int e : seeds_used) next_pe[e] = (1.0 - alpha) * seed_e[e];
+        for (int d = 0; d < n_docs; ++d) {
+            if (pd[d] <= 0.0 || d2e[d].empty()) continue;
+            double share = alpha * pd[d] / static_cast<double>(d2e[d].size());
+            for (int e : d2e[d]) next_pe[e] += share;
+        }
+        pe.swap(next_pe);
+    }
+
+    // Final doc scores
+    std::fill(pd.begin(), pd.end(), 0.0);
+    for (int e = 0; e < n_ents; ++e) {
+        if (pe[e] <= 0.0 || e2d[e].empty()) continue;
+        double share = pe[e] / static_cast<double>(e2d[e].size());
+        for (int d : e2d[e]) pd[d] += share;
+    }
+
+    std::vector<int> order(n_docs);
+    for (int i = 0; i < n_docs; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        if (pd[a] != pd[b]) return pd[a] > pd[b];
+        return doc_ids[a] < doc_ids[b];
+    });
+
+    std::unordered_set<int> seed_set(seeds_used.begin(), seeds_used.end());
+    std::ostringstream os;
+    os << "{\"seed_entities\":[";
+    std::sort(seeds_used.begin(), seeds_used.end(), [&](int a, int b) { return ent_names[a] < ent_names[b]; });
+    for (size_t i = 0; i < seeds_used.size(); ++i) {
+        if (i) os << ",";
+        os << "\"" << json_escape(ent_names[seeds_used[i]]) << "\"";
+    }
+    os << "],\"hits\":[";
+    int emitted = 0;
+    for (int idx : order) {
+        if (emitted >= std::max(1, limit)) break;
+        if (pd[idx] <= 0.0) break;
+        if (emitted++) os << ",";
+        std::vector<std::string> matched, bridges;
+        for (int e : d2e[idx]) {
+            if (seed_set.count(e)) matched.push_back(ent_names[e]);
+            else bridges.push_back(ent_names[e]);
+        }
+        std::sort(matched.begin(), matched.end());
+        std::sort(bridges.begin(), bridges.end(), [&](const std::string& a, const std::string& b) {
+            return pe[ent_id[a]] > pe[ent_id[b]];
+        });
+        char sbuf[64];
+        snprintf(sbuf, sizeof(sbuf), "%.6f", pd[idx]);
+        os << "{\"doc_idx\":" << doc_ids[idx] << ",\"ppr_score\":" << sbuf << ",\"matched_entities\":[";
+        for (size_t j = 0; j < matched.size(); ++j) {
+            if (j) os << ",";
+            os << "\"" << json_escape(matched[j]) << "\"";
+        }
+        os << "],\"bridge_entities\":[";
+        for (size_t j = 0; j < std::min<size_t>(5, bridges.size()); ++j) {
+            if (j) os << ",";
+            os << "\"" << json_escape(bridges[j]) << "\"";
+        }
+        os << "]}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+// ============================================================================
+// 2. Native C++17 S-Expr / IR Plotkin Anti-Unifier & Equivalence Canonicalizer
+// Format: Op(arg1,arg2,...) or LeafAtom
+// ============================================================================
+struct IRTree {
+    std::string op;
+    std::vector<IRTree> ch;
+};
+
+static IRTree parse_ir(const std::string& s, size_t& pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+    std::string tok;
+    while (pos < s.size() && s[pos] != '(' && s[pos] != ')' && s[pos] != ',') {
+        tok.push_back(s[pos++]);
+    }
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) tok.pop_back();
+    IRTree node{tok, {}};
+    if (pos < s.size() && s[pos] == '(') {
+        pos++;
+        while (pos < s.size()) {
+            while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+            if (pos < s.size() && s[pos] == ')') { pos++; break; }
+            node.ch.push_back(parse_ir(s, pos));
+            while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+            if (pos < s.size() && s[pos] == ',') pos++;
+            else if (pos < s.size() && s[pos] == ')') { pos++; break; }
+        }
+    }
+    return node;
+}
+
+static std::string ir_str(const IRTree& t) {
+    if (t.ch.empty()) return t.op;
+    std::string out = t.op + "(";
+    for (size_t i = 0; i < t.ch.size(); ++i) {
+        if (i) out += ",";
+        out += ir_str(t.ch[i]);
+    }
+    out.push_back(')');
+    return out;
+}
+
+static int ir_size(const IRTree& t) {
+    int s = 1;
+    for (const auto& c : t.ch) s += ir_size(c);
+    return s;
+}
+
+static IRTree egraph_canon(IRTree t) {
+    for (auto& c : t.ch) c = egraph_canon(std::move(c));
+    // Commutative normalization (Add, Mult, BitAnd, BitOr, BitXor, Eq, NotEq)
+    static const std::unordered_set<std::string> comm = {"Add", "Mult", "BitAnd", "BitOr", "BitXor", "Eq", "NotEq"};
+    if (comm.count(t.op) && t.ch.size() == 2) {
+        if (ir_str(t.ch[1]) < ir_str(t.ch[0])) std::swap(t.ch[0], t.ch[1]);
+    }
+    // Algebraic identities
+    if (t.op == "Add" && t.ch.size() == 2) {
+        if (t.ch[0].op == "Const:0" && t.ch[0].ch.empty()) return t.ch[1];
+        if (t.ch[1].op == "Const:0" && t.ch[1].ch.empty()) return t.ch[0];
+    }
+    if (t.op == "Mult" && t.ch.size() == 2) {
+        if (t.ch[0].op == "Const:1" && t.ch[0].ch.empty()) return t.ch[1];
+        if (t.ch[1].op == "Const:1" && t.ch[1].ch.empty()) return t.ch[0];
+        if ((t.ch[0].op == "Const:0" && t.ch[0].ch.empty()) || (t.ch[1].op == "Const:0" && t.ch[1].ch.empty())) {
+            return IRTree{"Const:0", {}};
+        }
+    }
+    if (t.op == "Sub" && t.ch.size() == 2 && ir_str(t.ch[0]) == ir_str(t.ch[1])) {
+        return IRTree{"Const:0", {}};
+    }
+    return t;
+}
+
+struct PlotkinCtx {
+    std::map<std::pair<std::string, std::string>, std::string> holes;
+    std::map<std::string, std::pair<std::string, std::string>> bindings;
+    int next_id = 0;
+
+    IRTree lgg(const IRTree& a, const IRTree& b) {
+        if (a.op == b.op && a.ch.size() == b.ch.size()) {
+            IRTree out{a.op, {}};
+            out.ch.reserve(a.ch.size());
+            for (size_t i = 0; i < a.ch.size(); ++i) out.ch.push_back(lgg(a.ch[i], b.ch[i]));
+            return out;
+        }
+        std::string sa = ir_str(a), sb = ir_str(b);
+        auto key = std::make_pair(sa, sb);
+        auto it = holes.find(key);
+        if (it != holes.end()) return IRTree{it->second, {}};
+        std::string h = "?h" + std::to_string(next_id++);
+        holes.emplace(key, h);
+        bindings.emplace(h, key);
+        return IRTree{h, {}};
+    }
+};
+
+static std::string run_plotkin_lgg_pair(const std::string& s1, const std::string& s2) {
+    size_t p1 = 0, p2 = 0;
+    IRTree t1 = egraph_canon(parse_ir(s1, p1));
+    IRTree t2 = egraph_canon(parse_ir(s2, p2));
+    PlotkinCtx ctx;
+    IRTree pat = ctx.lgg(t1, t2);
+    int total_nodes = ir_size(t1) + ir_size(t2);
+    int pat_nodes = ir_size(pat);
+    int holes = static_cast<int>(ctx.bindings.size());
+    int saved = std::max(0, total_nodes - (pat_nodes + holes));
+    double mdl_ratio = (pat_nodes + holes > 0) ? (static_cast<double>(total_nodes) / static_cast<double>(pat_nodes + holes)) : 1.0;
+
+    std::ostringstream os;
+    char mbuf[32];
+    snprintf(mbuf, sizeof(mbuf), "%.4f", mdl_ratio);
+    os << "{\"pattern\":\"" << json_escape(ir_str(pat))
+       << "\",\"canon_a\":\"" << json_escape(ir_str(t1))
+       << "\",\"canon_b\":\"" << json_escape(ir_str(t2))
+       << "\",\"nodes_before\":" << total_nodes
+       << ",\"pattern_nodes\":" << pat_nodes
+       << ",\"hole_count\":" << holes
+       << ",\"nodes_saved\":" << saved
+       << ",\"mdl_ratio\":" << mbuf
+       << ",\"bindings\":{";
+    bool first = true;
+    for (const auto& kv : ctx.bindings) {
+        if (!first) os << ",";
+        first = false;
+        os << "\"" << json_escape(kv.first) << "\":[\"" << json_escape(kv.second.first) << "\",\"" << json_escape(kv.second.second) << "\"]";
+    }
+    os << "}}";
+    return os.str();
+}
+
+// ============================================================================
+// 3. Vestige-Style Alpha-Normalized AST Hunk Congruence & Batch E-Stitch
+// ============================================================================
+static IRTree alpha_norm_ir(const IRTree& t, std::unordered_map<std::string, std::string>& env, int& next_v) {
+    IRTree out{t.op, {}};
+    if (t.ch.empty() && (t.op.rfind("Var:", 0) == 0 || t.op.rfind("Name:", 0) == 0 || t.op.rfind("Id:", 0) == 0)) {
+        auto it = env.find(t.op);
+        if (it == env.end()) {
+            std::string sym = "$v" + std::to_string(next_v++);
+            env.emplace(t.op, sym);
+            out.op = sym;
+        } else {
+            out.op = it->second;
+        }
+        return out;
+    }
+    out.ch.reserve(t.ch.size());
+    for (const auto& c : t.ch) out.ch.push_back(alpha_norm_ir(c, env, next_v));
+    return out;
+}
+
+static std::string run_git_ast_congruence(const std::string& payload) {
+    // Lines: hunk_id \t before_ir \t after_ir
+    struct HunkItem {
+        std::string id;
+        IRTree before_canon;
+        IRTree after_canon;
+        std::string norm_sig;
+    };
+    std::vector<HunkItem> items;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string line = payload.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty()) {
+            size_t t1 = line.find('\t');
+            size_t t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
+            if (t1 != std::string::npos && t2 != std::string::npos) {
+                std::string hid = line.substr(0, t1);
+                std::string sb = line.substr(t1 + 1, t2 - t1 - 1);
+                std::string sa = line.substr(t2 + 1);
+                size_t pb = 0, pa = 0;
+                IRTree tb = egraph_canon(parse_ir(sb, pb));
+                IRTree ta = egraph_canon(parse_ir(sa, pa));
+                std::unordered_map<std::string, std::string> env;
+                int nv = 0;
+                IRTree nb = alpha_norm_ir(tb, env, nv);
+                IRTree na = alpha_norm_ir(ta, env, nv);
+                std::string sig = ir_str(nb) + " => " + ir_str(na);
+                items.push_back({hid, std::move(tb), std::move(ta), std::move(sig)});
+            }
+        }
+        if (nl == payload.size()) break;
+    }
+
+    std::map<std::string, std::vector<size_t>> classes;
+    for (size_t i = 0; i < items.size(); ++i) classes[items[i].norm_sig].push_back(i);
+
+    std::ostringstream os;
+    os << "{\"hunk_count\":" << items.size() << ",\"congruence_class_count\":" << classes.size() << ",\"classes\":[";
+    bool first_c = true;
+    for (const auto& kv : classes) {
+        if (!first_c) os << ",";
+        first_c = false;
+        const auto& idxs = kv.second;
+        IRTree pat_b = items[idxs[0]].before_canon;
+        IRTree pat_a = items[idxs[0]].after_canon;
+        for (size_t k = 1; k < idxs.size(); ++k) {
+            PlotkinCtx ctx;
+            pat_b = ctx.lgg(pat_b, items[idxs[k]].before_canon);
+            PlotkinCtx ctx2;
+            pat_a = ctx2.lgg(pat_a, items[idxs[k]].after_canon);
+        }
+        os << "{\"alpha_signature\":\"" << json_escape(kv.first)
+           << "\",\"lgg_before\":\"" << json_escape(ir_str(pat_b))
+           << "\",\"lgg_after\":\"" << json_escape(ir_str(pat_a))
+           << "\",\"count\":" << idxs.size() << ",\"hunk_ids\":[";
+        for (size_t k = 0; k < idxs.size(); ++k) {
+            if (k) os << ",";
+            os << "\"" << json_escape(items[idxs[k]].id) << "\"";
+        }
+        os << "]}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+static std::string run_estitch_compress_batch(const std::string& payload, int min_savings) {
+    // Lines: expr_ir
+    std::vector<IRTree> trees;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string line = payload.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty()) {
+            size_t p = 0;
+            trees.push_back(egraph_canon(parse_ir(line, p)));
+        }
+        if (nl == payload.size()) break;
+    }
+    int nodes_before = 0;
+    for (const auto& t : trees) nodes_before += ir_size(t);
+    if (trees.size() < 2) {
+        std::ostringstream os;
+        os << "{\"expr_count\":" << trees.size() << ",\"nodes_before\":" << nodes_before
+           << ",\"nodes_after\":" << nodes_before << ",\"mdl_ratio\":1.0,\"abstractions\":[]}";
+        return os.str();
+    }
+
+    // Group by root operator + arity and extract strongest MDL Plotkin LGG abstractions
+    std::vector<bool> used(trees.size(), false);
+    struct AbsEntry {
+        std::string pattern;
+        int pat_nodes;
+        int members;
+        int nodes_saved;
+    };
+    std::vector<AbsEntry> abs_list;
+    int nodes_after = 0;
+
+    for (size_t i = 0; i < trees.size(); ++i) {
+        if (used[i]) continue;
+        std::vector<size_t> group = {i};
+        IRTree cur_pat = trees[i];
+        int cur_holes = 0;
+        for (size_t j = i + 1; j < trees.size(); ++j) {
+            if (used[j]) continue;
+            if (trees[j].op != trees[i].op || trees[j].ch.size() != trees[i].ch.size()) continue;
+            PlotkinCtx ctx;
+            IRTree next_pat = ctx.lgg(cur_pat, trees[j]);
+            if (ir_size(next_pat) >= 2 && static_cast<int>(ctx.bindings.size()) <= ir_size(next_pat)) {
+                cur_pat = std::move(next_pat);
+                cur_holes = static_cast<int>(ctx.bindings.size());
+                group.push_back(j);
+            }
+        }
+        int grp_before = 0;
+        for (size_t idx : group) grp_before += ir_size(trees[idx]);
+        int pnodes = ir_size(cur_pat);
+        // Compressed cost: 1 definition of cur_pat + 1 call node + arg holes per instance
+        int grp_after = pnodes + static_cast<int>(group.size()) * (1 + cur_holes);
+        int saved = grp_before - grp_after;
+        if (group.size() >= 2 && saved >= std::max(1, min_savings)) {
+            for (size_t idx : group) used[idx] = true;
+            nodes_after += grp_after;
+            abs_list.push_back({ir_str(cur_pat), pnodes, static_cast<int>(group.size()), saved});
+        }
+    }
+    for (size_t i = 0; i < trees.size(); ++i) {
+        if (!used[i]) nodes_after += ir_size(trees[i]);
+    }
+    double mdl = (nodes_after > 0) ? (static_cast<double>(nodes_before) / static_cast<double>(nodes_after)) : 1.0;
+    char mbuf[32];
+    snprintf(mbuf, sizeof(mbuf), "%.4f", mdl);
+    std::ostringstream os;
+    os << "{\"expr_count\":" << trees.size()
+       << ",\"nodes_before\":" << nodes_before
+       << ",\"nodes_after\":" << nodes_after
+       << ",\"mdl_ratio\":" << mbuf
+       << ",\"abstractions\":[";
+    for (size_t i = 0; i < abs_list.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"pattern\":\"" << json_escape(abs_list[i].pattern)
+           << "\",\"pattern_nodes\":" << abs_list[i].pat_nodes
+           << ",\"members\":" << abs_list[i].members
+           << ",\"nodes_saved\":" << abs_list[i].nodes_saved << "}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+// ============================================================================
+// 4. Incremental Semi-Naive DeltaNodeTracker E-Graph (`passchaos/egraph` style)
+//    - Hash-consed e-nodes + union-find with path compression
+//    - Deferred upward congruence closure (`rebuild()`)
+//    - Per-epoch `DeltaNodeTracker` matching ONLY newly interned/canonicalized
+//      e-nodes & touched e-classes (`curr_delta` -> `next_delta`)
+//    - Bottom-up minimum-AST-cost extraction + equivalence proof
+// ============================================================================
+struct DeltaEGraph {
+    struct ENode {
+        std::string op;
+        std::vector<int> args;
+        bool operator==(const ENode& o) const { return op == o.op && args == o.args; }
+    };
+    struct ENodeHash {
+        size_t operator()(const ENode& n) const {
+            size_t h = std::hash<std::string>{}(n.op);
+            for (int c : n.args) {
+                h ^= static_cast<size_t>(c) * 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            }
+            return h;
+        }
+    };
+    struct EClass {
+        std::vector<int> node_ids;
+        std::vector<int> parent_node_ids;
+        bool dead = false;
+    };
+
+    std::vector<ENode> nodes;
+    std::vector<int> node_class;
+    std::vector<int> uf;
+    std::vector<EClass> classes;
+    std::unordered_map<ENode, int, ENodeHash> hashcons;
+    std::vector<int> worklist;       // dirty eclasses for rebuild()
+    std::vector<int> curr_delta;     // DeltaNodeTracker: node_ids active in current epoch
+    std::vector<int> next_delta;     // DeltaNodeTracker: node_ids created/updated for next epoch
+    int max_nodes_cap = 4096;
+
+    int find(int id) {
+        while (uf[id] != id) {
+            uf[id] = uf[uf[id]];
+            id = uf[id];
+        }
+        return id;
+    }
+
+    int intern(const std::string& op, std::vector<int> args) {
+        for (int& a : args) a = find(a);
+        ENode key{op, std::move(args)};
+        auto it = hashcons.find(key);
+        if (it != hashcons.end()) return find(it->second);
+        if (static_cast<int>(nodes.size()) >= max_nodes_cap) return -1;
+        int nid = static_cast<int>(nodes.size());
+        int cid = static_cast<int>(classes.size());
+        nodes.push_back(key);
+        node_class.push_back(cid);
+        uf.push_back(cid);
+        EClass ec;
+        ec.node_ids.push_back(nid);
+        classes.push_back(std::move(ec));
+        for (int a : key.args) {
+            classes[a].parent_node_ids.push_back(nid);
+        }
+        hashcons.emplace(key, cid);
+        next_delta.push_back(nid);
+        return cid;
+    }
+
+    int intern_tree(const IRTree& t) {
+        std::vector<int> cids;
+        cids.reserve(t.ch.size());
+        for (const auto& c : t.ch) {
+            int cc = intern_tree(c);
+            if (cc < 0) return -1;
+            cids.push_back(cc);
+        }
+        return intern(t.op, std::move(cids));
+    }
+
+    bool unite(int a, int b) {
+        a = find(a);
+        b = find(b);
+        if (a == b) return false;
+        if (classes[a].node_ids.size() < classes[b].node_ids.size()) std::swap(a, b);
+        uf[b] = a;
+        classes[b].dead = true;
+        for (int nid : classes[b].node_ids) {
+            classes[a].node_ids.push_back(nid);
+            node_class[nid] = a;
+        }
+        for (int pnid : classes[b].parent_node_ids) {
+            classes[a].parent_node_ids.push_back(pnid);
+        }
+        classes[b].node_ids.clear();
+        classes[b].parent_node_ids.clear();
+        worklist.push_back(a);
+        return true;
+    }
+
+    void rebuild() {
+        while (!worklist.empty()) {
+            std::vector<int> todo = std::move(worklist);
+            worklist.clear();
+            std::unordered_set<int> uniq;
+            for (int c : todo) uniq.insert(find(c));
+            for (int cid : uniq) {
+                if (classes[cid].dead) continue;
+                std::vector<int> pnodes = std::move(classes[cid].parent_node_ids);
+                classes[cid].parent_node_ids.clear();
+                std::unordered_set<int> seen_pn;
+                for (int pnid : pnodes) {
+                    if (!seen_pn.insert(pnid).second) continue;
+                    ENode& en = nodes[pnid];
+                    hashcons.erase(en);
+                    bool changed = false;
+                    for (int& a : en.args) {
+                        int na = find(a);
+                        if (na != a) { a = na; changed = true; }
+                        classes[na].parent_node_ids.push_back(pnid);
+                    }
+                    int target_c = find(node_class[pnid]);
+                    auto it = hashcons.find(en);
+                    if (it != hashcons.end()) {
+                        unite(target_c, it->second);
+                    } else {
+                        hashcons.emplace(en, target_c);
+                        if (changed) next_delta.push_back(pnid);
+                    }
+                }
+                // Deduplicate canonical node_ids within eclass
+                auto& nvec = classes[cid].node_ids;
+                std::sort(nvec.begin(), nvec.end());
+                nvec.erase(std::unique(nvec.begin(), nvec.end()), nvec.end());
+            }
+        }
+    }
+
+    static bool is_pvar(const std::string& op, const IRTree& pat) {
+        return pat.ch.empty() && !op.empty() && op[0] == '?';
+    }
+
+    bool match_node_at(int nid, const IRTree& pat, std::unordered_map<std::string, int>& env) {
+        if (is_pvar(pat.op, pat)) {
+            int cid = find(node_class[nid]);
+            auto it = env.find(pat.op);
+            if (it != env.end()) return it->second == cid;
+            env.emplace(pat.op, cid);
+            return true;
+        }
+        const ENode& en = nodes[nid];
+        if (en.op != pat.op || en.args.size() != pat.ch.size()) return false;
+        for (size_t i = 0; i < pat.ch.size(); ++i) {
+            if (!match_class(en.args[i], pat.ch[i], env)) return false;
+        }
+        return true;
+    }
+
+    bool match_class(int cid, const IRTree& pat, std::unordered_map<std::string, int>& env) {
+        cid = find(cid);
+        if (is_pvar(pat.op, pat)) {
+            auto it = env.find(pat.op);
+            if (it != env.end()) return it->second == cid;
+            env.emplace(pat.op, cid);
+            return true;
+        }
+        for (int nid : classes[cid].node_ids) {
+            std::unordered_map<std::string, int> snap = env;
+            if (match_node_at(nid, pat, snap)) {
+                env = std::move(snap);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int instantiate(const IRTree& rhs, const std::unordered_map<std::string, int>& env) {
+        if (is_pvar(rhs.op, rhs)) {
+            auto it = env.find(rhs.op);
+            return (it != env.end()) ? find(it->second) : -1;
+        }
+        std::vector<int> cids;
+        cids.reserve(rhs.ch.size());
+        for (const auto& c : rhs.ch) {
+            int cc = instantiate(c, env);
+            if (cc < 0) return -1;
+            cids.push_back(cc);
+        }
+        return intern(rhs.op, std::move(cids));
+    }
+
+    IRTree extract_best(int root_cid, int& out_cost) {
+        int n_cls = static_cast<int>(classes.size());
+        std::vector<int> cost(n_cls, 1 << 28);
+        std::vector<int> best_nid(n_cls, -1);
+        bool changed = true;
+        for (int round = 0; round < n_cls + 2 && changed; ++round) {
+            changed = false;
+            for (int c = 0; c < n_cls; ++c) {
+                if (classes[c].dead || find(c) != c) continue;
+                for (int nid : classes[c].node_ids) {
+                    const ENode& en = nodes[nid];
+                    long long cur = 1;
+                    bool ok = true;
+                    for (int a : en.args) {
+                        int ra = find(a);
+                        if (cost[ra] >= (1 << 27)) { ok = false; break; }
+                        cur += cost[ra];
+                    }
+                    if (ok && cur < cost[c]) {
+                        cost[c] = static_cast<int>(cur);
+                        best_nid[c] = nid;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        int rroot = find(root_cid);
+        out_cost = (best_nid[rroot] >= 0) ? cost[rroot] : 0;
+        std::unordered_set<int> visiting;
+        std::function<IRTree(int)> build = [&](int cid) -> IRTree {
+            cid = find(cid);
+            int bn = best_nid[cid];
+            if (bn < 0 || !visiting.insert(cid).second) return IRTree{"Const:0", {}};
+            const ENode& en = nodes[bn];
+            IRTree out{en.op, {}};
+            out.ch.reserve(en.args.size());
+            for (int a : en.args) out.ch.push_back(build(a));
+            visiting.erase(cid);
+            return out;
+        };
+        return build(rroot);
+    }
+};
+
+struct EGraphRule {
+    IRTree lhs;
+    IRTree rhs;
+};
+
+static std::vector<EGraphRule> default_egraph_rules() {
+    static const char* kRules[][2] = {
+        {"Add(?x,?y)", "Add(?y,?x)"},
+        {"Mult(?x,?y)", "Mult(?y,?x)"},
+        {"BitAnd(?x,?y)", "BitAnd(?y,?x)"},
+        {"BitOr(?x,?y)", "BitOr(?y,?x)"},
+        {"BitXor(?x,?y)", "BitXor(?y,?x)"},
+        {"Add(?x,Const:0)", "?x"},
+        {"Mult(?x,Const:1)", "?x"},
+        {"Mult(?x,Const:0)", "Const:0"},
+        {"Sub(?x,Const:0)", "?x"},
+        {"Sub(?x,?x)", "Const:0"},
+        {"BitXor(?x,?x)", "Const:0"},
+        {"BitAnd(?x,?x)", "?x"},
+        {"BitOr(?x,?x)", "?x"},
+        {"Mult(?x,Const:2)", "Add(?x,?x)"},
+        {"Add(?x,?x)", "Mult(?x,Const:2)"},
+        {"Add(Add(?x,?y),?z)", "Add(?x,Add(?y,?z))"},
+        {"Mult(Mult(?x,?y),?z)", "Mult(?x,Mult(?y,?z))"},
+        {"Add(Mult(?x,?y),Mult(?x,?z))", "Mult(?x,Add(?y,?z))"},
+        {"Mult(?x,Add(?y,?z))", "Add(Mult(?x,?y),Mult(?x,?z))"},
+        {"Not(Not(?x))", "?x"},
+        {"Neg(Neg(?x))", "?x"},
+    };
+    std::vector<EGraphRule> out;
+    for (const auto& pair : kRules) {
+        size_t p1 = 0, p2 = 0;
+        out.push_back({parse_ir(pair[0], p1), parse_ir(pair[1], p2)});
+    }
+    return out;
+}
+
+static std::string run_delta_egraph_saturate(const std::string& payload, int max_iters, int max_nodes) {
+    // Line 0: expr_a
+    // Line 1: optional expr_b (empty if none)
+    // Line >=2: optional extra rules `lhs => rhs`
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        lines.push_back(payload.substr(pos, nl - pos));
+        pos = nl + 1;
+        if (nl == payload.size()) break;
+    }
+    if (lines.empty() || lines[0].empty()) {
+        return "{\"canonical\":\"\",\"equivalent\":false,\"epochs\":0,\"nodes\":0,\"eclasses\":0,\"delta_nodes_checked\":0,\"saturated\":true}";
+    }
+    size_t pa = 0;
+    IRTree ta = parse_ir(lines[0], pa);
+    int cost_before = ir_size(ta);
+    bool has_b = (lines.size() >= 2 && !lines[1].empty());
+    IRTree tb;
+    if (has_b) {
+        size_t pb = 0;
+        tb = parse_ir(lines[1], pb);
+    }
+    std::vector<EGraphRule> rules = default_egraph_rules();
+    for (size_t i = 2; i < lines.size(); ++i) {
+        auto arrow = lines[i].find("=>");
+        if (arrow != std::string::npos) {
+            std::string lhs_s = lines[i].substr(0, arrow);
+            std::string rhs_s = lines[i].substr(arrow + 2);
+            size_t p1 = 0, p2 = 0;
+            rules.push_back({parse_ir(lhs_s, p1), parse_ir(rhs_s, p2)});
+        }
+    }
+
+    DeltaEGraph eg;
+    eg.max_nodes_cap = std::max(64, max_nodes);
+    int cid_a = eg.intern_tree(ta);
+    int cid_b = has_b ? eg.intern_tree(tb) : -1;
+    eg.curr_delta = std::move(eg.next_delta);
+    eg.next_delta.clear();
+
+    // Index rules by root op for O(1) delta dispatch
+    std::unordered_map<std::string, std::vector<size_t>> rules_by_op;
+    std::vector<size_t> wildcard_rules;
+    for (size_t i = 0; i < rules.size(); ++i) {
+        if (DeltaEGraph::is_pvar(rules[i].lhs.op, rules[i].lhs)) wildcard_rules.push_back(i);
+        else rules_by_op[rules[i].lhs.op].push_back(i);
+    }
+
+    int epochs = 0;
+    long long delta_checked = 0;
+    bool saturated = false;
+    for (int ep = 0; ep < std::max(1, max_iters); ++ep) {
+        if (eg.curr_delta.empty()) { saturated = true; break; }
+        epochs++;
+        std::vector<std::pair<int, int>> pending_unions;
+        std::unordered_set<int> seen_delta_nids;
+        for (int nid : eg.curr_delta) {
+            if (!seen_delta_nids.insert(nid).second) continue;
+            delta_checked++;
+            const std::string& op = eg.nodes[nid].op;
+            auto rit = rules_by_op.find(op);
+            if (rit != rules_by_op.end()) {
+                for (size_t ridx : rit->second) {
+                    std::unordered_map<std::string, int> env;
+                    if (eg.match_node_at(nid, rules[ridx].lhs, env)) {
+                        int rhs_cid = eg.instantiate(rules[ridx].rhs, env);
+                        if (rhs_cid >= 0) pending_unions.emplace_back(eg.find(eg.node_class[nid]), rhs_cid);
+                    }
+                }
+            }
+            for (size_t ridx : wildcard_rules) {
+                std::unordered_map<std::string, int> env;
+                if (eg.match_node_at(nid, rules[ridx].lhs, env)) {
+                    int rhs_cid = eg.instantiate(rules[ridx].rhs, env);
+                    if (rhs_cid >= 0) pending_unions.emplace_back(eg.find(eg.node_class[nid]), rhs_cid);
+                }
+            }
+        }
+        bool merged = false;
+        for (const auto& uv : pending_unions) {
+            if (eg.unite(uv.first, uv.second)) merged = true;
+        }
+        if (merged) eg.rebuild();
+        eg.curr_delta = std::move(eg.next_delta);
+        eg.next_delta.clear();
+        if (eg.curr_delta.empty() && !merged) { saturated = true; break; }
+        if (static_cast<int>(eg.nodes.size()) >= eg.max_nodes_cap) break;
+    }
+
+    int cost_after = 0;
+    IRTree best_a = eg.extract_best(cid_a, cost_after);
+    bool equiv = has_b && (cid_a >= 0) && (cid_b >= 0) && (eg.find(cid_a) == eg.find(cid_b));
+    int live_classes = 0;
+    for (int c = 0; c < static_cast<int>(eg.classes.size()); ++c) {
+        if (!eg.classes[c].dead && eg.find(c) == c) live_classes++;
+    }
+    std::ostringstream os;
+    os << "{\"canonical\":\"" << json_escape(ir_str(best_a))
+       << "\",\"equivalent\":" << (equiv ? "true" : "false")
+       << ",\"epochs\":" << epochs
+       << ",\"nodes\":" << eg.nodes.size()
+       << ",\"eclasses\":" << live_classes
+       << ",\"delta_nodes_checked\":" << delta_checked
+       << ",\"saturated\":" << (saturated ? "true" : "false")
+       << ",\"cost_before\":" << cost_before
+       << ",\"cost_after\":" << cost_after
+       << "}";
+    return os.str();
+}
+
+// ============================================================================
+// 5. Ruler-Style `cvec` Rewrite Rule Inference on DeltaEGraph (`0` weights)
+//    - Enumerates bounded domain terms + any user-supplied IR expressions
+//    - Saturates under existing rules to collapse already-derivable equalities
+//    - Groups distinct e-classes with matching 16-pt characteristic vectors
+//    - Validates candidate `(lhs, rhs)` on 32 independent counterexample tuples
+//    - Greedily admits minimal orthogonal rules, re-saturating after each admit
+// ============================================================================
+static void collect_ir_vars(const IRTree& t, std::vector<std::string>& vars) {
+    if (t.op.rfind("Var:", 0) == 0) {
+        if (std::find(vars.begin(), vars.end(), t.op) == vars.end()) vars.push_back(t.op);
+        return;
+    }
+    for (const auto& c : t.ch) collect_ir_vars(c, vars);
+}
+
+static IRTree rename_vars_to_pvars(const IRTree& t) {
+    IRTree out;
+    if (t.op.rfind("Var:", 0) == 0) {
+        out.op = "?" + t.op.substr(4);
+        return out;
+    }
+    out.op = t.op;
+    out.ch.reserve(t.ch.size());
+    for (const auto& c : t.ch) out.ch.push_back(rename_vars_to_pvars(c));
+    return out;
+}
+
+static bool eval_ir_int64(const IRTree& t, const std::unordered_map<std::string, int64_t>& env, int64_t& val_out) {
+    if (t.op.rfind("Const:", 0) == 0) {
+        const std::string s = t.op.substr(6);
+        char* endp = nullptr;
+        long long v = std::strtoll(s.c_str(), &endp, 10);
+        if (endp == s.c_str() || *endp != '\0') return false;
+        val_out = static_cast<int64_t>(v);
+        return true;
+    }
+    if (t.op.rfind("Var:", 0) == 0) {
+        auto it = env.find(t.op);
+        if (it == env.end()) return false;
+        val_out = it->second;
+        return true;
+    }
+    if ((t.op == "Neg" || t.op == "USub") && t.ch.size() == 1) {
+        int64_t a = 0;
+        if (!eval_ir_int64(t.ch[0], env, a)) return false;
+        val_out = -a;
+        return true;
+    }
+    if ((t.op == "Abs" || t.op == "Call:abs") && t.ch.size() == 1) {
+        int64_t a = 0;
+        if (!eval_ir_int64(t.ch[0], env, a)) return false;
+        val_out = (a < 0) ? -a : a;
+        return true;
+    }
+    if (t.ch.size() == 2) {
+        int64_t a = 0, b = 0;
+        if (!eval_ir_int64(t.ch[0], env, a) || !eval_ir_int64(t.ch[1], env, b)) return false;
+        if (t.op == "Add") { val_out = a + b; return true; }
+        if (t.op == "Sub") { val_out = a - b; return true; }
+        if (t.op == "Mult") { val_out = a * b; return true; }
+        if (t.op == "Min") { val_out = std::min(a, b); return true; }
+        if (t.op == "Max") { val_out = std::max(a, b); return true; }
+    }
+    return false;
+}
+
+static std::string run_ruler_infer_rules(const std::string& payload, int max_depth, int max_rules) {
+    // Payload lines: optional extra IRTree expressions, or `RULE:lhs => rhs` seed rules
+    std::vector<IRTree> extra_trees;
+    std::vector<EGraphRule> seed_rules = default_egraph_rules();
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string line = payload.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty()) {
+            if (line.rfind("RULE:", 0) == 0) {
+                std::string body = line.substr(5);
+                auto arrow = body.find("=>");
+                if (arrow != std::string::npos) {
+                    size_t p1 = 0, p2 = 0;
+                    seed_rules.push_back({parse_ir(body.substr(0, arrow), p1), parse_ir(body.substr(arrow + 2), p2)});
+                }
+            } else {
+                size_t p = 0;
+                extra_trees.push_back(parse_ir(line, p));
+            }
+        }
+        if (nl == payload.size()) break;
+    }
+
+    // Build bounded algebraic term pool up to `max_depth`
+    std::vector<IRTree> pool;
+    std::unordered_set<std::string> seen_str;
+    auto push_term = [&](const IRTree& t) {
+        std::string s = ir_str(t);
+        if (seen_str.insert(s).second) pool.push_back(t);
+    };
+    const std::vector<std::string> base_atoms = {"Const:0", "Const:1", "Const:2", "Var:x", "Var:y"};
+    for (const auto& a : base_atoms) push_term(IRTree{a, {}});
+    for (const auto& et : extra_trees) push_term(et);
+
+    const int depth_cap = std::max(1, std::min(max_depth, 2));
+    for (int d = 0; d < depth_cap; ++d) {
+        size_t cur_n = pool.size();
+        if (cur_n > 180) break;
+        for (size_t i = 0; i < cur_n && pool.size() < 420; ++i) {
+            if (ir_size(pool[i]) <= 3) {
+                push_term(IRTree{"Neg", {pool[i]}});
+                push_term(IRTree{"Abs", {pool[i]}});
+            }
+            for (size_t j = 0; j < cur_n && pool.size() < 420; ++j) {
+                if (ir_size(pool[i]) + ir_size(pool[j]) > 5) continue;
+                push_term(IRTree{"Add", {pool[i], pool[j]}});
+                push_term(IRTree{"Sub", {pool[i], pool[j]}});
+                push_term(IRTree{"Mult", {pool[i], pool[j]}});
+                push_term(IRTree{"Min", {pool[i], pool[j]}});
+                push_term(IRTree{"Max", {pool[i], pool[j]}});
+            }
+        }
+    }
+
+    // 16-pt characteristic vector (cvec) + 32-pt independent validation set
+    static const int64_t kCvecPts[16][3] = {
+        {0,0,0}, {1,0,1}, {0,1,2}, {1,1,1}, {-1,2,3}, {2,-3,5}, {-2,-2,4}, {3,5,-1},
+        {7,-4,2}, {-5,6,0}, {4,4,-3}, {-1,-1,-1}, {11,3,7}, {-8,9,2}, {6,-7,13}, {0,-5,8}
+    };
+    static const int64_t kValPts[32][3] = {
+        {2,3,4}, {-3,7,-2}, {13,-11,5}, {0,9,-4}, {-9,0,6}, {17,19,-7}, {-13,-17,3}, {23,-5,11},
+        {1,-1,0}, {-1,1,2}, {5,5,5}, {-6,6,-6}, {10,20,30}, {-15,8,4}, {9,-9,9}, {31,-29,17},
+        {4,-1,8}, {-7,-3,12}, {14,2,-9}, {0,0,-7}, {8,0,0}, {0,-8,0}, {12,-12,1}, {-4,16,3},
+        {21,11,-5}, {-19,5,13}, {3,17,-11}, {-2,25,6}, {15,-14,7}, {-10,-20,9}, {27,4,-8}, {-23,19,2}
+    };
+
+    std::vector<std::string> all_vars;
+    for (const auto& t : pool) collect_ir_vars(t, all_vars);
+
+    auto make_env = [&](const int64_t pt[3]) {
+        std::unordered_map<std::string, int64_t> env;
+        for (size_t k = 0; k < all_vars.size(); ++k) {
+            int64_t v = pt[k % 3] + static_cast<int64_t>(k / 3) * 3;
+            env[all_vars[k]] = v;
+        }
+        return env;
+    };
+
+    // Compute cvecs and group by exact fingerprint
+    struct TermEntry {
+        IRTree tree;
+        std::string cvec_key;
+        int size;
+        int n_vars;
+        int cid;
+    };
+    std::vector<TermEntry> entries;
+    DeltaEGraph eg;
+    eg.max_nodes_cap = 8192;
+
+    for (const auto& t : pool) {
+        std::string key;
+        bool ok = true;
+        for (int p = 0; p < 16; ++p) {
+            int64_t v = 0;
+            if (!eval_ir_int64(t, make_env(kCvecPts[p]), v)) { ok = false; break; }
+            key += std::to_string(v);
+            key.push_back(',');
+        }
+        if (!ok) continue;
+        int cid = eg.intern_tree(t);
+        if (cid < 0) continue;
+        std::vector<std::string> tv;
+        collect_ir_vars(t, tv);
+        entries.push_back({t, std::move(key), ir_size(t), static_cast<int>(tv.size()), cid});
+    }
+
+    auto saturate_rules = [&](const std::vector<EGraphRule>& rset, int iters) {
+        std::unordered_map<std::string, std::vector<size_t>> by_op;
+        std::vector<size_t> wcards;
+        for (size_t i = 0; i < rset.size(); ++i) {
+            if (DeltaEGraph::is_pvar(rset[i].lhs.op, rset[i].lhs)) wcards.push_back(i);
+            else by_op[rset[i].lhs.op].push_back(i);
+        }
+        for (int ep = 0; ep < iters; ++ep) {
+            std::vector<std::pair<int, int>> unions;
+            int n_cur = static_cast<int>(eg.nodes.size());
+            for (int nid = 0; nid < n_cur; ++nid) {
+                auto it = by_op.find(eg.nodes[nid].op);
+                if (it != by_op.end()) {
+                    for (size_t ri : it->second) {
+                        std::unordered_map<std::string, int> env;
+                        if (eg.match_node_at(nid, rset[ri].lhs, env)) {
+                            int rc = eg.instantiate(rset[ri].rhs, env);
+                            if (rc >= 0) unions.emplace_back(eg.find(eg.node_class[nid]), rc);
+                        }
+                    }
+                }
+                for (size_t ri : wcards) {
+                    std::unordered_map<std::string, int> env;
+                    if (eg.match_node_at(nid, rset[ri].lhs, env)) {
+                        int rc = eg.instantiate(rset[ri].rhs, env);
+                        if (rc >= 0) unions.emplace_back(eg.find(eg.node_class[nid]), rc);
+                    }
+                }
+            }
+            bool m = false;
+            for (const auto& uv : unions) if (eg.unite(uv.first, uv.second)) m = true;
+            if (m) eg.rebuild();
+            else break;
+            if (static_cast<int>(eg.nodes.size()) >= eg.max_nodes_cap) break;
+        }
+    };
+
+    saturate_rules(seed_rules, 4);
+
+    std::unordered_map<std::string, std::vector<size_t>> buckets;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        buckets[entries[i].cvec_key].push_back(i);
+    }
+
+    struct CandRule {
+        size_t lhs_idx;
+        size_t rhs_idx;
+        int total_cost;
+        int cost_delta;
+    };
+    std::vector<CandRule> cands;
+    for (const auto& kv : buckets) {
+        const auto& idxs = kv.second;
+        if (idxs.size() < 2) continue;
+        // Pick smallest term as canonical RHS target and pair larger distinct-eclass terms as LHS
+        size_t best_rhs = idxs[0];
+        for (size_t idx : idxs) {
+            if (entries[idx].size < entries[best_rhs].size) best_rhs = idx;
+        }
+        for (size_t idx : idxs) {
+            if (idx == best_rhs) continue;
+            if (entries[idx].n_vars == 0 && entries[best_rhs].n_vars == 0) continue; // skip trivial constant-only folding
+            if (eg.find(entries[idx].cid) == eg.find(entries[best_rhs].cid)) continue;
+            // Verify on independent 32-pt counterexample probe set
+            bool valid = true;
+            for (int p = 0; p < 32; ++p) {
+                auto env = make_env(kValPts[p]);
+                int64_t va = 0, vb = 0;
+                if (!eval_ir_int64(entries[idx].tree, env, va) || !eval_ir_int64(entries[best_rhs].tree, env, vb) || va != vb) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                cands.push_back({idx, best_rhs, entries[idx].size + entries[best_rhs].size, entries[idx].size - entries[best_rhs].size});
+            }
+        }
+    }
+
+    std::sort(cands.begin(), cands.end(), [&](const CandRule& a, const CandRule& b) {
+        if (a.total_cost != b.total_cost) return a.total_cost < b.total_cost;
+        if (entries[a.lhs_idx].n_vars != entries[b.lhs_idx].n_vars)
+            return entries[a.lhs_idx].n_vars > entries[b.lhs_idx].n_vars;
+        return a.cost_delta > b.cost_delta;
+    });
+
+    struct OutRule { std::string lhs; std::string rhs; int cost_delta; };
+    std::vector<OutRule> admitted;
+    std::vector<EGraphRule> active_rules = seed_rules;
+    for (const auto& cr : cands) {
+        if (static_cast<int>(admitted.size()) >= std::max(1, max_rules)) break;
+        if (eg.find(entries[cr.lhs_idx].cid) == eg.find(entries[cr.rhs_idx].cid)) continue;
+        IRTree pl = rename_vars_to_pvars(entries[cr.lhs_idx].tree);
+        IRTree pr = rename_vars_to_pvars(entries[cr.rhs_idx].tree);
+        admitted.push_back({ir_str(pl), ir_str(pr), cr.cost_delta});
+        active_rules.push_back({pl, pr});
+        saturate_rules(active_rules, 2);
+    }
+
+    int live_classes = 0;
+    for (int c = 0; c < static_cast<int>(eg.classes.size()); ++c) {
+        if (!eg.classes[c].dead && eg.find(c) == c) live_classes++;
+    }
+
+    std::ostringstream os;
+    os << "{\"terms_enumerated\":" << entries.size()
+       << ",\"eclasses\":" << live_classes
+       << ",\"rules_inferred\":" << admitted.size()
+       << ",\"rules\":[";
+    for (size_t i = 0; i < admitted.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"lhs\":\"" << json_escape(admitted[i].lhs)
+           << "\",\"rhs\":\"" << json_escape(admitted[i].rhs)
+           << "\",\"rule\":\"" << json_escape(admitted[i].lhs + " => " + admitted[i].rhs)
+           << "\",\"cost_delta\":" << admitted[i].cost_delta << "}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+thread_local std::string g_last_result;
+
+}  // namespace
+
+extern "C" {
+
+const char* cpp_ppr_retrieve(const char* payload, int limit, double alpha, int iters) {
+    if (!payload) return "{\"hits\":[],\"seed_entities\":[]}";
+    g_last_result = run_bipartite_ppr(std::string(payload), limit, alpha, iters);
+    return g_last_result.c_str();
+}
+
+const char* cpp_plotkin_lgg(const char* expr_a, const char* expr_b) {
+    if (!expr_a || !expr_b) return "{\"pattern\":\"?h0\"}";
+    g_last_result = run_plotkin_lgg_pair(std::string(expr_a), std::string(expr_b));
+    return g_last_result.c_str();
+}
+
+const char* cpp_egraph_canon(const char* expr) {
+    if (!expr) return "";
+    size_t p = 0;
+    g_last_result = ir_str(egraph_canon(parse_ir(std::string(expr), p)));
+    return g_last_result.c_str();
+}
+
+const char* cpp_git_ast_congruence(const char* payload) {
+    if (!payload) return "{\"hunk_count\":0,\"congruence_class_count\":0,\"classes\":[]}";
+    g_last_result = run_git_ast_congruence(std::string(payload));
+    return g_last_result.c_str();
+}
+
+const char* cpp_estitch_compress_batch(const char* payload, int min_savings) {
+    if (!payload) return "{\"expr_count\":0,\"nodes_before\":0,\"nodes_after\":0,\"mdl_ratio\":1.0,\"abstractions\":[]}";
+    g_last_result = run_estitch_compress_batch(std::string(payload), min_savings);
+    return g_last_result.c_str();
+}
+
+const char* cpp_delta_egraph_saturate(const char* payload, int max_iters, int max_nodes) {
+    if (!payload) return "{\"canonical\":\"\",\"equivalent\":false,\"epochs\":0,\"nodes\":0,\"eclasses\":0,\"delta_nodes_checked\":0,\"saturated\":true}";
+    g_last_result = run_delta_egraph_saturate(std::string(payload), max_iters, max_nodes);
+    return g_last_result.c_str();
+}
+
+const char* cpp_ruler_infer_rules(const char* payload, int max_depth, int max_rules) {
+    g_last_result = run_ruler_infer_rules(payload ? std::string(payload) : std::string(), max_depth, max_rules);
+    return g_last_result.c_str();
+}
+
+}

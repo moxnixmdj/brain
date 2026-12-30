@@ -1,0 +1,704 @@
+#!/usr/bin/env python3
+"""Iter AD Slice 3: Non-AX Visual Widget Segmentation, CoAct-1 Code-First CUA + StepLearn,
+and External JIT Knowledge Pack + Zero-Mem PPR Retrieval (`0` weights).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+
+def segment_ui_widgets_2d(
+    canvas_2d: Sequence[Sequence[Any]],
+    *,
+    min_w: int = 2,
+    min_h: int = 2,
+    bg: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Deterministic 2D connected-component UI widget / icon extractor (`0` neural weights)."""
+    h = len(canvas_2d)
+    w = len(canvas_2d[0]) if h else 0
+    if h == 0 or w == 0:
+        return []
+    if bg is None:
+        counts: Dict[str, int] = {}
+        for r in range(h):
+            for c in range(w):
+                k = str(canvas_2d[r][c])
+                counts[k] = counts.get(k, 0) + 1
+        bg_key = max(counts.items(), key=lambda kv: kv[1])[0]
+    else:
+        bg_key = str(bg)
+
+    vis = [[False] * w for _ in range(h)]
+    widgets: List[Dict[str, Any]] = []
+    for sr in range(h):
+        for sc in range(w):
+            if vis[sr][sc] or str(canvas_2d[sr][sc]) == bg_key:
+                continue
+            stack = [(sr, sc)]
+            vis[sr][sc] = True
+            cells: List[Tuple[int, int]] = []
+            r0 = r1 = sr
+            c0 = c1 = sc
+            while stack:
+                r, c = stack.pop()
+                cells.append((r, c))
+                if r < r0: r0 = r
+                if r > r1: r1 = r
+                if c < c0: c0 = c
+                if c > c1: c1 = c
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and str(canvas_2d[nr][nc]) != bg_key:
+                            vis[nr][nc] = True
+                            stack.append((nr, nc))
+            bw = c1 - c0 + 1
+            bh = r1 - r0 + 1
+            if bw < min_w or bh < min_h:
+                continue
+            crop = [[canvas_2d[rr][cc] for cc in range(c0, c1 + 1)] for rr in range(r0, r1 + 1)]
+            widgets.append({
+                "bbox": [c0, r0, c1 + 1, r1 + 1],
+                "centroid": [round((c0 + c1 + 1) * 0.5, 2), round((r0 + r1 + 1) * 0.5, 2)],
+                "width": bw,
+                "height": bh,
+                "area": len(cells),
+                "crop": crop,
+            })
+    widgets.sort(key=lambda x: (x["bbox"][1], x["bbox"][0]))
+    return widgets
+
+
+def ground_non_ax_canvas_step(
+    core: Any,
+    instruction: str,
+    canvas_2d: Sequence[Sequence[Any]],
+    *,
+    atlas: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
+    ocr_tokens: Sequence[Mapping[str, Any]] = (),
+    screenshot_bytes: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Ground a GUI instruction directly onto segmented 2D widgets using icon atlas + OCR + screenshot OCR (`0` weights)."""
+    toks = list(ocr_tokens)
+    if screenshot_bytes and not toks:
+        try:
+            from canonical.runtime.osworld_v21_positioned_ocr_observer_v1 import observe_screenshot
+            obs = observe_screenshot(screenshot_bytes)
+            for it in obs.get("text_items") or ():
+                if isinstance(it, Mapping):
+                    toks.append({
+                        "text": it.get("text", ""),
+                        "left": it.get("left", it.get("x", 0)),
+                        "top": it.get("top", it.get("y", 0)),
+                        "width": it.get("width", it.get("w", 10)),
+                        "height": it.get("height", it.get("h", 10)),
+                    })
+        except Exception:
+            pass
+    widgets = segment_ui_widgets_2d(canvas_2d)
+    q_toks = {
+        t for t in re.findall(r"[a-z0-9_]+", str(instruction or "").lower())
+        if t not in {"click", "press", "open", "select", "tap", "the", "a", "an", "on", "icon", "button"}
+    }
+    best: Optional[Dict[str, Any]] = None
+    best_sc = -1.0
+    for idx, wd in enumerate(widgets):
+        bx0, by0, bx1, by1 = wd["bbox"]
+        sc = 0.0
+        matched_icon = None
+        if atlas:
+            m = core.match_ui_icon_atlas(wd["crop"], atlas)
+            if m.get("matched") and m.get("icon"):
+                matched_icon = str(m["icon"])
+                itoks = set(re.findall(r"[a-z0-9_]+", matched_icon.lower().replace("-", "_")))
+                if q_toks & itoks:
+                    sc += 2.0 * float(m.get("score", 0.7))
+                elif not q_toks:
+                    sc += float(m.get("score", 0.7))
+        for tk in toks:
+            tx = float(tk.get("left", tk.get("x", 0))) + float(tk.get("width", tk.get("w", 0))) * 0.5
+            ty = float(tk.get("top", tk.get("y", 0))) + float(tk.get("height", tk.get("h", 0))) * 0.5
+            if bx0 <= tx <= bx1 and by0 <= ty <= by1:
+                ttoks = set(re.findall(r"[a-z0-9_]+", str(tk.get("text") or "").lower()))
+                ov = len(q_toks & ttoks)
+                if ov > 0:
+                    sc += 1.5 * ov
+        if sc > best_sc:
+            best_sc = sc
+            best = {
+                "widget_idx": idx,
+                "bbox": wd["bbox"],
+                "centroid": wd["centroid"],
+                "x": wd["centroid"][0],
+                "y": wd["centroid"][1],
+                "icon": matched_icon,
+                "score": round(sc, 4),
+            }
+    if (best is None or best_sc <= 0.0) and widgets and not atlas and not toks:
+        salient_idx, salient_wd = max(enumerate(widgets), key=lambda kv: (kv[1]["area"], -kv[0]))
+        return {
+            "grounded": True,
+            "mode": "canvas_layout_fallback",
+            "widget_count": len(widgets),
+            "target": {
+                "widget_idx": salient_idx,
+                "bbox": salient_wd["bbox"],
+                "centroid": salient_wd["centroid"],
+                "x": salient_wd["centroid"][0],
+                "y": salient_wd["centroid"][1],
+                "area": salient_wd["area"],
+                "score": 0.5,
+            },
+            "weights": 0,
+        }
+    return {
+        "grounded": best is not None and best_sc > 0.0,
+        "mode": "non_ax_widget_segment" if (best is not None and best_sc > 0.0) else "non_ax_unmatched",
+        "widget_count": len(widgets),
+        "target": best if (best is not None and best_sc > 0.0) else None,
+        "weights": 0,
+    }
+
+
+def execute_cua_coact_steplearn(
+    core: Any,
+    goal: str,
+    actions: Sequence[Mapping[str, Any]],
+    a11y_nodes_seq: Sequence[Sequence[Mapping[str, Any]]] = (),
+    *,
+    canvas_seq: Sequence[Sequence[Sequence[Any]]] = (),
+    atlas: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
+    ocr_tokens_seq: Sequence[Sequence[Mapping[str, Any]]] = (),
+    episode_id: str = "cua_ep",
+    prefer_code_first: bool = True,
+) -> Dict[str, Any]:
+    """`CoAct-1` code-first + `StepLearn` (`R_t`) + Non-AX Widget Grounder (`0` weights)."""
+    kb = getattr(core, "world_kb", None)
+    if kb is None:
+        from canonical.runtime._zw_world_kb import get_default_world_kb
+        kb = get_default_world_kb()
+        core.world_kb = kb
+
+    # 1. CoAct-1 Code-First Routing: programmatic shell/script route when no GUI click is strictly needed
+    low = str(goal or "").lower()
+    if prefer_code_first and not actions and any(k in low for k in ("chmod", "python", "mkdir", "grep", "curl", "pytest", "bash", "file", "json", "csv")):
+        from canonical.runtime._zw_repograph_and_jit_kb_v1 import compile_tura_command_dag
+
+        dag = compile_tura_command_dag(goal)
+        if dag.get("nodes") or dag.get("steps") or dag.get("commands"):
+            hyp = kb.steplearn_record_runtime(episode_id, f"cua:{low[:60]}", "coact_code_first", "dag_compiled")
+            return {
+                "ok": True,
+                "mode": "coact_code_first",
+                "dag": dag,
+                "steplearn_hypothesis": hyp,
+                "executed": int(dag.get("step_count") or len(dag.get("nodes") or ())),
+                "weights": 0,
+            }
+
+    # 2. GUI execution with hybrid A11y -> Non-AX 2D widget fallback -> StepLearn R_t runtime update
+    steps_out: List[Dict[str, Any]] = []
+    prev_names: set[str] = set()
+    halted_reason: Optional[str] = None
+    for idx, act in enumerate(list(actions)[:64]):
+        instr = str(act.get("instruction") or goal or "")
+        nodes = a11y_nodes_seq[idx] if idx < len(a11y_nodes_seq) else ()
+        ocrs = ocr_tokens_seq[idx] if idx < len(ocr_tokens_seq) else ()
+        canvas = canvas_seq[idx] if idx < len(canvas_seq) else None
+
+        # Check runtime StepLearn R_t hints from earlier steps in this same episode
+        sl_hints = kb.steplearn_query(episode_id, instr, limit=2)
+        g = core.ground_ui_hybrid(
+            instr,
+            nodes,
+            ocr_tokens=ocrs,
+            canvas_2d=canvas,
+            icon_atlas=atlas,
+            expected_bbox=act.get("expected_bbox"),
+            max_layout_shift_px=float(act.get("max_layout_shift_px", 24.0)),
+        )
+        if not g.get("grounded") and g.get("mode") != "stale_layout_rejected" and canvas is not None:
+            g_vis = ground_non_ax_canvas_step(core, instr, canvas, atlas=atlas, ocr_tokens=ocrs)
+            if g_vis.get("grounded"):
+                g = g_vis
+
+        cur_names = {
+            str(n.get("name") or n.get("label") or "")
+            for n in nodes
+            if isinstance(n, Mapping) and str(n.get("name") or n.get("label") or "").strip()
+        }
+        added = sorted(cur_names - prev_names) if idx > 0 else sorted(cur_names)
+        removed = sorted(prev_names - cur_names) if idx > 0 else []
+        prev_names = cur_names
+
+        if g.get("grounded"):
+            kb.steplearn_record_runtime(
+                episode_id,
+                f"ui:{instr[:60]}",
+                str(g.get("mode") or "ui_act"),
+                "grounded_ok",
+                payload={"target": g.get("target")},
+            )
+        else:
+            kb.record_negative_attempt(f"ui:{instr[:60]}", str(g.get("mode") or "failed"), reason="GROUNDING_FAILED")
+            halted_reason = str(g.get("mode") or "ungrounded")
+
+        steps_out.append({
+            "step": idx,
+            "grounded": bool(g.get("grounded")),
+            "mode": g.get("mode"),
+            "target": g.get("target"),
+            "ax_added": added,
+            "ax_removed": removed,
+            "steplearn_hints_used": len(sl_hints),
+        })
+        if not g.get("grounded"):
+            break
+
+    return {
+        "ok": halted_reason is None,
+        "mode": "coact_gui_steplearn",
+        "executed": len(steps_out),
+        "halted_reason": halted_reason,
+        "steps": steps_out,
+        "weights": 0,
+    }
+
+
+def solve_knowledge_query_ppr_jit(
+    core: Any,
+    query: str,
+    *,
+    extra_packs: Sequence[Union[str, Path]] = (),
+    extra_docs: Sequence[Mapping[str, Any]] = (),
+    limit: int = 5,
+) -> Dict[str, Any]:
+    """Mount external JIT packs + Zero-Mem PPR + EverMemOS sufficiency check + ReMeFS demand-driven JIT (`0` weights)."""
+    import importlib.util as _ilu_kb
+    from canonical.runtime._zw_world_kb import mount_kb_pack, solve_science_prose
+
+    core.auto_mount_zero_weight_knowledge(".")
+    kb = core.world_kb
+    mounted_records = 0
+    for kp in extra_packs:
+        p = Path(kp)
+        if p.is_file():
+            mounted_records += int(mount_kb_pack(p, kb=kb))
+
+    pack_hits = kb.query_kb_pack_fts(query, limit=max(5, int(limit)))
+    docs_to_index: List[Dict[str, Any]] = [
+        {"id": f"pack:{h.get('domain')}:{h.get('title')}", "title": str(h.get("title") or ""), "text": str(h.get("body") or ""), "meta": {"source": "kb_pack", "domain": h.get("domain", "")}}
+        for h in pack_hits
+    ]
+    for i, d in enumerate(extra_docs):
+        docs_to_index.append({
+            "id": str(d.get("id") or f"ext_{i}"),
+            "title": str(d.get("title") or f"ext_{i}"),
+            "text": str(d.get("text") or d.get("body") or ""),
+            "meta": dict(d.get("meta") or {"source": "external_jit"}),
+        })
+    if docs_to_index:
+        kb.zero_mem_index_docs(docs_to_index)
+
+    stop_toks = {
+        "what", "which", "who", "where", "when", "why", "how", "is", "are", "was",
+        "were", "the", "of", "in", "on", "to", "a", "an", "for", "with", "that",
+        "does", "do", "module", "python", "stdlib", "function", "class", "implements",
+        "provides", "explain", "find", "return", "returns", "use", "used", "using",
+        "work", "works", "working",
+    }
+    q_toks = list(dict.fromkeys(
+        t for t in re.findall(r"[a-z0-9_]+", str(query or "").lower())
+        if len(t) >= 3 and t not in stop_toks
+    ))
+    raw_ident_toks = list(dict.fromkeys(
+        t for t in re.findall(r"[A-Za-z0-9_]+", str(query or ""))
+        if len(t) >= 3 and t.lower() not in stop_toks
+    ))
+
+    def _eval_sufficiency(hits: Sequence[Mapping[str, Any]], sci_res: Optional[Mapping[str, Any]]) -> Tuple[bool, List[str]]:
+        if isinstance(sci_res, Mapping) and sci_res.get("solved"):
+            return True, list(q_toks)
+        if not hits or not q_toks:
+            return bool(hits), []
+        best_cov: set[str] = set()
+        for h in list(hits)[:3]:
+            blob = f"{h.get('title', '')} {h.get('text', '')} {' '.join(h.get('matched_entities') or ())}".lower()
+            cov = {qt for qt in q_toks if qt in blob}
+            if len(cov) > len(best_cov):
+                best_cov = cov
+        need = min(len(q_toks), max(1, (len(q_toks) + 1) // 2))
+        if len(q_toks) >= 2:
+            need = max(need, 2)
+        top_id = str(hits[0].get("id") or "")
+        if top_id.startswith("pack:") and len(best_cov) < len(q_toks):
+            return False, sorted(best_cov)
+        return len(best_cov) >= need and float(hits[0].get("ppr_score") or 0.0) > 0.0, sorted(best_cov)
+
+    ppr_res = kb.zero_mem_ppr_retrieve(query, limit=limit)
+    sci = solve_science_prose(query)
+    sufficient, covered_toks = _eval_sufficiency(ppr_res.get("hits", []), sci)
+
+    demand_jit_triggered = False
+    bridge_expanded = False
+    if not sufficient and q_toks:
+        # 1. Auto-compile any named Python modules (including CamelCase -> stdlib lookup),
+        #    CLI tools (`shutil.which`), or workspace `.md` docs on demand
+        import shutil as _sh_kb
+
+        dyn_mods: List[str] = []
+        dyn_clis: List[List[str]] = []
+        dyn_md_recs: List[Dict[str, Any]] = []
+        ws_root = Path(".")
+        dotted_mods = re.findall(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+", str(query or ""))
+        cand_mod_names = list(dict.fromkeys(
+            q_toks[:8]
+            + [re.sub(r"[^a-z0-9_]", "", rt.lower()) for rt in raw_ident_toks[:8]]
+            + [dm.rsplit(".", 1)[0] for dm in dotted_mods[:6]]
+            + dotted_mods[:6]
+        ))
+        zdocs = kb.__dict__.get("_zero_mem_docs", {})
+        for qt in cand_mod_names:
+            if not qt:
+                continue
+            try:
+                if _ilu_kb.find_spec(qt) is not None:
+                    existing_mod = zdocs.get(f"stdlib:{qt}", {})
+                    if "Classes:" not in str(existing_mod.get("text") or "") and qt not in dyn_mods:
+                        dyn_mods.append(qt)
+            except Exception:
+                pass
+            if len(qt) >= 3 and _sh_kb.which(qt) is not None and f"cli:{qt} --help:0" not in zdocs:
+                dyn_clis.append([qt, "--help"])
+        md_pool = list(ws_root.glob("*.md")) + list((ws_root / "canonical").glob("*.md"))
+        for mdf in md_pool[:32]:
+            low_m = mdf.stem.lower()
+            if any(qt in low_m for qt in q_toks[:6]):
+                try:
+                    mtxt = mdf.read_text(encoding="utf-8", errors="ignore").strip()
+                    if mtxt:
+                        dyn_md_recs.append({
+                            "id": f"md_jit:{mdf.name}",
+                            "title": mdf.stem,
+                            "text": mtxt[:3000],
+                            "meta": {"kind": "markdown_jit", "path": str(mdf)},
+                        })
+                except OSError:
+                    pass
+        jit_sources: List[Dict[str, Any]] = []
+        if dyn_mods:
+            jit_sources.append({"kind": "stdlib_modules", "modules": dyn_mods})
+        if dyn_clis:
+            jit_sources.append({"kind": "cli_help", "commands": dyn_clis[:3]})
+        if dyn_md_recs:
+            jit_sources.append({"kind": "records", "docs": dyn_md_recs[:4]})
+        if jit_sources:
+            kb.jit_compile_knowledge_stream(jit_sources, max_docs_per_source=32)
+            demand_jit_triggered = True
+        elif hasattr(kb, "ingest_workspace_and_stdlib_jit"):
+            ws_res = kb.ingest_workspace_and_stdlib_jit(max_repo_files=80)
+            if not ws_res.get("cached"):
+                demand_jit_triggered = True
+
+        # 2. EverMemOS bridge-entity round-2 query expansion
+        bridges: List[str] = []
+        for h in (ppr_res.get("hits") or [])[:2]:
+            for be in (h.get("bridge_entities") or [])[:2]:
+                if str(be) not in q_toks:
+                    bridges.append(str(be))
+        expanded_q = f"{query} {' '.join(bridges[:4])}".strip() if bridges else query
+        bridge_expanded = bool(bridges)
+        ppr_res = kb.zero_mem_ppr_retrieve(expanded_q, limit=limit)
+        sufficient, covered_toks = _eval_sufficiency(ppr_res.get("hits", []), sci)
+
+    return {
+        "query": str(query),
+        "science_solved": sci,
+        "mounted_external_records": mounted_records,
+        "fts_hits": pack_hits,
+        "ppr_hits": ppr_res.get("hits", []),
+        "seed_entities": ppr_res.get("seed_entities", []),
+        "ppr_backend": ppr_res.get("backend", "python_ppr"),
+        "sufficiency": {
+            "sufficient": sufficient,
+            "demand_jit_triggered": demand_jit_triggered,
+            "bridge_expanded": bridge_expanded,
+            "covered_tokens": covered_toks,
+        },
+        "weights": 0,
+    }
+
+
+def probe_arc3_dynamics_o1(
+    step_fn: Any,
+    initial_grid: Sequence[Sequence[int]],
+    actions: Sequence[Any] = ("up", "down", "left", "right"),
+) -> Dict[str, Any]:
+    """`CosmoLang` + `arcpilot`-inspired O(1) active transition prober with `(grid_sig, action)` loop-avoidance (`0` weights)."""
+    def _grid_sig(grid: Sequence[Sequence[int]]) -> Tuple[Tuple[int, ...], ...]:
+        return tuple(tuple(int(v) for v in row) for row in grid)
+
+    def _find_non_bg_centroids(grid: Sequence[Sequence[int]]) -> Dict[int, Tuple[float, float, int]]:
+        counts: Dict[int, int] = {}
+        for row in grid:
+            for v in row:
+                counts[int(v)] = counts.get(int(v), 0) + 1
+        if not counts:
+            return {}
+        bg = max(counts.items(), key=lambda kv: kv[1])[0]
+        sums: Dict[int, List[float]] = {}
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                iv = int(v)
+                if iv == bg:
+                    continue
+                ent = sums.setdefault(iv, [0.0, 0.0, 0])
+                ent[0] += r
+                ent[1] += c
+                ent[2] += 1
+        return {k: (round(v[0] / v[2], 3), round(v[1] / v[2], 3), int(v[2])) for k, v in sums.items()}
+
+    cur_grid = initial_grid
+    base_c = _find_non_bg_centroids(cur_grid)
+    action_effects: Dict[str, Dict[str, Any]] = {}
+    seen_pairs: set[Tuple[Tuple[Tuple[int, ...], ...], str]] = set()
+    noop_pairs_skipped = 0
+    probes = 0
+    for act in actions:
+        pair_key = (_grid_sig(cur_grid), str(act))
+        if pair_key in seen_pairs:
+            noop_pairs_skipped += 1
+            continue
+        seen_pairs.add(pair_key)
+        probes += 1
+        out = step_fn(act)
+        nxt_grid = out[0] if isinstance(out, tuple) else out
+        nxt_c = _find_non_bg_centroids(nxt_grid)
+        deltas: Dict[int, Tuple[float, float]] = {}
+        recolored: List[int] = []
+        for col, (r0, c0, n0) in base_c.items():
+            if col in nxt_c:
+                r1, c1, _ = nxt_c[col]
+                if r1 != r0 or c1 != c0:
+                    deltas[col] = (round(r1 - r0, 3), round(c1 - c0, 3))
+            else:
+                recolored.append(col)
+        action_effects[str(act)] = {
+            "entity_deltas": deltas,
+            "disappeared_colors": recolored,
+            "appeared_colors": sorted(set(nxt_c) - set(base_c)),
+        }
+        cur_grid = nxt_grid
+        base_c = nxt_c
+    return {
+        "probes": probes,
+        "noop_pairs_skipped": noop_pairs_skipped,
+        "action_effects": action_effects,
+        "weights": 0,
+    }
+
+
+def plan_epistemic_world_model(
+    adapter: Any,
+    instruction: str,
+    *,
+    field_values: Optional[Mapping[str, Any]] = None,
+    memory: Optional[Dict[str, Any]] = None,
+    max_steps: int = 32,
+) -> Dict[str, Any]:
+    """Delegate A11y/HTTP world planning to `epistemic_world_model_planner_v1` (`0` weights)."""
+    from canonical.runtime.epistemic_world_model_planner_v1 import solve_with_epistemic_world_model
+
+    out = dict(solve_with_epistemic_world_model(
+        adapter,
+        instruction,
+        field_values=field_values,
+        memory=memory,
+        max_steps=max_steps,
+    ))
+    out["weights"] = 0
+    return out
+
+
+class ArcPilotController:
+    """`Zhiyilang/arcpilot`-style hypothesize -> discriminating probe -> confirm -> exploit controller (`0` weights)."""
+
+    def __init__(
+        self,
+        actions: Sequence[Any] = ("up", "down", "left", "right"),
+        *,
+        total_budget: int = 60,
+        tail_reserve: int = 12,
+        confirm_threshold: int = 2,
+    ) -> None:
+        self.actions = list(actions)
+        self.total_budget = max(1, int(total_budget))
+        self.tail_reserve = max(0, min(self.total_budget - 1, int(tail_reserve)))
+        self.confirm_threshold = max(1, int(confirm_threshold))
+        self.seen_noop_pairs: set[Tuple[Tuple[Tuple[int, ...], ...], str]] = set()
+        self.hypotheses: Dict[str, Dict[str, Any]] = {
+            str(a): {"consistent_hits": 0, "delta": None, "refuted": False, "attempts": 0}
+            for a in self.actions
+        }
+        self.steps_used = 0
+        self.stall_count = 0
+
+    @staticmethod
+    def grid_sig(grid: Sequence[Sequence[int]]) -> Tuple[Tuple[int, ...], ...]:
+        return tuple(tuple(int(v) for v in row) for row in grid)
+
+    @staticmethod
+    def _agent_centroid(grid: Sequence[Sequence[int]], agent_color: Optional[int] = None) -> Optional[Tuple[float, float]]:
+        counts: Dict[int, int] = {}
+        for row in grid:
+            for v in row:
+                iv = int(v)
+                counts[iv] = counts.get(iv, 0) + 1
+        if not counts:
+            return None
+        bg = max(counts.items(), key=lambda kv: kv[1])[0]
+        target = agent_color
+        if target is None:
+            non_bg = [(cnt, col) for col, cnt in counts.items() if col != bg]
+            if not non_bg:
+                return None
+            non_bg.sort()
+            target = non_bg[0][1]
+        pts = [(r, c) for r, row in enumerate(grid) for c, v in enumerate(row) if int(v) == target]
+        if not pts:
+            return None
+        return (sum(r for r, _ in pts) / len(pts), sum(c for _, c in pts) / len(pts))
+
+    def select_action(
+        self,
+        grid: Sequence[Sequence[int]],
+        *,
+        goal_pos: Optional[Tuple[float, float]] = None,
+        agent_color: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        sig = self.grid_sig(grid)
+        remaining = max(0, self.total_budget - self.steps_used)
+        in_tail_reserve = remaining <= self.tail_reserve
+
+        # 1. Test-first: pick an untested or unconfirmed action not in seen_noop_pairs (unless in tail reserve)
+        if not in_tail_reserve and self.stall_count < 3:
+            for a in self.actions:
+                sa = str(a)
+                h = self.hypotheses[sa]
+                if (sig, sa) in self.seen_noop_pairs:
+                    continue
+                if h["consistent_hits"] < self.confirm_threshold and not h["refuted"]:
+                    return {"action": a, "phase": "probe", "remaining_budget": remaining}
+
+        # 2. Exploit confirmed hypotheses (score toward goal_pos when provided)
+        pos = self._agent_centroid(grid, agent_color=agent_color)
+        best_action = None
+        best_score = -1e18
+        for a in self.actions:
+            sa = str(a)
+            if (sig, sa) in self.seen_noop_pairs:
+                continue
+            h = self.hypotheses[sa]
+            if h["delta"] is not None:
+                dr, dc = h["delta"]
+                if goal_pos is not None and pos is not None:
+                    nr, nc = pos[0] + dr, pos[1] + dc
+                    dist = abs(goal_pos[0] - nr) + abs(goal_pos[1] - nc)
+                    sc = -dist + (2.0 if h["consistent_hits"] >= self.confirm_threshold else 0.0)
+                else:
+                    sc = float(h["consistent_hits"])
+                if sc > best_score:
+                    best_score = sc
+                    best_action = a
+        if best_action is not None:
+            return {"action": best_action, "phase": "exploit" if not in_tail_reserve else "tail_exploit", "remaining_budget": remaining}
+
+        # 3. Explore fallback (never repeat known no-op pair if any fresh pair exists)
+        for a in self.actions:
+            if (sig, str(a)) not in self.seen_noop_pairs:
+                return {"action": a, "phase": "explore", "remaining_budget": remaining}
+        return {"action": self.actions[0], "phase": "fallback", "remaining_budget": remaining}
+
+    def observe(
+        self,
+        prev_grid: Sequence[Sequence[int]],
+        action: Any,
+        next_grid: Sequence[Sequence[int]],
+        *,
+        agent_color: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        self.steps_used += 1
+        sa = str(action)
+        sig_prev = self.grid_sig(prev_grid)
+        sig_next = self.grid_sig(next_grid)
+        h = self.hypotheses.setdefault(sa, {"consistent_hits": 0, "delta": None, "refuted": False, "attempts": 0})
+        h["attempts"] += 1
+        if sig_prev == sig_next:
+            self.seen_noop_pairs.add((sig_prev, sa))
+            self.stall_count += 1
+            return {"changed": False, "stall_count": self.stall_count, "hypothesis": dict(h)}
+
+        self.stall_count = 0
+        p0 = self._agent_centroid(prev_grid, agent_color=agent_color)
+        p1 = self._agent_centroid(next_grid, agent_color=agent_color)
+        if p0 is not None and p1 is not None:
+            delta = (round(p1[0] - p0[0], 3), round(p1[1] - p0[1], 3))
+            if h["delta"] is None:
+                h["delta"] = delta
+                h["consistent_hits"] = 1
+            elif h["delta"] == delta:
+                h["consistent_hits"] += 1
+            else:
+                h["delta"] = delta
+                h["consistent_hits"] = 1
+                h["refuted"] = False
+        return {"changed": True, "stall_count": self.stall_count, "hypothesis": dict(h)}
+
+    def run_episode(
+        self,
+        step_fn: Any,
+        initial_grid: Sequence[Sequence[int]],
+        *,
+        goal_pos: Optional[Tuple[float, float]] = None,
+        agent_color: Optional[int] = None,
+        success_fn: Optional[Any] = None,
+        max_steps: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Execute a complete live interactive episode (probe -> confirm -> exploit -> tail_reserve)."""
+        cur = initial_grid
+        cap = int(max_steps) if max_steps is not None else self.total_budget
+        trace: List[Dict[str, Any]] = []
+        solved = False
+        for _ in range(max(1, min(cap, self.total_budget))):
+            if success_fn is not None and bool(success_fn(cur)):
+                solved = True
+                break
+            sel = self.select_action(cur, goal_pos=goal_pos, agent_color=agent_color)
+            act = sel["action"]
+            out = step_fn(act)
+            if isinstance(out, tuple) and len(out) >= 2:
+                nxt, done = out[0], bool(out[1])
+            else:
+                nxt, done = out, False
+            obs = self.observe(cur, act, nxt, agent_color=agent_color)
+            trace.append({"action": act, "phase": sel["phase"], "changed": obs["changed"]})
+            cur = nxt
+            if done or (success_fn is not None and bool(success_fn(cur))):
+                solved = True
+                break
+        return {
+            "solved": solved,
+            "steps_used": self.steps_used,
+            "noop_pairs_suppressed": len(self.seen_noop_pairs),
+            "trace": trace,
+            "final_grid": cur,
+            "weights": 0,
+        }
+
+

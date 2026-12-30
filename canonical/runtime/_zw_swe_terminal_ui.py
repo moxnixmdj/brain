@@ -15283,6 +15283,68 @@ class OpineActiveWorldModelNative:
             return best_goal[2]
         return self.actions[len(self.history) % len(self.actions)]
 
+    def query_interaction_log(
+        self,
+        *,
+        kind: str = "all",
+        action: Optional[str] = None,
+        limit: int = 32,
+    ) -> List[Dict[str, Any]]:
+        """PRO-LONG (arXiv:2607.20064): programmatic search over verbatim interaction log."""
+        out: List[Dict[str, Any]] = []
+        for idx, rec in enumerate(self.history):
+            if action is not None and rec.get("action") != action:
+                continue
+            if kind == "score_changes" and not (rec.get("won") or float(rec.get("reward", 0.0)) != 0.0):
+                continue
+            if kind == "blocked" and rec.get("moved", True):
+                continue
+            if kind == "unlocks" and not (rec.get("moved") and rec.get("target_color") != self.bg_color):
+                continue
+            out.append({"step": idx, **rec})
+        return out[-max(1, int(limit)) :]
+
+    def simulate_action_sequence(
+        self,
+        frame: Sequence[Sequence[Any]],
+        action_seq: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Tufa-style emulator rollout: simulate a plan inside the learned world model before spending a move."""
+        qgrid = self._quantize_grid(frame)
+        h, w = len(qgrid), len(qgrid[0])
+        if self.agent_color is None:
+            return {"ok": False, "reason": "agent_unknown", "steps": 0, "won": False, "max_eta": 1.0, "weights": 0}
+        pos = self._find_color_pos(qgrid, self.agent_color)
+        if pos is None:
+            return {"ok": False, "reason": "agent_missing", "steps": 0, "won": False, "max_eta": 1.0, "weights": 0}
+        r, c = pos
+        vc = set(self.visited_colors)
+        won_any = False
+        max_eta = 0.0
+        trace: List[Dict[str, Any]] = []
+        for step_i, act in enumerate(action_seq):
+            vec = self._inferred_vec(act)
+            if vec is None:
+                return {"ok": False, "reason": f"unknown_action:{act}", "steps": step_i, "won": won_any, "max_eta": max_eta, "trace": trace, "weights": 0}
+            nr, nc = r + vec[0], c + vec[1]
+            if not (0 <= nr < h and 0 <= nc < w):
+                trace.append({"step": step_i, "action": act, "pos": (r, c), "moved": False, "won": False, "eta": 0.0})
+                continue
+            t_col = qgrid[nr][nc]
+            lat = self._current_latent(qgrid, vc)
+            passable, is_win, eta = self._predict_passable(t_col, lat, act)
+            max_eta = max(max_eta, float(eta))
+            if passable:
+                r, c = nr, nc
+                if t_col != self.bg_color and t_col != self.agent_color:
+                    vc.add(t_col)
+            if is_win:
+                won_any = True
+            trace.append({"step": step_i, "action": act, "pos": (r, c), "moved": bool(passable), "won": bool(is_win), "eta": round(float(eta), 4)})
+            if won_any:
+                break
+        return {"ok": True, "end_pos": (r, c), "steps": len(trace), "won": won_any, "max_eta": round(max_eta, 4), "trace": trace, "weights": 0}
+
 
 # ---------------------------------------------------------------------------
 # Phase AH2: MERLIN (POPL 2026, doi:10.1145/3776717)
