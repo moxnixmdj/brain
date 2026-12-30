@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2f54a1c2fa6a64408ccc8344cea44aadb94ae15581d39cd7c69a8e2ac2514bc6"
+  "value": "0f818ffe9124de2ff47728b19a508a99d485ce28eae9ac678624f693751834cc"
  },
  "engines": [
   {
@@ -358730,7 +358730,7 @@
    "imported_by_count": 28,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "11e5faa779b76058d6851691843628705d9a7e56389918b5f079cffb55bf9b80",
+   "sha256": "dc90471ac3d8fbe691f406ad3034f0b2d4a21e34d5f644fbbc0ef55e714315dc",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 139,
    "symbols": [
@@ -359042,7 +359042,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "3731f79029e9521d7a6245c3c593404c08f0ed531fd786bf1b7a491ace27d365",
+   "sha256": "6716b8de32a3a0c75488c22718bc77bbc0c3804803ee9a6fb9f95cea75b21013",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 3,
    "symbols": [
@@ -399754,7 +399754,7 @@
    "imported_by_count": 198,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/live_brain_route_admission_v1.py",
-   "sha256": "55416300115a141c5e4ab50c7067701ad3e26f674a9e92efe035b8fff6a001e4",
+   "sha256": "0abb2efe6298b495fc71a39bd9de2fdf38f0eea896ea579e4186fd9583f383fa",
    "summary": "Fail-closed route admission in front of the live Brain.",
    "symbol_count": 137,
    "symbols": [

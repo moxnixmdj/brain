@@ -6571,6 +6571,20 @@ class BipartiteGetafixEditBank:
                 cand_ia = f"import {mod_n} as _{mod_n}"
                 if validator is None or validator(cand_ia):
                     scored.append((-6.2 + _idx_pen, cand_ia, ("__ALIAS__", f"_{mod_n}"), 1, 1))
+            # Schema 0e: Universal Python AST idioms (`super(Cls, self)` -> `super()`, `map`/`filter` -> `list(...)`, `iter*()` -> `*()`)
+            if "super(" in d:
+                cand_sup = _re.sub(r"\bsuper\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*(?:self|cls)\s*\)", "super()", d)
+                if cand_sup != d and (validator is None or validator(cand_sup)):
+                    scored.append((-6.6 + _idx_pen, cand_sup, ("__PEP3135__", "super()"), 1, 1))
+            if ("map(" in d or "filter(" in d) and "list(" not in d:
+                cand_mf = _re.sub(r"\b((?:map|filter)\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\))", r"list(\1)", d, count=1)
+                if cand_mf != d and (validator is None or validator(cand_mf)):
+                    scored.append((-6.4 + _idx_pen, cand_mf, ("__PY3LIST__", "list()"), 1, 1))
+            for _it_o, _it_n in ((".iteritems()", ".items()"), (".itervalues()", ".values()"), (".iterkeys()", ".keys()")):
+                if _it_o in d:
+                    cand_it = d.replace(_it_o, _it_n)
+                    if cand_it != d and (validator is None or validator(cand_it)):
+                        scored.append((-6.5 + _idx_pen, cand_it, (_it_o, _it_n), 1, 1))
             # Schema 1: Intra-hunk deleted-import dependency-list pruning (e.g. `from X...` deleted -> prune `"X"` from list literal)
             for pkg in deleted_pkgs:
                 for q in ('"', "'"):

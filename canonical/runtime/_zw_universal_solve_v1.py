@@ -126,6 +126,14 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
         )
         ans = self.solve_math(m_txt)
         _math_src = "zw_symbolic_math"
+        if ans is None and m_txt and getattr(self, "world_kb", None) is not None:
+            try:
+                _kb_s = self.world_kb.solve_with_compiled_schemas(m_txt)
+                if isinstance(_kb_s, Mapping) and _kb_s.get("solved") and _kb_s.get("value") is not None:
+                    ans = _kb_s["value"]
+                    _math_src = str(_kb_s.get("schema_id") or "world_kb_compiled_schema")
+            except Exception:
+                pass
         if ans is None and m_txt:
             try:
                 from canonical.runtime import hle_exact_cas_solver_v1 as _hle_s

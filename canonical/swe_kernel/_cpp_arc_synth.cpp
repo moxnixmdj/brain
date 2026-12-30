@@ -12785,6 +12785,479 @@ static bool try_exact_cell_neighborhood_horn_induction(const Task& task, std::ve
     return false;
 }
 
+// =====================================================================
+// Family 63 (G2): Color-Keyed Ray/Intersection Sweep & Dihedral Symmetry Completion
+// Pure bg-only projections & orbit-consistent symmetry completion with FP=0 gating.
+// =====================================================================
+static bool try_color_keyed_ray_and_symmetry_completion(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 2 || task.expired()) return false;
+    for (int i = 0; i < task.n_tr; ++i) {
+        if (task.tr_in[i].h != task.tr_out[i].h || task.tr_in[i].w != task.tr_out[i].w) return false;
+        uint8_t bg = infer_bg(task.tr_in[i]);
+        bool any_diff = false;
+        for (int r = 0; r < task.tr_in[i].h; ++r) {
+            for (int c = 0; c < task.tr_in[i].w; ++c) {
+                uint8_t iv = task.tr_in[i].at(r, c);
+                uint8_t ov = task.tr_out[i].at(r, c);
+                if (iv != bg && iv != ov) return false;
+                if (iv != ov) any_diff = true;
+            }
+        }
+        if (!any_diff) return false;
+    }
+
+    // Part A: Per-color learned directional sweep (0=none, 1=row, 2=col, 3=cross, 4=diag-X)
+    {
+        uint8_t bg0 = infer_bg(task.tr_in[0]);
+        std::vector<int> col_mode(10, -1); // -1 = unseen
+        for (int k = 0; k < 10; ++k) {
+            if (k == bg0) continue;
+            // Test each mode m in {1, 2, 3, 4, 0} for color k independently across all train pairs
+            int best_m = -1;
+            for (int m : {1, 2, 3, 4, 0}) {
+                bool ok_m = true;
+                bool saw_k = false;
+                for (int i = 0; i < task.n_tr && ok_m; ++i) {
+                    const Grid& gi = task.tr_in[i];
+                    const Grid& go = task.tr_out[i];
+                    uint8_t bg = infer_bg(gi);
+                    if (k == bg) continue;
+                    std::vector<std::pair<int, int>> pts;
+                    for (int r = 0; r < gi.h; ++r)
+                        for (int c = 0; c < gi.w; ++c)
+                            if (gi.at(r, c) == k) pts.push_back({r, c});
+                    if (pts.empty()) continue;
+                    saw_k = true;
+                    if (m == 0) continue;
+                    for (auto [pr, pc] : pts) {
+                        if (m == 1 || m == 3) {
+                            for (int c = 0; c < gi.w && ok_m; ++c)
+                                if (gi.at(pr, c) == bg && go.at(pr, c) != k) ok_m = false;
+                        }
+                        if (m == 2 || m == 3) {
+                            for (int r = 0; r < gi.h && ok_m; ++r)
+                                if (gi.at(r, pc) == bg && go.at(r, pc) != k) ok_m = false;
+                        }
+                        if (m == 4) {
+                            for (int s = -std::max(gi.h, gi.w); s <= std::max(gi.h, gi.w) && ok_m; ++s) {
+                                int r1 = pr + s, c1 = pc + s, r2 = pr + s, c2 = pc - s;
+                                if (r1 >= 0 && r1 < gi.h && c1 >= 0 && c1 < gi.w && gi.at(r1, c1) == bg && go.at(r1, c1) != k) ok_m = false;
+                                if (r2 >= 0 && r2 < gi.h && c2 >= 0 && c2 < gi.w && gi.at(r2, c2) == bg && go.at(r2, c2) != k) ok_m = false;
+                            }
+                        }
+                    }
+                }
+                if (ok_m && saw_k) { best_m = m; break; }
+            }
+            if (best_m >= 0) col_mode[k] = best_m;
+        }
+        bool any_active = false;
+        for (int k = 0; k < 10; ++k) if (col_mode[k] > 0) any_active = true;
+        if (any_active) {
+            auto apply_sweep = [&](const Grid& in, Grid& out) -> bool {
+                uint8_t bg = infer_bg(in);
+                out = in;
+                for (int r = 0; r < in.h; ++r) {
+                    for (int c = 0; c < in.w; ++c) {
+                        uint8_t k = in.at(r, c);
+                        if (k == bg || k >= 10) continue;
+                        int m = col_mode[k];
+                        if (m <= 0) continue;
+                        if (m == 1 || m == 3) {
+                            for (int cc = 0; cc < in.w; ++cc) if (in.at(r, cc) == bg) out.set(r, cc, k);
+                        }
+                        if (m == 2 || m == 3) {
+                            for (int rr = 0; rr < in.h; ++rr) if (in.at(rr, c) == bg) out.set(rr, c, k);
+                        }
+                        if (m == 4) {
+                            for (int s = -std::max(in.h, in.w); s <= std::max(in.h, in.w); ++s) {
+                                int r1 = r + s, c1 = c + s, r2 = r + s, c2 = c - s;
+                                if (r1 >= 0 && r1 < in.h && c1 >= 0 && c1 < in.w && in.at(r1, c1) == bg) out.set(r1, c1, k);
+                                if (r2 >= 0 && r2 < in.h && c2 >= 0 && c2 < in.w && in.at(r2, c2) == bg) out.set(r2, c2, k);
+                            }
+                        }
+                    }
+                }
+                return true;
+            };
+            bool ok = true;
+            for (int i = 0; i < task.n_tr; ++i) {
+                Grid p;
+                if (!apply_sweep(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+            }
+            if (ok) {
+                preds_out.clear();
+                for (const auto& te : task.te_in) {
+                    Grid p;
+                    apply_sweep(te, p);
+                    preds_out.push_back(std::move(p));
+                }
+                if (check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; apply_sweep(g, p); return p; })) {
+                    name_out = "cpp_color_keyed_directional_sweep";
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Part B: Row-Col Intersection Marker (if row r has color cr and col c has color cc, fill (r,c) with learned marker m)
+    {
+        std::vector<uint8_t> out_cols;
+        for (int r = 0; r < task.tr_out[0].h; ++r)
+            for (int c = 0; c < task.tr_out[0].w; ++c) {
+                uint8_t v = task.tr_out[0].at(r, c);
+                if (task.tr_in[0].at(r, c) != v && std::find(out_cols.begin(), out_cols.end(), v) == out_cols.end())
+                    out_cols.push_back(v);
+            }
+        if (out_cols.size() == 1) {
+            uint8_t mc = out_cols[0];
+            for (int mode = 0; mode <= 1 && !task.expired(); ++mode) {
+                auto apply_rc_inter = [&](const Grid& in, Grid& out) -> bool {
+                    uint8_t bg = infer_bg(in);
+                    std::vector<uint8_t> row_has(in.h, 0), col_has(in.w, 0);
+                    for (int r = 0; r < in.h; ++r)
+                        for (int c = 0; c < in.w; ++c)
+                            if (in.at(r, c) != bg) { row_has[r] = 1; col_has[c] = 1; }
+                    out = in;
+                    for (int r = 0; r < in.h; ++r)
+                        for (int c = 0; c < in.w; ++c)
+                            if (in.at(r, c) == bg && row_has[r] && col_has[c]) {
+                                if (mode == 0) out.set(r, c, mc);
+                                else {
+                                    // mode 1: only if row has single-pixel marker on border or isolated
+                                    int rcnt = 0, ccnt = 0;
+                                    for (int cc = 0; cc < in.w; ++cc) if (in.at(r, cc) != bg) rcnt++;
+                                    for (int rr = 0; rr < in.h; ++rr) if (in.at(rr, c) != bg) ccnt++;
+                                    if (rcnt == 1 && ccnt == 1) out.set(r, c, mc);
+                                }
+                            }
+                    return true;
+                };
+                bool ok = true;
+                for (int i = 0; i < task.n_tr; ++i) {
+                    Grid p;
+                    if (!apply_rc_inter(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+                }
+                if (ok) {
+                    preds_out.clear();
+                    for (const auto& te : task.te_in) {
+                        Grid p;
+                        apply_rc_inter(te, p);
+                        preds_out.push_back(std::move(p));
+                    }
+                    if (check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; apply_rc_inter(g, p); return p; })) {
+                        name_out = "cpp_rc_intersection_marker_m" + std::to_string(mode);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Part C: Orbit-consistent Dihedral Symmetry Completion on bg cells (flip_h, flip_v, rot180, D4-hv, D4-all) with original color or learned fill color
+    for (int sym_id = 0; sym_id <= 4 && !task.expired(); ++sym_id) {
+        std::vector<int> fill_cands = {-1};
+        for (int r = 0; r < task.tr_out[0].h; ++r)
+            for (int c = 0; c < task.tr_out[0].w; ++c)
+                if (task.tr_in[0].at(r, c) == infer_bg(task.tr_in[0]) && task.tr_out[0].at(r, c) != infer_bg(task.tr_in[0])) {
+                    int fc = task.tr_out[0].at(r, c);
+                    if (std::find(fill_cands.begin(), fill_cands.end(), fc) == fill_cands.end()) fill_cands.push_back(fc);
+                }
+        for (int fc : fill_cands) {
+            auto apply_sym = [&](const Grid& in, Grid& out) -> bool {
+                uint8_t bg = infer_bg(in);
+                out = in;
+                for (int r = 0; r < in.h; ++r) {
+                    for (int c = 0; c < in.w; ++c) {
+                        if (in.at(r, c) != bg) continue;
+                        std::pair<int, int> orb[8];
+                        int no = 0;
+                        if (sym_id == 0) orb[no++] = {r, in.w - 1 - c};
+                        else if (sym_id == 1) orb[no++] = {in.h - 1 - r, c};
+                        else if (sym_id == 2) orb[no++] = {in.h - 1 - r, in.w - 1 - c};
+                        else if (sym_id == 3) {
+                            orb[no++] = {r, in.w - 1 - c};
+                            orb[no++] = {in.h - 1 - r, c};
+                            orb[no++] = {in.h - 1 - r, in.w - 1 - c};
+                        } else if (in.h == in.w) {
+                            orb[no++] = {r, in.w - 1 - c};
+                            orb[no++] = {in.h - 1 - r, c};
+                            orb[no++] = {in.h - 1 - r, in.w - 1 - c};
+                            orb[no++] = {c, r};
+                            orb[no++] = {c, in.w - 1 - r};
+                            orb[no++] = {in.h - 1 - c, r};
+                            orb[no++] = {in.h - 1 - c, in.w - 1 - r};
+                        }
+                        int val = -1;
+                        for (int oi = 0; oi < no; ++oi) {
+                            uint8_t v = in.at(orb[oi].first, orb[oi].second);
+                            if (v != bg) {
+                                if (val < 0) val = v;
+                                else if (val != v) return false; // inconsistent orbit -> abstain
+                            }
+                        }
+                        if (val >= 0) out.set(r, c, static_cast<uint8_t>(fc >= 0 ? fc : val));
+                    }
+                }
+                return true;
+            };
+            bool ok = true;
+            for (int i = 0; i < task.n_tr; ++i) {
+                Grid p;
+                if (!apply_sym(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+            }
+            if (ok) {
+                preds_out.clear();
+                bool tok = true;
+                for (const auto& te : task.te_in) {
+                    Grid p;
+                    if (!apply_sym(te, p)) { tok = false; break; }
+                    preds_out.push_back(std::move(p));
+                }
+                if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_sym(g, p) ? p : g; })) {
+                    name_out = "cpp_bg_only_sym_complete_s" + std::to_string(sym_id);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// =====================================================================
+// Family 64 (G2): Component/Marker Crop, 1x1 Structural Predicate, & Alternating-Flip/Extrude Expansion
+// =====================================================================
+static bool try_component_crop_predicate_and_tile_extrap(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 2 || task.expired()) return false;
+
+    // Part A: Marker-bounded interior/inclusive crop + tight-fg mirror concat crop
+    for (int cmode = 0; cmode <= 3 && !task.expired(); ++cmode) {
+        auto apply_crop = [&](const Grid& in, Grid& out) -> bool {
+            uint8_t bg = infer_bg(in);
+            int r0 = in.h, r1 = -1, c0 = in.w, c1 = -1;
+            if (cmode == 0 || cmode == 1) {
+                for (int r = 0; r < in.h; ++r)
+                    for (int c = 0; c < in.w; ++c)
+                        if (in.at(r, c) != bg) { r0 = std::min(r0, r); r1 = std::max(r1, r); c0 = std::min(c0, c); c1 = std::max(c1, c); }
+                if (r1 < r0 || c1 < c0) return false;
+                int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+                if (cmode == 0) {
+                    if (bh == in.h && bw == in.w) return false;
+                    out = Grid{bh, bw};
+                    for (int r = 0; r < bh; ++r)
+                        for (int c = 0; c < bw; ++c)
+                            out.set(r, c, in.at(r0 + r, c0 + c));
+                } else {
+                    if (bw * 2 > MAX_DIM) return false;
+                    out = Grid{bh, bw * 2};
+                    for (int r = 0; r < bh; ++r)
+                        for (int c = 0; c < bw; ++c) {
+                            uint8_t v = in.at(r0 + r, c0 + c);
+                            out.set(r, c, v);
+                            out.set(r, bw * 2 - 1 - c, v);
+                        }
+                }
+                return true;
+            } else {
+                // cmode 2/3: unique smallest/rarest color marker bbox crop (2=inclusive, 3=strictly interior)
+                int cnt[10] = {};
+                for (int r = 0; r < in.h; ++r)
+                    for (int c = 0; c < in.w; ++c)
+                        if (in.at(r, c) != bg && in.at(r, c) < 10) cnt[in.at(r, c)]++;
+                int mc = -1, min_n = 1000000, ties = 0;
+                for (int k = 0; k < 10; ++k) {
+                    if (cnt[k] >= 2 && cnt[k] <= 4) {
+                        if (cnt[k] < min_n) { min_n = cnt[k]; mc = k; ties = 1; }
+                        else if (cnt[k] == min_n) ties++;
+                    }
+                }
+                if (mc < 0 || ties != 1) return false;
+                for (int r = 0; r < in.h; ++r)
+                    for (int c = 0; c < in.w; ++c)
+                        if (in.at(r, c) == mc) { r0 = std::min(r0, r); r1 = std::max(r1, r); c0 = std::min(c0, c); c1 = std::max(c1, c); }
+                if (cmode == 3) { r0++; r1--; c0++; c1--; }
+                if (r1 < r0 || c1 < c0) return false;
+                int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+                if (bh == in.h && bw == in.w) return false;
+                out = Grid{bh, bw};
+                for (int r = 0; r < bh; ++r)
+                    for (int c = 0; c < bw; ++c)
+                        out.set(r, c, in.at(r0 + r, c0 + c));
+                return true;
+            }
+        };
+        bool ok = true;
+        for (int i = 0; i < task.n_tr; ++i) {
+            Grid p;
+            if (!apply_crop(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+        }
+        if (ok) {
+            preds_out.clear();
+            bool tok = true;
+            for (const auto& te : task.te_in) {
+                Grid p;
+                if (!apply_crop(te, p)) { tok = false; break; }
+                preds_out.push_back(std::move(p));
+            }
+            if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_crop(g, p) ? p : g; })) {
+                name_out = "cpp_fg_marker_crop_m" + std::to_string(cmode);
+                return true;
+            }
+        }
+    }
+
+    // Part B: 1x1 Exact Structural Predicate (requires >= 3 training examples with both True & False outcomes)
+    bool all_1x1 = (task.n_tr >= 3);
+    for (int i = 0; i < task.n_tr && all_1x1; ++i)
+        if (task.tr_out[i].h != 1 || task.tr_out[i].w != 1) all_1x1 = false;
+    if (all_1x1) {
+        for (int pred_id = 0; pred_id <= 3 && !task.expired(); ++pred_id) {
+            auto eval_pred = [&](const Grid& g) -> bool {
+                uint8_t bg = infer_bg(g);
+                if (pred_id == 0) {
+                    // has_2x2_uniform_fg_block
+                    for (int r = 0; r + 1 < g.h; ++r)
+                        for (int c = 0; c + 1 < g.w; ++c) {
+                            uint8_t v = g.at(r, c);
+                            if (v != bg && g.at(r + 1, c) == v && g.at(r, c + 1) == v && g.at(r + 1, c + 1) == v) return true;
+                        }
+                    return false;
+                } else if (pred_id == 1) {
+                    // is_sym_hv (flip_h && flip_v)
+                    for (int r = 0; r < g.h; ++r)
+                        for (int c = 0; c < g.w; ++c)
+                            if (g.at(r, c) != g.at(r, g.w - 1 - c) || g.at(r, c) != g.at(g.h - 1 - r, c)) return false;
+                    return true;
+                } else if (pred_id == 2) {
+                    // has_enclosed_bg_hole
+                    std::vector<uint8_t> vis(g.h * g.w, 0);
+                    std::vector<int> q;
+                    for (int r = 0; r < g.h; ++r) for (int c : {0, g.w - 1}) if (g.at(r, c) == bg && !vis[r * g.w + c]) { vis[r * g.w + c] = 1; q.push_back(r * g.w + c); }
+                    for (int c = 0; c < g.w; ++c) for (int r : {0, g.h - 1}) if (g.at(r, c) == bg && !vis[r * g.w + c]) { vis[r * g.w + c] = 1; q.push_back(r * g.w + c); }
+                    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                    for (size_t qi = 0; qi < q.size(); ++qi) {
+                        int r = q[qi] / g.w, c = q[qi] % g.w;
+                        for (int d = 0; d < 4; ++d) {
+                            int rr = r + dr4[d], cc = c + dc4[d];
+                            if (rr >= 0 && rr < g.h && cc >= 0 && cc < g.w && g.at(rr, cc) == bg && !vis[rr * g.w + cc]) { vis[rr * g.w + cc] = 1; q.push_back(rr * g.w + cc); }
+                        }
+                    }
+                    for (int r = 0; r < g.h; ++r) for (int c = 0; c < g.w; ++c) if (g.at(r, c) == bg && !vis[r * g.w + c]) return true;
+                    return false;
+                } else {
+                    // all_fg_single_4comp
+                    auto comps = extract_components(g, bg, false, false);
+                    return comps.size() == 1;
+                }
+            };
+            int c_true = -1, c_false = -1;
+            bool ok = true;
+            for (int i = 0; i < task.n_tr; ++i) {
+                bool b = eval_pred(task.tr_in[i]);
+                uint8_t ov = task.tr_out[i].at(0, 0);
+                if (b) { if (c_true < 0) c_true = ov; else if (c_true != ov) { ok = false; break; } }
+                else { if (c_false < 0) c_false = ov; else if (c_false != ov) { ok = false; break; } }
+            }
+            if (ok && c_true >= 0 && c_false >= 0 && c_true != c_false) {
+                auto apply_1x1 = [&](const Grid& in, Grid& out) -> bool {
+                    out = Grid{1, 1};
+                    out.set(0, 0, static_cast<uint8_t>(eval_pred(in) ? c_true : c_false));
+                    return true;
+                };
+                preds_out.clear();
+                for (const auto& te : task.te_in) {
+                    Grid p;
+                    apply_1x1(te, p);
+                    preds_out.push_back(std::move(p));
+                }
+                if (check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; apply_1x1(g, p); return p; })) {
+                    name_out = "cpp_1x1_structural_pred_p" + std::to_string(pred_id);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Part C: Larger-grid Edge Extrusion ((h+2)x(w+2)) & Alternating-Flip 2x2 / 1D Periodic Extension
+    bool all_extrude = true;
+    for (int i = 0; i < task.n_tr; ++i)
+        if (task.tr_out[i].h != task.tr_in[i].h + 2 || task.tr_out[i].w != task.tr_in[i].w + 2) { all_extrude = false; break; }
+    if (all_extrude && task.tr_in[0].h + 2 <= MAX_DIM && task.tr_in[0].w + 2 <= MAX_DIM) {
+        auto apply_extrude = [&](const Grid& in, Grid& out) -> bool {
+            if (in.h + 2 > MAX_DIM || in.w + 2 > MAX_DIM) return false;
+            out = Grid{in.h + 2, in.w + 2};
+            for (int r = 0; r < out.h; ++r) {
+                int sr = std::max(0, std::min(in.h - 1, r - 1));
+                for (int c = 0; c < out.w; ++c) {
+                    int sc = std::max(0, std::min(in.w - 1, c - 1));
+                    out.set(r, c, in.at(sr, sc));
+                }
+            }
+            return true;
+        };
+        bool ok = true;
+        for (int i = 0; i < task.n_tr; ++i) {
+            Grid p;
+            if (!apply_extrude(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+        }
+        if (ok) {
+            preds_out.clear();
+            bool tok = true;
+            for (const auto& te : task.te_in) {
+                Grid p;
+                if (!apply_extrude(te, p)) { tok = false; break; }
+                preds_out.push_back(std::move(p));
+            }
+            if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_extrude(g, p) ? p : g; })) {
+                name_out = "cpp_edge_extrude_pad1";
+                return true;
+            }
+        }
+    }
+
+    // 2x2 / 1x2 Alternating-Flip Mirror Tile
+    for (int tmode = 0; tmode <= 2 && !task.expired(); ++tmode) {
+        auto apply_mtile = [&](const Grid& in, Grid& out) -> bool {
+            int mr = (tmode == 1) ? 1 : 2;
+            int mc = (tmode == 2) ? 1 : 2;
+            if (in.h * mr > MAX_DIM || in.w * mc > MAX_DIM) return false;
+            out = Grid{in.h * mr, in.w * mc};
+            for (int tr = 0; tr < mr; ++tr) {
+                for (int tc = 0; tc < mc; ++tc) {
+                    for (int r = 0; r < in.h; ++r) {
+                        for (int c = 0; c < in.w; ++c) {
+                            int sr = (tr % 2 == 1) ? (in.h - 1 - r) : r;
+                            int sc = (tc % 2 == 1) ? (in.w - 1 - c) : c;
+                            out.set(tr * in.h + r, tc * in.w + c, in.at(sr, sc));
+                        }
+                    }
+                }
+            }
+            return true;
+        };
+        bool ok = true;
+        for (int i = 0; i < task.n_tr; ++i) {
+            Grid p;
+            if (!apply_mtile(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+        }
+        if (ok) {
+            preds_out.clear();
+            bool tok = true;
+            for (const auto& te : task.te_in) {
+                Grid p;
+                if (!apply_mtile(te, p)) { tok = false; break; }
+                preds_out.push_back(std::move(p));
+            }
+            if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_mtile(g, p) ? p : g; })) {
+                name_out = "cpp_alternating_mirror_tile_m" + std::to_string(tmode);
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std::string& prog_name, int depth, int start_family, int* matched_family_out = nullptr) {
     uint64_t skel_key = (depth == 0 && start_family == 0) ? compute_task_skeleton_key(task) : 0ULL;
     auto record_skel = [&](int fam) {
@@ -12798,7 +13271,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     };
 
     typedef bool (*FamFn)(const Task&, std::vector<Grid>&, std::string&);
-    static const FamFn kSimpleFams[63] = {
+    static const FamFn kSimpleFams[65] = {
         try_panel_boolean_algebra,
         try_panel_composed_reduce,
         try_panel_selector_reduce,
@@ -12862,6 +13335,8 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
         try_bg_only_ray_and_period_bridge,
         try_divider_panel_algebra_and_broadcast,
         try_exact_cell_neighborhood_horn_induction,
+        try_color_keyed_ray_and_symmetry_completion,
+        try_component_crop_predicate_and_tile_extrap,
     };
 
     auto run_fam = [&](int fam, FamFn fn) -> bool {
@@ -12883,7 +13358,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
             if (it != g_skeleton_bank.end()) cached_fams = it->second;
         }
         for (int cf : cached_fams) {
-            if (cf >= 0 && cf < 63 && kSimpleFams[cf] != nullptr && !task.expired()) {
+            if (cf >= 0 && cf < 65 && kSimpleFams[cf] != nullptr && !task.expired()) {
                 if (kSimpleFams[cf](task, preds, prog_name)) {
                     if (matched_family_out) *matched_family_out = cf;
                     return true;
@@ -12896,6 +13371,8 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 60 >= start_family && run_fam(60, kSimpleFams[60])) return true;
     if (depth == 0 && 61 >= start_family && run_fam(61, kSimpleFams[61])) return true;
     if (depth == 0 && 62 >= start_family && run_fam(62, kSimpleFams[62])) return true;
+    if (depth == 0 && 63 >= start_family && run_fam(63, kSimpleFams[63])) return true;
+    if (depth == 0 && 64 >= start_family && run_fam(64, kSimpleFams[64])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }

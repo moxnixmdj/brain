@@ -5961,6 +5961,8 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
             and "contract_checks" not in request
             and _re_pre.search(r"\b(?:fix|repair|bug|broken|failing|pass)\b", _goal_pre, _re_pre.I)
             and not _re_pre.search(r"\b(?:explain|read|delete|remove|compress)\b", _goal_pre, _re_pre.I)
+            and not _re_pre.search(r"\b(?:git\s+commit|commit\b.*\bmessage)\b", _goal_pre, _re_pre.I)
+            and not _re_pre.search(r"\b(?:write|save)\s+the\s+(?:repair\s+)?report\s+to\b", _goal_pre, _re_pre.I)
         ):
             _cand_file = (ROOT / _sc_py_pre[0]).resolve()
             _cand_d = _cand_file.parent
@@ -6283,8 +6285,10 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
             not _rk
             and _scratch_py_paths
             and not request.get("repo_root")
+            and "observed_effect_errors" not in result
             and _re_sc.search(r"\b(?:fix|repair|bug|broken|failing|pass)\b", _goal_sc, _re_sc.I)
             and not _re_sc.search(r"\b(?:explain|read|delete|remove|compress)\b", _goal_sc, _re_sc.I)
+            and not _re_sc.search(r"\b(?:git\s+commit|commit\b.*\bmessage)\b", _goal_sc, _re_sc.I)
         ):
             _cand_f_sc = (ROOT / _scratch_py_paths[0]).resolve()
             _cand_pkg = _cand_f_sc.parent
