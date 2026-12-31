@@ -243,6 +243,21 @@ def ground_non_ax_canvas_step(
                     })
         except Exception:
             pass
+    if canvas_2d and not toks:
+        try:
+            from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_ocr_widgets_5x7
+            ocr_hits = cpp_ocr_widgets_5x7(canvas_2d) or []
+            for oh in ocr_hits:
+                toks.append({
+                    "text": oh.get("text", ""),
+                    "left": float(oh.get("left", 0)) * sx,
+                    "top": float(oh.get("top", 0)) * sy,
+                    "width": float(oh.get("width", 0)) * sx,
+                    "height": float(oh.get("height", 0)) * sy,
+                    "backend": "cpp17_ocr_5x7",
+                })
+        except Exception:
+            pass
     widgets = segment_ui_widgets_2d(canvas_2d)
     som_marks = build_som_ui_graph(widgets, sx=sx, sy=sy)
     canvas_h = len(canvas_2d)
@@ -355,6 +370,29 @@ def ground_non_ax_canvas_step(
                 "icon": matched_icon,
                 "score": round(sc, 4),
             }
+    # Direct borderless OCR-word grounding (handles multi-glyph words not enclosed by a border container)
+    for tidx, tk in enumerate(toks):
+        ttoks = set(re.findall(r"[a-z0-9_]+", str(tk.get("text") or "").lower()))
+        ov = len(q_toks & ttoks)
+        if ov > 0:
+            sc_tok = 1.6 * ov
+            if sc_tok > best_sc:
+                tx0 = float(tk.get("left", tk.get("x", 0)))
+                ty0 = float(tk.get("top", tk.get("y", 0)))
+                tw = float(tk.get("width", tk.get("w", 0)))
+                th = float(tk.get("height", tk.get("h", 0)))
+                nx, ny = round(tx0 + tw * 0.5, 2), round(ty0 + th * 0.5, 2)
+                best_sc = sc_tok
+                best = {
+                    "widget_idx": -1 - tidx,
+                    "bbox": [round(tx0, 1), round(ty0, 1), round(tx0 + tw, 1), round(ty0 + th, 1)],
+                    "centroid": [nx, ny],
+                    "x": nx,
+                    "y": ny,
+                    "text": str(tk.get("text") or ""),
+                    "icon": None,
+                    "score": round(sc_tok, 4),
+                }
     if (best is None or best_sc <= 0.0) and widgets and not q_toks and not atlas and not toks:
         salient_idx, salient_wd = max(enumerate(widgets), key=lambda kv: (kv[1]["area"], -kv[0]))
         nx, ny = round(salient_wd["centroid"][0] * sx, 2), round(salient_wd["centroid"][1] * sy, 2)

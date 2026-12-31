@@ -1284,6 +1284,348 @@ static std::string run_segment_ui_widgets_2d(const std::string& payload, int min
     return os.str();
 }
 
+// ============================================================================
+// 8. Native C++17 Slotted E-Graph Alpha-Equivalence & AC Symmetry Canonicalizer
+// Supports both Op(c1,c2,...) and S-expr (Op c1 c2 ...) syntax.
+// ============================================================================
+static IRTree parse_sexpr_or_ir(const std::string& s, size_t& pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+    if (pos >= s.size()) return IRTree{"", {}};
+    if (s[pos] == '(') {
+        pos++;
+        while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+        std::string op;
+        while (pos < s.size() && !std::isspace(static_cast<unsigned char>(s[pos])) && s[pos] != '(' && s[pos] != ')') {
+            op.push_back(s[pos++]);
+        }
+        IRTree node{op, {}};
+        while (pos < s.size()) {
+            while (pos < s.size() && (std::isspace(static_cast<unsigned char>(s[pos])) || s[pos] == ',')) pos++;
+            if (pos >= s.size()) break;
+            if (s[pos] == ')') { pos++; break; }
+            node.ch.push_back(parse_sexpr_or_ir(s, pos));
+        }
+        return node;
+    }
+    std::string tok;
+    while (pos < s.size() && !std::isspace(static_cast<unsigned char>(s[pos])) && s[pos] != '(' && s[pos] != ')' && s[pos] != ',') {
+        tok.push_back(s[pos++]);
+    }
+    IRTree node{tok, {}};
+    if (pos < s.size() && s[pos] == '(') {
+        pos++;
+        while (pos < s.size()) {
+            while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+            if (pos < s.size() && s[pos] == ')') { pos++; break; }
+            node.ch.push_back(parse_sexpr_or_ir(s, pos));
+            while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) pos++;
+            if (pos < s.size() && s[pos] == ',') pos++;
+            else if (pos < s.size() && s[pos] == ')') { pos++; break; }
+        }
+    }
+    return node;
+}
+
+static bool is_sym_atom_name(const std::string& tok) {
+    if (tok.empty()) return false;
+    if (!(std::isalpha(static_cast<unsigned char>(tok[0])) || tok[0] == '_')) return false;
+    for (unsigned char c : tok) {
+        if (!(std::isalnum(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+static IRTree slotted_alpha_canon_rec(
+    const IRTree& t,
+    std::unordered_map<std::string, std::string>& slot_env,
+    int& next_slot,
+    bool in_slot_leaf
+) {
+    // Explicit AST symbol / slot leaves: sym(x), var(x), arg(x)
+    if ((t.op == "sym" || t.op == "var" || t.op == "hole") && t.ch.size() == 1 && t.ch[0].ch.empty()) {
+        const std::string& raw = t.ch[0].op;
+        auto it = slot_env.find(raw);
+        if (it == slot_env.end()) {
+            std::string sname = "?s" + std::to_string(next_slot++);
+            it = slot_env.emplace(raw, std::move(sname)).first;
+        }
+        return IRTree{"sym", {IRTree{it->second, {}}}};
+    }
+    // Preserve literals/constants verbatim
+    if ((t.op == "const" || t.op == "lit") && t.ch.size() == 1) {
+        return t;
+    }
+    // Bound argument list: Args(a, b, ...) or Lambda(Args(...), body)
+    if (t.op == "Args") {
+        IRTree out{"Args", {}};
+        for (const auto& c : t.ch) {
+            if (c.ch.empty() && is_sym_atom_name(c.op)) {
+                auto it = slot_env.find(c.op);
+                if (it == slot_env.end()) {
+                    std::string sname = "?s" + std::to_string(next_slot++);
+                    it = slot_env.emplace(c.op, std::move(sname)).first;
+                }
+                out.ch.push_back(IRTree{it->second, {}});
+            } else {
+                out.ch.push_back(slotted_alpha_canon_rec(c, slot_env, next_slot, false));
+            }
+        }
+        return out;
+    }
+    if (t.ch.empty()) {
+        if (in_slot_leaf || (is_sym_atom_name(t.op) && t.op != "None" && t.op != "True" && t.op != "False")) {
+            // Leave bare symbolic variables as slots when inside expressions (skip numeric/bool literals)
+            bool is_op_kw = (t.op == "Mod" || t.op == "Block" || t.op == "Return");
+            if (!is_op_kw) {
+                auto it = slot_env.find(t.op);
+                if (it == slot_env.end()) {
+                    std::string sname = "?s" + std::to_string(next_slot++);
+                    it = slot_env.emplace(t.op, std::move(sname)).first;
+                }
+                return IRTree{it->second, {}};
+            }
+        }
+        return t;
+    }
+
+    // Commutative / symmetric operators (Schreier-Sims canonical child permutation modulo slot renaming)
+    static const std::unordered_set<std::string> comm_ops = {
+        "Add", "Mult", "BitAnd", "BitOr", "BitXor", "Eq", "NotEq", "And", "Or",
+        "+", "*", "&", "|", "^", "==", "!="
+    };
+    IRTree out{t.op, {}};
+    // Note: for Fn(name, Args(...), Body), preserve function name as slot 0 or keep Fn signature
+    if (t.op == "Fn" && t.ch.size() >= 3) {
+        out.ch.push_back(slotted_alpha_canon_rec(t.ch[0], slot_env, next_slot, true));
+        for (size_t i = 1; i < t.ch.size(); ++i) {
+            out.ch.push_back(slotted_alpha_canon_rec(t.ch[i], slot_env, next_slot, false));
+        }
+        return out;
+    }
+    if (comm_ops.count(t.op) && t.ch.size() >= 2) {
+        // Canonicalize each branch: primary key = isolated α-shape, tie-breaker = slot-env-aware normal form!
+        struct Branch { IRTree raw; std::string shape_key; std::string env_key; };
+        std::vector<Branch> brs;
+        brs.reserve(t.ch.size());
+        for (const auto& c : t.ch) {
+            std::unordered_map<std::string, std::string> tmp_env;
+            int tmp_id = 0;
+            IRTree norm_c = slotted_alpha_canon_rec(c, tmp_env, tmp_id, false);
+            auto env_copy = slot_env;
+            int id_copy = next_slot;
+            IRTree env_c = slotted_alpha_canon_rec(c, env_copy, id_copy, false);
+            brs.push_back({c, ir_str(norm_c), ir_str(env_c)});
+        }
+        std::sort(brs.begin(), brs.end(), [](const Branch& a, const Branch& b) {
+            if (a.shape_key != b.shape_key) return a.shape_key < b.shape_key;
+            return a.env_key < b.env_key;
+        });
+        for (const auto& br : brs) {
+            out.ch.push_back(slotted_alpha_canon_rec(br.raw, slot_env, next_slot, false));
+        }
+        return out;
+    }
+    for (const auto& c : t.ch) {
+        out.ch.push_back(slotted_alpha_canon_rec(c, slot_env, next_slot, false));
+    }
+    return out;
+}
+
+static std::string run_slotted_alpha_canon(const std::string& expr) {
+    size_t pos = 0;
+    IRTree tree = parse_sexpr_or_ir(expr, pos);
+    std::unordered_map<std::string, std::string> slot_env;
+    int next_slot = 0;
+    IRTree canon = slotted_alpha_canon_rec(tree, slot_env, next_slot, false);
+    std::ostringstream os;
+    os << "{\"canonical\":\"" << json_escape(ir_str(canon))
+       << "\",\"slot_count\":" << next_slot << "}";
+    return os.str();
+}
+
+// ============================================================================
+// 9. Native C++17 Deterministic 5x7 Bitmap Glyph OCR over Segmented 2D Grids
+// ============================================================================
+struct GlyphTemplate { char ch; uint64_t mask; };
+static constexpr uint64_t pack5x7(const char* r0, const char* r1, const char* r2, const char* r3, const char* r4, const char* r5, const char* r6) {
+    const char* rows[7] = {r0, r1, r2, r3, r4, r5, r6};
+    uint64_t m = 0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            if (rows[y][x] == '#') m |= (1ULL << (y * 5 + x));
+        }
+    }
+    return m;
+}
+
+static std::string run_ocr_widgets_5x7(const std::string& payload) {
+    static const GlyphTemplate kFont[] = {
+        {'A', pack5x7(".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#")},
+        {'B', pack5x7("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.")},
+        {'C', pack5x7(".####", "#....", "#....", "#....", "#....", "#....", ".####")},
+        {'D', pack5x7("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.")},
+        {'E', pack5x7("#####", "#....", "#....", "####.", "#....", "#....", "#####")},
+        {'F', pack5x7("#####", "#....", "#....", "####.", "#....", "#....", "#....")},
+        {'G', pack5x7(".####", "#....", "#....", "#..##", "#...#", "#...#", ".####")},
+        {'H', pack5x7("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#")},
+        {'I', pack5x7(".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.")},
+        {'J', pack5x7("..###", "...#.", "...#.", "...#.", "#..#.", "#..#.", ".##..")},
+        {'K', pack5x7("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#")},
+        {'L', pack5x7("#....", "#....", "#....", "#....", "#....", "#....", "#####")},
+        {'M', pack5x7("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#")},
+        {'N', pack5x7("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#")},
+        {'O', pack5x7(".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.")},
+        {'P', pack5x7("####.", "#...#", "#...#", "####.", "#....", "#....", "#....")},
+        {'Q', pack5x7(".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#")},
+        {'R', pack5x7("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#")},
+        {'S', pack5x7(".####", "#....", "#....", ".###.", "....#", "....#", "####.")},
+        {'T', pack5x7("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..")},
+        {'U', pack5x7("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.")},
+        {'V', pack5x7("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#..")},
+        {'W', pack5x7("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#")},
+        {'X', pack5x7("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#")},
+        {'Y', pack5x7("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..")},
+        {'Z', pack5x7("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####")},
+        {'0', pack5x7(".###.", "#..##", "#.#.#", "#.#.#", "##..#", "#...#", ".###.")},
+        {'1', pack5x7("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.")},
+        {'2', pack5x7(".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####")},
+        {'3', pack5x7("####.", "....#", "....#", ".###.", "....#", "....#", "####.")},
+        {'4', pack5x7("#...#", "#...#", "#...#", "#####", "....#", "....#", "....#")},
+        {'5', pack5x7("#####", "#....", "####.", "....#", "....#", "#...#", ".###.")},
+        {'6', pack5x7(".###.", "#....", "####.", "#...#", "#...#", "#...#", ".###.")},
+        {'7', pack5x7("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#...")},
+        {'8', pack5x7(".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.")},
+        {'9', pack5x7(".###.", "#...#", "#...#", ".####", "....#", "....#", ".###.")},
+    };
+    std::vector<std::vector<std::string>> grid;
+    std::unordered_map<std::string, int> counts;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        if (nl > pos) {
+            std::vector<std::string> row;
+            size_t cpos = pos;
+            while (cpos <= nl) {
+                size_t tab = payload.find('\t', cpos);
+                if (tab == std::string::npos || tab > nl) tab = nl;
+                std::string tok = payload.substr(cpos, tab - cpos);
+                counts[tok]++;
+                row.push_back(std::move(tok));
+                if (tab == nl) break;
+                cpos = tab + 1;
+            }
+            if (!row.empty()) grid.push_back(std::move(row));
+        }
+        if (nl == payload.size()) break;
+        pos = nl + 1;
+    }
+    int h = static_cast<int>(grid.size());
+    int w = h > 0 ? static_cast<int>(grid[0].size()) : 0;
+    if (h < 5 || w < 3) return "[]";
+    for (const auto& r : grid) if (static_cast<int>(r.size()) != w) return "[]";
+    std::string bg;
+    int bg_cnt = -1;
+    for (const auto& kv : counts) { if (kv.second > bg_cnt) { bg_cnt = kv.second; bg = kv.first; } }
+
+    // 8-connected components corresponding to candidate glyph strokes (preserves diagonal strokes in A, K, S, V, X, Z)
+    std::vector<uint8_t> vis((size_t)h * (size_t)w, 0);
+    struct GlyphHit { char ch; int x0, y0, x1, y1, dist; };
+    std::vector<GlyphHit> glyphs;
+    std::vector<std::pair<int, int>> st;
+    for (int sr = 0; sr < h; ++sr) {
+        for (int sc = 0; sc < w; ++sc) {
+            size_t sidx = (size_t)sr * (size_t)w + (size_t)sc;
+            if (vis[sidx] || grid[sr][sc] == bg) continue;
+            vis[sidx] = 1;
+            st.clear();
+            st.push_back({sr, sc});
+            int r0 = sr, r1 = sr, c0 = sc, c1 = sc;
+            std::string fg_tok = grid[sr][sc];
+            while (!st.empty()) {
+                auto [r, c] = st.back();
+                st.pop_back();
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        int nr = r + dr, nc = c + dc;
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                            size_t nidx = (size_t)nr * (size_t)w + (size_t)nc;
+                            if (!vis[nidx] && grid[nr][nc] == fg_tok) {
+                                vis[nidx] = 1;
+                                st.push_back({nr, nc});
+                            }
+                        }
+                    }
+                }
+            }
+            int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+            if (bh < 5 || bw < 2 || bh > 28 || bw > 24) continue;
+            // Aspect check for standard glyph (or narrow 'I'/'1')
+            if (bw > bh * 2) continue;
+            uint64_t gmask = 0;
+            for (int gy = 0; gy < 7; ++gy) {
+                int sy = r0 + (gy * bh) / 7;
+                for (int gx = 0; gx < 5; ++gx) {
+                    int sx = c0 + (gx * bw) / 5;
+                    if (grid[sy][sx] == fg_tok) gmask |= (1ULL << (gy * 5 + gx));
+                }
+            }
+            char best_ch = 0;
+            int best_d = 99;
+            for (const auto& gt : kFont) {
+                int d = __builtin_popcountll(gmask ^ gt.mask);
+                if (d < best_d) { best_d = d; best_ch = gt.ch; }
+            }
+            if (best_ch && best_d <= 5) {
+                glyphs.push_back({best_ch, c0, r0, c1 + 1, r1 + 1, best_d});
+            }
+        }
+    }
+    if (glyphs.empty()) return "[]";
+    std::sort(glyphs.begin(), glyphs.end(), [](const GlyphHit& a, const GlyphHit& b) {
+        if (std::abs(a.y0 - b.y0) > 3) return a.y0 < b.y0;
+        return a.x0 < b.x0;
+    });
+    struct WordBox { std::string text; int x0, y0, x1, y1, total_dist; };
+    std::vector<WordBox> words;
+    for (const auto& g : glyphs) {
+        if (!words.empty()) {
+            auto& wcur = words.back();
+            int gap = g.x0 - wcur.x1;
+            int dy = std::abs(g.y0 - wcur.y0);
+            int gh = std::max(5, g.y1 - g.y0);
+            if (dy <= 3 && gap >= 0 && gap <= std::max(3, gh / 2)) {
+                wcur.text.push_back(g.ch);
+                wcur.x1 = std::max(wcur.x1, g.x1);
+                wcur.y0 = std::min(wcur.y0, g.y0);
+                wcur.y1 = std::max(wcur.y1, g.y1);
+                wcur.total_dist += g.dist;
+                continue;
+            }
+        }
+        words.push_back({std::string(1, g.ch), g.x0, g.y0, g.x1, g.y1, g.dist});
+    }
+    std::ostringstream os;
+    os << "[";
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (i) os << ",";
+        double cx = (words[i].x0 + words[i].x1) * 0.5;
+        double cy = (words[i].y0 + words[i].y1) * 0.5;
+        os << "{\"text\":\"" << json_escape(words[i].text)
+           << "\",\"left\":" << words[i].x0
+           << ",\"top\":" << words[i].y0
+           << ",\"width\":" << (words[i].x1 - words[i].x0)
+           << ",\"height\":" << (words[i].y1 - words[i].y0)
+           << ",\"centroid\":[" << cx << "," << cy << "]"
+           << ",\"dist\":" << words[i].total_dist << "}";
+    }
+    os << "]";
+    return os.str();
+}
+
 thread_local std::string g_last_result;
 
 }  // namespace
@@ -1334,6 +1676,17 @@ const char* cpp_ruler_infer_rules(const char* payload, int max_depth, int max_ru
 
 const char* cpp_segment_ui_widgets_2d(const char* payload, int min_w, int min_h) {
     g_last_result = run_segment_ui_widgets_2d(payload ? std::string(payload) : std::string(), min_w, min_h);
+    return g_last_result.c_str();
+}
+
+const char* cpp_slotted_alpha_canon(const char* expr) {
+    if (!expr) return "{\"canonical\":\"\",\"slot_count\":0}";
+    g_last_result = run_slotted_alpha_canon(std::string(expr));
+    return g_last_result.c_str();
+}
+
+const char* cpp_ocr_widgets_5x7(const char* payload) {
+    g_last_result = run_ocr_widgets_5x7(payload ? std::string(payload) : std::string());
     return g_last_result.c_str();
 }
 

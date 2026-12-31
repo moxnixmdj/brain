@@ -129,9 +129,12 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
         if ans is None and m_txt and getattr(self, "world_kb", None) is not None:
             try:
                 _kb_s = self.world_kb.solve_with_compiled_schemas(m_txt)
-                if isinstance(_kb_s, Mapping) and _kb_s.get("solved") and _kb_s.get("value") is not None:
-                    ans = _kb_s["value"]
-                    _math_src = str(_kb_s.get("schema_id") or "world_kb_compiled_schema")
+                _kb_val = _kb_s.get("value") if isinstance(_kb_s, Mapping) else None
+                if _kb_val is None and isinstance(_kb_s, Mapping):
+                    _kb_val = _kb_s.get("answer")
+                if isinstance(_kb_s, Mapping) and (_kb_s.get("solved") or _kb_val is not None) and _kb_val is not None:
+                    ans = _kb_val
+                    _math_src = str(_kb_s.get("schema_id") or _kb_s.get("schema_key") or "world_kb_compiled_schema")
             except Exception:
                 pass
         if ans is None and m_txt:
@@ -1962,6 +1965,28 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                                         for t in test_raw
                                     ]
                                     solver_fb = f"arc_wake_sleep_astar:{_ws_nm}"
+                            except Exception:
+                                preds_fb = []
+                        if not preds_fb and (time.perf_counter() - _arc_t0) < 1.25:
+                            try:
+                                from canonical.runtime.finite_affine_grid_operator_inducer_v1 import (
+                                    induce as _fag_induce,
+                                    predict as _fag_predict,
+                                )
+                                _fag_res = _fag_induce(train_raw, max_candidates=60000)
+                                if _fag_res.get("status") == "EXACT_OPERATORS":
+                                    _fag_preds: List[Any] = []
+                                    _fag_ok = True
+                                    for _t_it in test_raw:
+                                        _fp = _fag_predict(_fag_res, _t_it["input"])
+                                        if _fp.get("status") == "PREDICTED" and _fp.get("prediction") is not None:
+                                            _fag_preds.append(_fp["prediction"])
+                                        else:
+                                            _fag_ok = False
+                                            break
+                                    if _fag_ok and _fag_preds:
+                                        preds_fb = _fag_preds
+                                        solver_fb = "finite_affine_grid_operator_inducer_v1"
                             except Exception:
                                 preds_fb = []
                         if not preds_fb and (task.get("allow_slow_fallbacks") or float(task.get("budget_ms") or 0) >= 1200) and time.perf_counter() - _arc_t0 < 1.2:

@@ -39,6 +39,12 @@ def _get_lib() -> Optional[ctypes.CDLL]:
     if hasattr(lib, "cpp_segment_ui_widgets_2d"):
         lib.cpp_segment_ui_widgets_2d.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         lib.cpp_segment_ui_widgets_2d.restype = ctypes.c_char_p
+    if hasattr(lib, "cpp_slotted_alpha_canon"):
+        lib.cpp_slotted_alpha_canon.argtypes = [ctypes.c_char_p]
+        lib.cpp_slotted_alpha_canon.restype = ctypes.c_char_p
+    if hasattr(lib, "cpp_ocr_widgets_5x7"):
+        lib.cpp_ocr_widgets_5x7.argtypes = [ctypes.c_char_p]
+        lib.cpp_ocr_widgets_5x7.restype = ctypes.c_char_p
     _LIB = lib
     return _LIB
 
@@ -204,5 +210,34 @@ def cpp_segment_ui_widgets_2d(
         b["crop"] = crop
         b["backend"] = "cpp17_ui_segment"
         out.append(b)
+    return out
+
+
+def cpp_slotted_alpha_canon(expr: str) -> Optional[Dict[str, Any]]:
+    """PLDI-2025 Slotted E-Graph alpha-equivalence + AC symmetry canonicalizer (`0` weights)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "cpp_slotted_alpha_canon") or not expr:
+        return None
+    raw = lib.cpp_slotted_alpha_canon(str(expr).encode("utf-8", errors="ignore"))
+    if not raw:
+        return None
+    out = json.loads(raw.decode("utf-8"))
+    out["backend"] = "cpp17_slotted_alpha"
+    out["weights"] = 0
+    return out
+
+
+def cpp_ocr_widgets_5x7(canvas_2d: Sequence[Sequence[Any]]) -> Optional[List[Dict[str, Any]]]:
+    """C++17 deterministic 5x7 bitmap glyph OCR over quantized 2D UI grids (`0` weights)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "cpp_ocr_widgets_5x7") or not canvas_2d:
+        return None
+    payload = "\n".join("\t".join(str(cell) for cell in row) for row in canvas_2d).encode("utf-8", errors="ignore")
+    raw = lib.cpp_ocr_widgets_5x7(payload)
+    if not raw:
+        return None
+    out = json.loads(raw.decode("utf-8"))
+    for tok in out:
+        tok["backend"] = "cpp17_ocr_5x7"
     return out
 

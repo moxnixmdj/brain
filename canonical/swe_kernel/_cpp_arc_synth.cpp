@@ -13543,36 +13543,56 @@ static bool try_object_map_and_rot_sym_combinators(const Task& task, std::vector
     return false;
 }
 
-// Family 66: ARC-AGI-2 Object-Count-Changing Relational Replicator & Anchor-Tree Stamp
+// Family 66: ARC-AGI-2 Object-Count-Changing Relational Replicator & BBox-Affine Stamp
 static bool try_relational_object_tree_stamp_and_count_extrap(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
     if (task.n_tr < 2 || task.expired()) return false;
     for (int i = 0; i < task.n_tr; ++i) {
         if (task.tr_in[i].h != task.tr_out[i].h || task.tr_in[i].w != task.tr_out[i].w) return false;
     }
-    // Extract deterministic relational offset vectors from input objects to newly spawned output objects
-    std::vector<std::pair<int, int>> candidate_vecs;
+    // Extract both constant (dr, dc) shifts and object-bbox-relative affine shifts (mh*bh + ch, mw*bw + cw)
+    struct ShiftModel {
+        bool relative;
+        int dr, dc;      // constant shift when !relative, else (ch, cw)
+        int mh, mw;      // multipliers of object (bh, bw) when relative
+    };
+    std::vector<ShiftModel> models;
     {
         uint8_t bg0 = infer_bg(task.tr_in[0]);
         auto ic0 = extract_components(task.tr_in[0], bg0, true, true);
         auto oc0 = extract_components(task.tr_out[0], infer_bg(task.tr_out[0]), true, true);
         if (ic0.empty() || oc0.size() <= ic0.size() || ic0.size() > 16 || oc0.size() > 48) return false;
+        std::vector<std::pair<int, int>> raw_vecs;
         for (const auto& sc : ic0) {
+            int bh = std::max(1, sc.max_r - sc.min_r + 1);
+            int bw = std::max(1, sc.max_c - sc.min_c + 1);
             for (const auto& dc : oc0) {
                 if (sc.area != dc.area) continue;
                 int dr = dc.min_r - sc.min_r;
                 int dc_off = dc.min_c - sc.min_c;
                 if (dr == 0 && dc_off == 0) continue;
-                if (std::find(candidate_vecs.begin(), candidate_vecs.end(), std::make_pair(dr, dc_off)) == candidate_vecs.end()) {
-                    candidate_vecs.push_back({dr, dc_off});
-                    if (candidate_vecs.size() >= 12) break;
+                if (std::find(raw_vecs.begin(), raw_vecs.end(), std::make_pair(dr, dc_off)) == raw_vecs.end()) {
+                    raw_vecs.push_back({dr, dc_off});
+                    models.push_back({false, dr, dc_off, 0, 0});
+                    // Check bbox-relative decomposition (dr = mh*bh + ch, dc_off = mw*bw + cw)
+                    for (int mh = -1; mh <= 2; ++mh) {
+                        int ch = dr - mh * bh;
+                        if (std::abs(ch) > 2) continue;
+                        for (int mw = -1; mw <= 2; ++mw) {
+                            if (mh == 0 && mw == 0) continue;
+                            int cw = dc_off - mw * bw;
+                            if (std::abs(cw) > 2) continue;
+                            models.push_back({true, ch, cw, mh, mw});
+                        }
+                    }
+                    if (raw_vecs.size() >= 12) break;
                 }
             }
-            if (candidate_vecs.size() >= 12) break;
+            if (raw_vecs.size() >= 12) break;
         }
     }
-    if (candidate_vecs.empty()) return false;
+    if (models.empty()) return false;
 
-    for (const auto& vec : candidate_vecs) {
+    for (const auto& m : models) {
         if (task.expired()) break;
         for (int repeat_k = 1; repeat_k <= 3; ++repeat_k) {
             for (int recolor_mode = 0; recolor_mode <= 1; ++recolor_mode) {
@@ -13582,9 +13602,13 @@ static bool try_relational_object_tree_stamp_and_count_extrap(const Task& task, 
                     if (comps.empty()) return false;
                     out = in;
                     for (const auto& cp : comps) {
+                        int bh = std::max(1, cp.max_r - cp.min_r + 1);
+                        int bw = std::max(1, cp.max_c - cp.min_c + 1);
+                        int base_dr = m.relative ? (m.mh * bh + m.dr) : m.dr;
+                        int base_dc = m.relative ? (m.mw * bw + m.dc) : m.dc;
                         for (int step = 1; step <= repeat_k; ++step) {
-                            int sr = vec.first * step;
-                            int sc = vec.second * step;
+                            int sr = base_dr * step;
+                            int sc = base_dc * step;
                             for (auto [r, c] : cp.cells) {
                                 int nr = r + sr, nc = c + sc;
                                 if (nr >= 0 && nr < in.h && nc >= 0 && nc < in.w) {
@@ -13610,7 +13634,7 @@ static bool try_relational_object_tree_stamp_and_count_extrap(const Task& task, 
                         preds_out.push_back(std::move(p));
                     }
                     if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_rep(g, p) ? p : g; })) {
-                        name_out = "cpp_rel_obj_tree_stamp_k" + std::to_string(repeat_k);
+                        name_out = std::string(m.relative ? "cpp_rel_obj_bbox_stamp_k" : "cpp_rel_obj_tree_stamp_k") + std::to_string(repeat_k);
                         return true;
                     }
                 }

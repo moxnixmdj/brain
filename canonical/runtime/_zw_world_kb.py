@@ -1915,10 +1915,36 @@ class StructuredWorldKB:
             "weights": 0,
         }
 
+    def ensure_core_equation_schemas_compiled(self) -> int:
+        """Lazily JIT-compile foundational physics/geometry/CS equation schemas once on demand."""
+        if self.__dict__.get("_core_equation_schemas_seeded"):
+            return 0
+        self.__dict__["_core_equation_schemas_seeded"] = True
+        core_laws = [
+            {"id": "law:kinetic_energy", "title": "Kinetic energy", "text": "Kinetic energy formula K = 0.5 * m * v^2 in J with kg and m/s."},
+            {"id": "law:newton_second", "title": "Newton second law", "text": "Force formula F = m * a in N with kg."},
+            {"id": "law:ohms_law", "title": "Ohms law", "text": "Voltage formula V = I * R in V with A and Ohm."},
+            {"id": "law:electric_power", "title": "Electric power", "text": "Electrical power P = V * I in W with V and A."},
+            {"id": "law:momentum", "title": "Linear momentum", "text": "Momentum formula p = m * v with kg and m/s."},
+            {"id": "law:mechanical_work", "title": "Mechanical work", "text": "Work formula W = F * d in J with N and m."},
+            {"id": "law:potential_energy", "title": "Gravitational potential energy", "text": "Potential energy PE = m * g * h in J with kg and m."},
+            {"id": "law:heat_capacity", "title": "Thermal heat", "text": "Heat transfer Q = m * c * dT in J with kg and K."},
+            {"id": "law:wave_speed", "title": "Wave speed", "text": "Wave speed v = f * lam in m/s with Hz and m."},
+            {"id": "law:circle_area", "title": "Circle area", "text": "Circle area A = pi * r^2 in m."},
+            {"id": "law:circle_circumference", "title": "Circle circumference", "text": "Circle circumference C = 2 * pi * r in m."},
+            {"id": "law:pythagoras", "title": "Pythagorean hypotenuse", "text": "Hypotenuse c = sqrt(a^2 + b^2)."},
+        ]
+        res = self.jit_compile_knowledge_stream([{"kind": "records", "docs": core_laws}], max_docs_per_source=16)
+        return int(res.get("typed_schemas_compiled") or 0)
+
     def solve_with_compiled_schemas(self, query: str) -> Optional[Dict[str, Any]]:
         """Evaluate write-time compiled `(pre, formula, ast_ir, post, units)` schemas directly."""
+        if not query:
+            return None
+        if not self.__dict__.get("_jit_compiled_schemas"):
+            self.ensure_core_equation_schemas_compiled()
         schemas = self.__dict__.get("_jit_compiled_schemas") or {}
-        if not schemas or not query:
+        if not schemas:
             return None
         import ast as _ast_s
         import math as _math_s
@@ -1993,7 +2019,10 @@ class StructuredWorldKB:
             return None
         _, s_key, sc, val = best
         return {
+            "solved": True,
+            "value": val,
             "answer": val,
+            "schema_id": s_key,
             "schema_key": s_key,
             "formula": sc.get("formula"),
             "bindings": {v: bindings[v] for v in sc.get("pre", ())},

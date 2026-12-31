@@ -1604,10 +1604,17 @@ def repair_repository(
                         )
                         return _res_m.get("status") == "already_passing"
                     _mk = _audit_mk(_orig_tri, str(_ps_tri), _tri_oracle, max_mutants=6)
+                    _ast_sites = 0
+                    try:
+                        from canonical.tools.mutation_harness_v1 import mutate_sites as _mh_sites
+                        _ast_sites = len(_mh_sites(str(_ps_tri), 1, max(1, len(str(_ps_tri).splitlines()))))
+                    except Exception:
+                        _ast_sites = 0
                     _triad_meta["mutation_audit"] = {
                         "mutants_tested": _mk.get("mutants_tested", 0),
                         "mutants_killed": _mk.get("mutants_killed", 0),
                         "mutation_score": _mk.get("mutation_score", 1.0),
+                        "ast_mutant_sites": _ast_sites,
                     }
                 rep_out["verification_triad"] = _triad_meta
             except Exception:
@@ -1907,6 +1914,25 @@ def repair_repository(
                                 pass
                     except Exception:
                         pass
+                    # Isolate Slotted E-Graph α-canonical signature (never blocked by auxiliary hooks)
+                    if len(psrc) <= 4096:
+                        try:
+                            import ast as _ast_bp
+                            from canonical.runtime.babble_popper_kernel_v1 import ast_to_term as _bp_term
+                            from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_slotted_alpha_canon as _cpp_sac
+                            def _term_to_ir(t_in: Any) -> str:
+                                if not isinstance(t_in, tuple):
+                                    return str(t_in)
+                                if not t_in:
+                                    return "Empty"
+                                if len(t_in) == 1:
+                                    return str(t_in[0])
+                                return f"{t_in[0]}({','.join(_term_to_ir(c) for c in t_in[1:])})"
+                            _sac = _cpp_sac(_term_to_ir(_bp_term(_ast_bp.parse(psrc))))
+                            if isinstance(_sac, Mapping) and _sac.get("canonical"):
+                                rep_out["slotted_alpha_sig"] = str(_sac["canonical"])[:256]
+                        except Exception:
+                            pass
         return rep_out
     from canonical.runtime.causal_angelic_swe_engine_v1 import solve_repository
 
