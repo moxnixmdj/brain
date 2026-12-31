@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "fd6d1fe1362aa87b423f29d01474704865ef38eda0607786411caef925af3951"
+  "value": "27317f62e9794b06f385a3deaa812dc7f8d6430c56a764488e9187b7f81a6e58"
  },
  "engines": [
   {
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "f338317d733cb604d68ff0d61e6115c9ee91e8f5be92cac5845fbf47a77332de",
+   "sha256": "1b1c5a2f8a5ff32f2daf5410f82990e02aac416058d94defabda793d56d4afd0",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "502de493ffb75d5ac96f02da350ba85fa7e2436479647d9591e70162843a28dd"
+  "source_tree_digest": "816873620680d9cef172ebdd7559f3e34933cac56d4c750c2ea548541488bb4b"
  },
  "research_index": [
   {
@@ -358182,12 +358182,15 @@
    "imported_by_count": 2,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_cua_steplearn_v1.py",
-   "sha256": "29f6e72a0d6cf2061ca4a73da5029f127e646abe85b3368411383e402a3cc5f2",
+   "sha256": "c0e8e3260c77d089270c94824ce5c3f687e30bb75d50d184267452ba18efaf1f",
    "summary": "Iter AD Slice 3: Non-AX Visual Widget Segmentation, CoAct-1 Code-First CUA + StepLearn,",
-   "symbol_count": 9,
+   "symbol_count": 12,
    "symbols": [
     "ArcPilotController",
+    "_decode_raw_pixels",
+    "_sample_rows_to_canvas",
     "build_som_ui_graph",
+    "decode_screenshot_native_2d",
     "decode_screenshot_to_canvas_2d",
     "execute_cua_coact_steplearn",
     "ground_non_ax_canvas_step",
@@ -358203,6 +358206,8 @@
     "coact-1": 1,
     "code-first": 1,
     "cua": 2,
+    "decode_raw_pixels": 1,
+    "decode_screenshot_native_2d": 1,
     "decode_screenshot_to_canvas_2d": 1,
     "execute_cua_coact_steplearn": 1,
     "ground_non_ax_canvas_step": 1,
@@ -358210,6 +358215,7 @@
     "non-ax": 1,
     "plan_epistemic_world_model": 1,
     "probe_arc3_dynamics_o1": 1,
+    "sample_rows_to_canvas": 1,
     "segment_ui_widgets_2d": 1,
     "segmentation": 1,
     "slice": 1,
@@ -358873,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "f338317d733cb604d68ff0d61e6115c9ee91e8f5be92cac5845fbf47a77332de",
+   "sha256": "1b1c5a2f8a5ff32f2daf5410f82990e02aac416058d94defabda793d56d4afd0",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -359026,12 +359032,13 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "229fd1e366741ec33b9e6e1a3d94a4357c3d0266c58cd63de8d6ac8db6019e67",
+   "sha256": "0630951958ebb6a36d6b121f1b8b05c00d87521b119ed71eeb2c1d6515e6a86f",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
-   "symbol_count": 3,
+   "symbol_count": 4,
    "symbols": [
     "__getattr__",
     "_core_mod",
+    "_synthesize_verified_greenfield",
     "solve_universal"
    ],
    "terms": {
@@ -359041,6 +359048,7 @@
     "implementation": 1,
     "solve": 1,
     "solve_universal": 2,
+    "synthesize_verified_greenfield": 1,
     "unifiedzeroweightcorev1": 1,
     "universal": 1,
     "v1": 1,
@@ -359055,7 +359063,7 @@
    "imported_by_count": 22,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_world_kb.py",
-   "sha256": "73462a4dac043f2ce60c55fd01d16eeb379c9b0b6da29f1713a38578bff280a4",
+   "sha256": "47e0cc641b97f95aea991e1275c8aa527cb5f615c6ae58562ff2c9facf0b2521",
    "summary": "Compact, lossless, zero-weight structured Scientific & World Knowledge Bank.",
    "symbol_count": 11,
    "symbols": [
@@ -447736,7 +447744,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/cpp_arc_synth_v1.py",
-   "imported_by_count": 17,
+   "imported_by_count": 18,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cpp_arc_synth_v1.py",
    "sha256": "e8037bfb49bf8b4217252c7b1dcc1e3e263bdb27332522c81d4e361f2c5ec7d1",

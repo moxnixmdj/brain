@@ -2030,6 +2030,87 @@ class StructuredWorldKB:
             "weights": 0,
         }
 
+    def query_science_fact(self, query: str) -> Optional[Dict[str, Any]]:
+        """Sub-millisecond exact entity-attribute lookup over indexed science triples & periodic table (`0` weights)."""
+        if not query or not self.triples:
+            return None
+        import re as _re_qf
+
+        q_low = str(query).lower()
+        q_toks = {t for t in _re_qf.findall(r"[a-z0-9_]+", q_low) if len(t) >= 2}
+        if not q_toks:
+            return None
+        _stop = {
+            "what", "is", "the", "of", "in", "at", "to", "for", "and", "or", "find",
+            "value", "degrees", "celsius", "kelvin", "standard", "constant",
+        }
+        q_content = q_toks - _stop
+        if not q_content:
+            return None
+
+        _PRED_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+            "pka": ("pka",),
+            "speed": ("speed", "velocity"),
+            "boiling_point": ("boiling", "boil"),
+            "freezing_point": ("freezing", "freeze", "melting"),
+            "chemical_formula": ("formula", "chemical"),
+            "chemical_symbol": ("symbol",),
+            "atomic_number": ("atomic", "number"),
+            "category": ("category", "group", "type"),
+            "standard_enthalpy_of_formation_298k": ("enthalpy", "formation"),
+            "standard_gibbs_energy_of_formation_298k": ("gibbs", "free", "energy"),
+            "standard_molar_entropy_298k": ("entropy", "molar"),
+            "rate_limiting_enzyme": ("rate", "limiting", "enzyme", "step"),
+            "main_enzyme": ("enzyme",),
+            "moon_count": ("moon", "moons"),
+            "order_from_sun": ("order", "planet", "sun"),
+            "value": ("value", "constant"),
+        }
+
+        best_score = 0
+        best_match: Optional[Tuple[str, str, str]] = None
+        for (subj, pred), vals in self.triples.items():
+            if not vals or pred.startswith("forall_implies:"):
+                continue
+            s_toks = {t for t in subj.split("_") if len(t) >= 2 and t not in _stop}
+            if not s_toks:
+                continue
+            # Require full subject-token coverage for multi-word subjects (or exact match for 1-word subjects)
+            if not (s_toks <= q_toks):
+                continue
+            p_toks = {t for t in pred.split("_") if len(t) >= 2}
+            syn_toks = set(_PRED_SYNONYMS.get(pred, ()))
+            pred_hit = bool((p_toks | syn_toks) & q_content)
+            if not pred_hit and pred == "value" and (s_toks & q_content):
+                pred_hit = True
+            if not pred_hit:
+                continue
+            sc = len(s_toks) * 10 + len((p_toks | syn_toks) & q_content) * 4
+            if pred == "value":
+                sc -= 1
+            if sc > best_score:
+                best_score = sc
+                best_match = (subj, pred, str(vals[0]))
+
+        if best_match is None:
+            return None
+        subj, pred, raw_val = best_match
+        parsed_val: Any = raw_val
+        m_num = _re_qf.fullmatch(r"([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", raw_val.strip())
+        if m_num:
+            fv = float(m_num.group(1))
+            parsed_val = int(fv) if (fv.is_integer() and "." not in m_num.group(1) and "e" not in m_num.group(1).lower()) else fv
+        return {
+            "solved": True,
+            "value": parsed_val,
+            "answer": parsed_val,
+            "raw_value": raw_val,
+            "subject": subj,
+            "predicate": pred,
+            "schema_id": "kb_entity_constant",
+            "weights": 0,
+        }
+
     def ingest_workspace_and_stdlib_jit(
         self,
         *,

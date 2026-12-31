@@ -13644,6 +13644,101 @@ static bool try_relational_object_tree_stamp_and_count_extrap(const Task& task, 
     return false;
 }
 
+// Family 67: ARC-AGI-2 Exact 2D Periodic Band / Tile Completion & Occlusion Repair
+static bool try_periodic_2d_band_infill_and_repair(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 1 || task.expired()) return false;
+    for (int i = 0; i < task.n_tr; ++i) {
+        if (task.tr_in[i].h != task.tr_out[i].h || task.tr_in[i].w != task.tr_out[i].w) return false;
+    }
+    auto find_period_for_grid = [&](const Grid& in, uint8_t bg, int& best_pr, int& best_pc) -> bool {
+        int max_pr = std::min(in.h, 12);
+        int max_pc = std::min(in.w, 12);
+        int best_area = 1e9;
+        best_pr = best_pc = 0;
+        for (int pr = 1; pr <= max_pr; ++pr) {
+            for (int pc = 1; pc <= max_pc; ++pc) {
+                if (pr == in.h && pc == in.w) continue;
+                if (pr * pc >= best_area) continue;
+                std::vector<int> tile((size_t)(pr * pc), -1);
+                bool consistent = true;
+                int non_bg_filled = 0;
+                for (int r = 0; r < in.h && consistent; ++r) {
+                    for (int c = 0; c < in.w; ++c) {
+                        uint8_t v = in.at(r, c);
+                        if (v == bg) continue;
+                        int tidx = (r % pr) * pc + (c % pc);
+                        if (tile[tidx] == -1) {
+                            tile[tidx] = static_cast<int>(v);
+                            non_bg_filled++;
+                        } else if (tile[tidx] != static_cast<int>(v)) {
+                            consistent = false;
+                            break;
+                        }
+                    }
+                }
+                if (consistent && non_bg_filled > 0) {
+                    bool all_tile_known = true;
+                    for (int tv : tile) {
+                        if (tv == -1) { all_tile_known = false; break; }
+                    }
+                    if (all_tile_known) {
+                        best_area = pr * pc;
+                        best_pr = pr;
+                        best_pc = pc;
+                    }
+                }
+            }
+        }
+        return best_pr > 0 && best_pc > 0;
+    };
+
+    // Test candidate hole/occluded color: 0 (standard ARC empty) and infer_bg(in)
+    for (int bg_mode = 0; bg_mode <= 1 && !task.expired(); ++bg_mode) {
+        for (int fill_only_bg = 0; fill_only_bg <= 1; ++fill_only_bg) {
+            auto apply_periodic = [&](const Grid& in, Grid& out) -> bool {
+                uint8_t bg = (bg_mode == 0) ? 0 : infer_bg(in);
+                int pr = 0, pc = 0;
+                if (!find_period_for_grid(in, bg, pr, pc)) return false;
+                std::vector<int> tile((size_t)(pr * pc), static_cast<int>(bg));
+                for (int r = 0; r < in.h; ++r) {
+                    for (int c = 0; c < in.w; ++c) {
+                        uint8_t v = in.at(r, c);
+                        if (v != bg) tile[(r % pr) * pc + (c % pc)] = static_cast<int>(v);
+                    }
+                }
+                out = in;
+                for (int r = 0; r < in.h; ++r) {
+                    for (int c = 0; c < in.w; ++c) {
+                        if (!fill_only_bg || out.at(r, c) == bg) {
+                            out.set(r, c, static_cast<uint8_t>(tile[(r % pr) * pc + (c % pc)]));
+                        }
+                    }
+                }
+                return true;
+            };
+            bool ok = true;
+            for (int i = 0; i < task.n_tr; ++i) {
+                Grid p;
+                if (!apply_periodic(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+            }
+            if (ok) {
+                preds_out.clear();
+                bool tok = true;
+                for (const auto& te : task.te_in) {
+                    Grid p;
+                    if (!apply_periodic(te, p)) { tok = false; break; }
+                    preds_out.push_back(std::move(p));
+                }
+                if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_periodic(g, p) ? p : g; })) {
+                    name_out = fill_only_bg ? "cpp_periodic_2d_infill_bg" : "cpp_periodic_2d_infill_all";
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std::string& prog_name, int depth, int start_family, int* matched_family_out = nullptr) {
     uint64_t skel_key = (depth == 0 && start_family == 0) ? compute_task_skeleton_key(task) : 0ULL;
     auto record_skel = [&](int fam) {
@@ -13657,7 +13752,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     };
 
     typedef bool (*FamFn)(const Task&, std::vector<Grid>&, std::string&);
-    static const FamFn kSimpleFams[67] = {
+    static const FamFn kSimpleFams[68] = {
         try_panel_boolean_algebra,
         try_panel_composed_reduce,
         try_panel_selector_reduce,
@@ -13725,6 +13820,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
         try_component_crop_predicate_and_tile_extrap,
         try_object_map_and_rot_sym_combinators,
         try_relational_object_tree_stamp_and_count_extrap,
+        try_periodic_2d_band_infill_and_repair,
     };
 
     auto run_fam = [&](int fam, FamFn fn) -> bool {
@@ -13746,7 +13842,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
             if (it != g_skeleton_bank.end()) cached_fams = it->second;
         }
         for (int cf : cached_fams) {
-            if (cf >= 0 && cf < 67 && kSimpleFams[cf] != nullptr && !task.expired()) {
+            if (cf >= 0 && cf < 68 && kSimpleFams[cf] != nullptr && !task.expired()) {
                 if (kSimpleFams[cf](task, preds, prog_name)) {
                     if (matched_family_out) *matched_family_out = cf;
                     return true;
@@ -13763,6 +13859,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 64 >= start_family && run_fam(64, kSimpleFams[64])) return true;
     if (depth == 0 && 65 >= start_family && run_fam(65, kSimpleFams[65])) return true;
     if (depth == 0 && 66 >= start_family && run_fam(66, kSimpleFams[66])) return true;
+    if (depth == 0 && 67 >= start_family && run_fam(67, kSimpleFams[67])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }

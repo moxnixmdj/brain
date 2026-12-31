@@ -83,21 +83,13 @@ def segment_ui_widgets_2d(
     return widgets
 
 
-def decode_screenshot_to_canvas_2d(
-    screenshot_bytes: bytes,
-    *,
-    grid_w: int = 32,
-    grid_h: int = 24,
-) -> Tuple[List[List[str]], float, float]:
-    """Pure-stdlib PNG/PPM screenshot decoder -> quantized 2D palette grid (`0` weights, `0` PIL).
-
-    Returns `(canvas_2d, scale_x, scale_y)` where `(col * scale_x, row * scale_y)` maps back to native pixels.
-    """
+def _decode_raw_pixels(screenshot_bytes: bytes) -> Tuple[int, int, int, List[bytes]]:
+    """Pure-stdlib PNG/PPM raw pixel decoder -> `(w, h, bpp, rows)` (`0` weights, `0` PIL)."""
     import struct
     import zlib
 
     if not screenshot_bytes:
-        return [], 1.0, 1.0
+        return 0, 0, 0, []
     w = h = 0
     rgb_rows: List[bytes] = []
     bpp = 3
@@ -117,14 +109,14 @@ def decode_screenshot_to_canvas_2d(
             elif ctype == b"IEND":
                 break
         if w <= 0 or h <= 0 or bit_depth != 8 or not idat:
-            return [], 1.0, 1.0
+            return 0, 0, 0, []
         bpp = {0: 1, 2: 3, 4: 2, 6: 4}.get(color_type, 0)
         if bpp == 0:
-            return [], 1.0, 1.0
+            return 0, 0, 0, []
         raw = zlib.decompress(bytes(idat))
         stride = w * bpp
         if len(raw) < h * (stride + 1):
-            return [], 1.0, 1.0
+            return 0, 0, 0, []
         prev = bytearray(stride)
         for r in range(h):
             off = r * (stride + 1)
@@ -153,28 +145,36 @@ def decode_screenshot_to_canvas_2d(
     elif screenshot_bytes.startswith(b"P6"):
         m_ppm = re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s", screenshot_bytes)
         if not m_ppm:
-            return [], 1.0, 1.0
+            return 0, 0, 0, []
         w, h = int(m_ppm.group(1)), int(m_ppm.group(2))
         bpp = 3
         pix = screenshot_bytes[m_ppm.end() :]
         if len(pix) < w * h * 3:
-            return [], 1.0, 1.0
+            return 0, 0, 0, []
         for r in range(h):
             rgb_rows.append(pix[r * w * 3 : (r + 1) * w * 3])
     else:
-        return [], 1.0, 1.0
+        return 0, 0, 0, []
+    return w, h, bpp, rgb_rows
 
-    gw = max(4, min(grid_w, w))
-    gh = max(4, min(grid_h, h))
+
+def _sample_rows_to_canvas(
+    w: int,
+    h: int,
+    bpp: int,
+    rgb_rows: Sequence[bytes],
+    gw: int,
+    gh: int,
+) -> Tuple[List[List[str]], float, float]:
     sx = w / float(gw)
     sy = h / float(gh)
     canvas: List[List[str]] = []
     for gr in range(gh):
-        sr = min(h - 1, int((gr + 0.5) * sy))
+        sr = min(h - 1, int(gr * sy)) if sx == 1.0 and sy == 1.0 else min(h - 1, int((gr + 0.5) * sy))
         row_b = rgb_rows[sr]
         row_out: List[str] = []
         for gc in range(gw):
-            sc = min(w - 1, int((gc + 0.5) * sx))
+            sc = min(w - 1, int(gc * sx)) if sx == 1.0 and sy == 1.0 else min(w - 1, int((gc + 0.5) * sx))
             idx = sc * bpp
             if bpp >= 3:
                 rv, gv, bv = row_b[idx] >> 5, row_b[idx + 1] >> 5, row_b[idx + 2] >> 5
@@ -184,6 +184,41 @@ def decode_screenshot_to_canvas_2d(
             row_out.append(f"{rv}{gv}{bv}")
         canvas.append(row_out)
     return canvas, sx, sy
+
+
+def decode_screenshot_native_2d(
+    screenshot_bytes: bytes,
+    *,
+    max_dim: int = 1024,
+) -> Tuple[List[List[str]], float, float]:
+    """Decode PNG/PPM at 1:1 native pixel resolution (`max_dim` cap) so glyphs are never smeared (`0` weights)."""
+    w, h, bpp, rgb_rows = _decode_raw_pixels(screenshot_bytes)
+    if w <= 0 or h <= 0 or not rgb_rows:
+        return [], 1.0, 1.0
+    stride = 1
+    while max(w // stride, h // stride) > max_dim:
+        stride += 1
+    gw = max(4, w // stride)
+    gh = max(4, h // stride)
+    return _sample_rows_to_canvas(w, h, bpp, rgb_rows, gw, gh)
+
+
+def decode_screenshot_to_canvas_2d(
+    screenshot_bytes: bytes,
+    *,
+    grid_w: int = 32,
+    grid_h: int = 24,
+) -> Tuple[List[List[str]], float, float]:
+    """Pure-stdlib PNG/PPM screenshot decoder -> quantized 2D palette grid (`0` weights, `0` PIL).
+
+    Returns `(canvas_2d, scale_x, scale_y)` where `(col * scale_x, row * scale_y)` maps back to native pixels.
+    """
+    w, h, bpp, rgb_rows = _decode_raw_pixels(screenshot_bytes)
+    if w <= 0 or h <= 0 or not rgb_rows:
+        return [], 1.0, 1.0
+    gw = max(4, min(grid_w, w))
+    gh = max(4, min(grid_h, h))
+    return _sample_rows_to_canvas(w, h, bpp, rgb_rows, gw, gh)
 
 
 def build_som_ui_graph(
@@ -225,9 +260,10 @@ def ground_non_ax_canvas_step(
     toks = list(ocr_tokens)
     sx = sy = 1.0
     if canvas_2d is None and screenshot_bytes:
-        canvas_2d, sx, sy = decode_screenshot_to_canvas_2d(screenshot_bytes)
+        canvas_2d, sx, sy = decode_screenshot_native_2d(screenshot_bytes)
     if canvas_2d is None:
         canvas_2d = []
+    widgets = segment_ui_widgets_2d(canvas_2d)
     if screenshot_bytes and not toks:
         try:
             from canonical.runtime.osworld_v21_positioned_ocr_observer_v1 import observe_screenshot
@@ -256,9 +292,40 @@ def ground_non_ax_canvas_step(
                     "height": float(oh.get("height", 0)) * sy,
                     "backend": "cpp17_ocr_5x7",
                 })
+            # Zoom-to-Essence: 1:1 & multi-scale integer crop OCR inside each coarse widget
+            # so glyphs on colored/solid buttons or 2x/3x UI scaling are never masked by global bg
+            for wd in widgets:
+                bx0, by0, bx1, by1 = wd["bbox"]
+                if wd["width"] < 8 or wd["height"] < 7:
+                    continue
+                nbx0, nby0, nbx1, nby1 = bx0 * sx, by0 * sy, bx1 * sx, by1 * sy
+                has_hit = any(
+                    nbx0 <= float(tk.get("left", 0)) + float(tk.get("width", 0)) * 0.5 <= nbx1
+                    and nby0 <= float(tk.get("top", 0)) + float(tk.get("height", 0)) * 0.5 <= nby1
+                    for tk in toks
+                )
+                if has_hit:
+                    continue
+                crop = wd["crop"]
+                scales = (1, 2, 3) if wd["height"] >= 14 else (1,)
+                for k in scales:
+                    sub_crop = crop if k == 1 else [row[::k] for row in crop[::k]]
+                    if len(sub_crop) < 5 or (len(sub_crop[0]) if sub_crop else 0) < 3:
+                        continue
+                    sub_hits = cpp_ocr_widgets_5x7(sub_crop) or []
+                    if sub_hits:
+                        for oh in sub_hits:
+                            toks.append({
+                                "text": oh.get("text", ""),
+                                "left": (bx0 + float(oh.get("left", 0)) * k) * sx,
+                                "top": (by0 + float(oh.get("top", 0)) * k) * sy,
+                                "width": float(oh.get("width", 0)) * k * sx,
+                                "height": float(oh.get("height", 0)) * k * sy,
+                                "backend": f"cpp17_zoom_ocr_5x7_x{k}",
+                            })
+                        break
         except Exception:
             pass
-    widgets = segment_ui_widgets_2d(canvas_2d)
     som_marks = build_som_ui_graph(widgets, sx=sx, sy=sy)
     canvas_h = len(canvas_2d)
     canvas_w = len(canvas_2d[0]) if canvas_h else 0

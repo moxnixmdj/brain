@@ -4535,6 +4535,58 @@ def synthesize_structural_python_body(
                 if _verify_body(pnames, cand, examples):
                     return cand
 
+    # 4b. General structural recursion combinators over nested dict/list trees (dict|list -> int|float|list|dict)
+    if len(pnames) in (1, 2) and any(isinstance(args[0], (dict, list, tuple)) for args, _ in examples):
+        root_p = pnames[0]
+        if len(pnames) == 2 and all(isinstance(args[0], dict) and isinstance(args[1], str) and isinstance(exp, dict) for args, exp in examples):
+            sep_p = pnames[1]
+            cand_flat2 = "\n".join([
+                "def _flat(_m, _pfx=''):",
+                "    _out = {}",
+                "    for _k, _v in _m.items():",
+                f"        _nk = f'{{_pfx}}{{{sep_p}}}{{_k}}' if _pfx else str(_k)",
+                "        if isinstance(_v, dict) and _v:",
+                "            _out.update(_flat(_v, _nk))",
+                "        else:",
+                "            _out[_nk] = _v",
+                "    return _out",
+                f"return _flat({root_p})",
+            ])
+            if _verify_body(pnames, cand_flat2, examples):
+                return cand_flat2
+        if len(pnames) == 1 and all(isinstance(exp, (int, float)) and not isinstance(exp, bool) for _, exp in examples):
+            for cand_tree in (
+                "\n".join([
+                    "def _agg(_x):",
+                    "    if isinstance(_x, dict):",
+                    "        return sum(_agg(_v) for _v in _x.values())",
+                    "    if isinstance(_x, (list, tuple)):",
+                    "        return sum(_agg(_v) for _v in _x)",
+                    "    return _x if isinstance(_x, (int, float)) and not isinstance(_x, bool) else 0",
+                    f"return _agg({root_p})",
+                ]),
+                "\n".join([
+                    "def _depth(_x):",
+                    "    if isinstance(_x, dict):",
+                    "        return 1 + max((_depth(_v) for _v in _x.values()), default=0)",
+                    "    if isinstance(_x, (list, tuple)):",
+                    "        return 1 + max((_depth(_v) for _v in _x), default=0)",
+                    "    return 0",
+                    f"return _depth({root_p})",
+                ]),
+                "\n".join([
+                    "def _leaves(_x):",
+                    "    if isinstance(_x, dict):",
+                    "        return sum(_leaves(_v) for _v in _x.values()) if _x else 0",
+                    "    if isinstance(_x, (list, tuple)):",
+                    "        return sum(_leaves(_v) for _v in _x) if _x else 0",
+                    "    return 1",
+                    f"return _leaves({root_p})",
+                ]),
+            ):
+                if _verify_body(pnames, cand_tree, examples):
+                    return cand_tree
+
     # 5. Sequence / string recursive combinators (nested list flatten, unique, reverse, palindrome)
     if len(pnames) == 1 and all(isinstance(args[0], list) for args, _ in examples):
         xs = pnames[0]

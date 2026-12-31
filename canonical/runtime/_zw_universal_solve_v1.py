@@ -17,6 +17,132 @@ def __getattr__(name: str) -> Any:
     return getattr(_core_mod(), name)
 
 
+def _synthesize_verified_greenfield(
+    core: Any,
+    *,
+    spec_txt: str,
+    tests: Sequence[str],
+    func_name_hint: str = "",
+) -> Optional[Dict[str, Any]]:
+    """General signature + default-arg + AST test-example greenfield synthesizer (`0` hardcoding)."""
+    import re as _re_gf
+
+    if not tests and not spec_txt:
+        return None
+    fn_nm = str(func_name_hint or "").strip()
+    pnames: List[str] = []
+    defaults: Dict[str, str] = {}
+
+    if spec_txt:
+        sig_pat = (
+            rf"\b(?:def\s+)?({_re_gf.escape(fn_nm)})\s*\(([^()]*)\)"
+            if fn_nm
+            else r"\b(?:def\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)"
+        )
+        m_sig = _re_gf.search(sig_pat, spec_txt)
+        if m_sig:
+            if not fn_nm:
+                fn_nm = m_sig.group(1)
+            for raw_p in m_sig.group(2).split(","):
+                rp = raw_p.strip()
+                if not rp or rp in ("/", "*"):
+                    continue
+                if "=" in rp:
+                    lhs_p, rhs_p = rp.split("=", 1)
+                    pn = lhs_p.split(":", 1)[0].strip()
+                    if pn.isidentifier():
+                        pnames.append(pn)
+                        defaults[pn] = rhs_p.strip()
+                else:
+                    pn = rp.split(":", 1)[0].strip()
+                    if pn.isidentifier():
+                        pnames.append(pn)
+
+    def _verify_tests(code_str: str) -> bool:
+        try:
+            ns_v: Dict[str, Any] = {}
+            exec(compile(code_str, "<zw_gf_synth>", "exec"), ns_v)
+            for t_stmt in tests:
+                exec(compile(str(t_stmt), "<zw_gf_test>", "exec"), ns_v)
+            return True
+        except Exception:
+            return False
+
+    # Parse AST assert examples (including keyword args + default values)
+    parsed_calls: List[Tuple[str, Tuple[Any, ...], Dict[str, Any], Any]] = []
+    for t_ln in tests:
+        try:
+            t_mod = ast.parse(str(t_ln))
+        except SyntaxError:
+            continue
+        for st in t_mod.body:
+            if (
+                isinstance(st, ast.Assert)
+                and isinstance(st.test, ast.Compare)
+                and len(st.test.ops) == 1
+                and isinstance(st.test.ops[0], ast.Eq)
+                and isinstance(st.test.left, ast.Call)
+                and isinstance(st.test.left.func, ast.Name)
+            ):
+                try:
+                    a_vals = tuple(ast.literal_eval(a) for a in st.test.left.args)
+                    kw_vals = {
+                        str(kw.arg): ast.literal_eval(kw.value)
+                        for kw in st.test.left.keywords
+                        if kw.arg is not None
+                    }
+                    e_val = ast.literal_eval(st.test.comparators[0])
+                    parsed_calls.append((st.test.left.func.id, a_vals, kw_vals, e_val))
+                except Exception:
+                    continue
+
+    if not fn_nm and parsed_calls:
+        fn_nm = parsed_calls[0][0]
+    if not fn_nm:
+        return None
+
+    eval_defaults: Dict[str, Any] = {}
+    for dn, dv in defaults.items():
+        try:
+            eval_defaults[dn] = ast.literal_eval(dv)
+        except Exception:
+            pass
+
+    if parsed_calls:
+        if not pnames:
+            max_a = max(len(a) + len(kw) for _, a, kw, _ in parsed_calls)
+            pnames = [f"x{i}" for i in range(max_a)]
+        norm_ex: List[Tuple[Tuple[Any, ...], Any]] = []
+        for cname, a_vals, kw_vals, e_val in parsed_calls:
+            if cname != fn_nm:
+                continue
+            row = list(a_vals)
+            while len(row) < len(pnames):
+                pn = pnames[len(row)]
+                if pn in kw_vals:
+                    row.append(kw_vals[pn])
+                elif pn in eval_defaults:
+                    row.append(eval_defaults[pn])
+                else:
+                    break
+            if len(row) == len(pnames):
+                norm_ex.append((tuple(row), e_val))
+        if norm_ex:
+            body = core.synthesize_with_memory(pnames, norm_ex)
+            if body:
+                sig_items = [f"{p}={defaults[p]}" if p in defaults else p for p in pnames]
+                code = f"def {fn_nm}({', '.join(sig_items)}):\n" + "\n".join("    " + ln for ln in body.splitlines()) + "\n"
+                if _verify_tests(code):
+                    return {"func_name": fn_nm, "params": pnames, "body": body, "code": code}
+
+    # Try prose synthesis if tests lacked literal AST examples
+    combined = "\n".join([spec_txt, *tests]).strip()
+    pr = core.synthesize_from_prose_spec(combined)
+    if isinstance(pr, dict) and pr.get("code") and _verify_tests(str(pr["code"])):
+        return pr
+    return None
+
+
 def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
     """Single 5-primitive universal entrypoint (JIT Ingest -> Represent/Search -> Verify -> Abstract).
 
@@ -135,6 +261,14 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 if isinstance(_kb_s, Mapping) and (_kb_s.get("solved") or _kb_val is not None) and _kb_val is not None:
                     ans = _kb_val
                     _math_src = str(_kb_s.get("schema_id") or _kb_s.get("schema_key") or "world_kb_compiled_schema")
+            except Exception:
+                pass
+        if ans is None and m_txt and getattr(self, "world_kb", None) is not None and hasattr(self.world_kb, "query_science_fact"):
+            try:
+                _qf_m = self.world_kb.query_science_fact(m_txt)
+                if isinstance(_qf_m, Mapping) and (_qf_m.get("solved") or _qf_m.get("value") is not None):
+                    ans = _qf_m.get("value") if _qf_m.get("value") is not None else _qf_m.get("answer")
+                    _math_src = str(_qf_m.get("schema_id") or "world_kb_entity_triple")
             except Exception:
                 pass
         if ans is None and m_txt:
@@ -904,8 +1038,8 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 _py_tests = [ln.strip() for ln in test_code.splitlines() if ln.strip()]
             patched = src
             repair_info: Dict[str, Any] = {}
-            if not src and (task.get("examples") or task.get("spec") or task.get("prompt") or task.get("query") or _py_tests):
-                _spec_txt = str(task.get("spec") or task.get("prompt") or task.get("query") or "")
+            if not src and (task.get("examples") or task.get("spec") or task.get("prompt") or task.get("query") or task.get("goal") or task.get("instruction") or _py_tests):
+                _spec_txt = str(task.get("spec") or task.get("prompt") or task.get("query") or task.get("goal") or task.get("instruction") or "")
                 _raw_ex = list(task.get("examples") or [])
                 if _raw_ex:
                     _norm_ex = [
@@ -918,7 +1052,7 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                         _lpar = _spec_txt.find("(")
                         _rpar = _spec_txt.find(")", _lpar + 1)
                         if _rpar > _lpar:
-                            _cand_ps = [p.strip() for p in _spec_txt[_lpar + 1 : _rpar].split(",") if p.strip()]
+                            _cand_ps = [p.strip().split("=")[0].split(":")[0].strip() for p in _spec_txt[_lpar + 1 : _rpar].split(",") if p.strip()]
                             if len(_cand_ps) == _arity and all(p.isidentifier() for p in _cand_ps):
                                 _pnames = _cand_ps
                     _syn_body = self.synthesize_with_memory(_pnames, _norm_ex)
@@ -928,18 +1062,28 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                         if not _fn_nm.isidentifier():
                             _fn_nm = "solve"
                         _syn_code = f"def {_fn_nm}({', '.join(_pnames)}):\n{_ind_b}\n"
-                        repair_info = {"status": "solved", "body": _syn_body, "code": _syn_code, "params": _pnames}
+                        repair_info = {"status": "solved", "repaired": True, "body": _syn_body, "code": _syn_code, "params": _pnames}
                         patched = _syn_code
+                if not repair_info and (_spec_txt or _py_tests):
+                    _gf_syn = _synthesize_verified_greenfield(
+                        self,
+                        spec_txt=_spec_txt,
+                        tests=_py_tests,
+                        func_name_hint=str(task.get("func_name") or ""),
+                    )
+                    if _gf_syn is not None:
+                        repair_info = {"status": "solved", "repaired": True, **_gf_syn}
+                        patched = str(_gf_syn.get("code") or "")
                 if not repair_info and (_spec_txt or _py_tests):
                     _combined_spec = "\n".join([p for p in (_spec_txt, *_py_tests) if p])
                     _pr_res = self.synthesize_from_prose_spec(_combined_spec)
                     if _pr_res is not None:
-                        repair_info = {"status": "solved", **_pr_res}
+                        repair_info = {"status": "solved", "repaired": True, **_pr_res}
                         patched = str(_pr_res.get("code", ""))
                     elif _spec_txt:
                         _jh_res = self.jit_hypothesis_probe(_spec_txt)
                         if _jh_res.get("mode") in ("synthesized_code", "property_prose_synthesis"):
-                            repair_info = {"status": "solved", **_jh_res}
+                            repair_info = {"status": "solved", "repaired": True, **_jh_res}
                             _r_obj = _jh_res.get("result")
                             patched = str(_r_obj.get("code", "") if isinstance(_r_obj, dict) else (_r_obj or ""))
                         else:
@@ -955,7 +1099,7 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                                             _py_gf = sorted(_ws_gf.glob("*.py"))
                                             _code_gf = str(_sr_gf.get("code") or (_py_gf[0].read_text(encoding="utf-8", errors="replace") if _py_gf else ""))
                                             if _code_gf:
-                                                repair_info = {"status": "solved", "solver": "epistemic_spec_synthesizer_v1", "spec_contract": _sc_gf, "code": _code_gf}
+                                                repair_info = {"status": "solved", "repaired": True, "solver": "epistemic_spec_synthesizer_v1", "spec_contract": _sc_gf, "code": _code_gf}
                                                 patched = _code_gf
                             except Exception:
                                 pass
@@ -967,6 +1111,16 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                         patched = str(repair_info.get("patched_source", src))
                     except Exception as exc:
                         repair_info = {"status": "error", "error": str(exc)}
+                if str(repair_info.get("status", "")).lower() not in ("solved", "repaired"):
+                    _gf_stub = _synthesize_verified_greenfield(
+                        self,
+                        spec_txt=str(task.get("spec") or task.get("prompt") or task.get("goal") or task.get("instruction") or "") + "\n" + src,
+                        tests=test_cases,
+                        func_name_hint=str(task.get("func_name") or ""),
+                    )
+                    if _gf_stub is not None:
+                        repair_info = {"status": "solved", "repaired": True, "repair_mode": "greenfield_structural_synth", **_gf_stub}
+                        patched = str(_gf_stub.get("code") or src)
                 if str(repair_info.get("status", "")).lower() not in ("solved", "repaired"):
                     try:
                         from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
@@ -991,10 +1145,13 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                     tofile=str(task.get("file_path", "b/target.py")),
                 )
             )
+            _is_sw_ok = str(repair_info.get("status", "")).lower() in ("solved", "repaired") or bool(repair_info.get("repaired"))
             result.update({
                 "status": repair_info.get("status", "ready"),
+                "repaired": _is_sw_ok,
                 "unified_diff": diff_str,
                 "patched_source": patched,
+                **({"code": patched, "answer": patched, "func_name": repair_info.get("func_name")} if _is_sw_ok and not src else {}),
                 "macros_available": len(self.learned_macros),
             })
     elif kind in ("osworld", "ui"):
@@ -1835,47 +1992,70 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
             _arc_t0 = time.perf_counter()
             preds_c99: List[Any] = []
             try:
-                from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_candidates
+                from canonical.swe_kernel.cpp_arc_synth_v1 import solve_arc_task_dual_cpp as _cpp_arc_dual
 
-                _oe_pairs = [(p["input"], p["output"]) for p in train_raw]
-                _oe_tests = [t["input"] for t in test_raw]
-                _oe_cands = synthesize_arc_oe_candidates(
-                    _oe_pairs,
-                    _oe_tests,
-                    budget_ms=float(task.get("budget_ms") or 420.0),
-                    max_candidates=2,
+                _cpp_d = _cpp_arc_dual(
+                    train_raw,
+                    [t["input"] for t in test_raw],
+                    budget_ms=min(160, max(40, int(task.get("budget_ms") or 160))),
                 )
-                if _oe_cands and _oe_cands[0].get("predictions"):
-                    preds_c99 = list(_oe_cands[0]["predictions"])
-                    _oe_p2 = (
-                        list(_oe_cands[1]["predictions"])
-                        if len(_oe_cands) >= 2 and _oe_cands[1].get("predictions")
-                        else None
-                    )
-                    _oe_p2_prog = str(_oe_cands[1].get("name") or "") if _oe_p2 is not None else None
-                    if _oe_p2 is None:
-                        try:
-                            from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
-                            if not hasattr(self, "_arc_gestalt_cache") or self._arc_gestalt_cache is None:
-                                self._arc_gestalt_cache = ArcGestaltEStitchSolver()
-                            _gest2 = self._arc_gestalt_cache.solve_task(train_raw, test_raw, time_budget_s=0.10, skip_oe=True)
-                            if _gest2.get("solved_train") and _gest2.get("predictions") and list(_gest2["predictions"]) != preds_c99:
-                                _oe_p2 = list(_gest2["predictions"])
-                                _oe_p2_prog = str(_gest2.get("program") or "arc_gestalt_estitch")
-                        except Exception:
-                            pass
+                if _cpp_d.get("solved_train") and _cpp_d.get("predictions"):
+                    preds_c99 = list(_cpp_d["predictions"])
+                    _alt_p = list(_cpp_d.get("predictions_alt") or ())
                     result.update({
                         "status": "solved",
-                        "solver": "arc_oe_compositional_synthesizer_v1",
-                        "program": str(_oe_cands[0].get("name") or "arc_oe"),
+                        "solver": "cpp_arc_synth_v1",
+                        "program": str(_cpp_d.get("program") or "cpp_arc_synth"),
                         "predictions": preds_c99,
-                        "attempt_2_predictions": _oe_p2,
-                        "attempt_2_program": _oe_p2_prog,
-                        "candidates": _oe_cands,
+                        "attempt_2_predictions": _alt_p if (_alt_p and _alt_p != preds_c99) else None,
+                        "attempt_2_program": str(_cpp_d.get("program_alt") or "") if (_alt_p and _alt_p != preds_c99) else None,
                         "answer": preds_c99[0] if len(preds_c99) == 1 else preds_c99,
                     })
             except Exception:
                 preds_c99 = []
+            if not preds_c99:
+                try:
+                    from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_candidates
+
+                    _oe_pairs = [(p["input"], p["output"]) for p in train_raw]
+                    _oe_tests = [t["input"] for t in test_raw]
+                    _oe_cands = synthesize_arc_oe_candidates(
+                        _oe_pairs,
+                        _oe_tests,
+                        budget_ms=float(task.get("budget_ms") or 420.0),
+                        max_candidates=2,
+                    )
+                    if _oe_cands and _oe_cands[0].get("predictions"):
+                        preds_c99 = list(_oe_cands[0]["predictions"])
+                        _oe_p2 = (
+                            list(_oe_cands[1]["predictions"])
+                            if len(_oe_cands) >= 2 and _oe_cands[1].get("predictions")
+                            else None
+                        )
+                        _oe_p2_prog = str(_oe_cands[1].get("name") or "") if _oe_p2 is not None else None
+                        if _oe_p2 is None:
+                            try:
+                                from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
+                                if not hasattr(self, "_arc_gestalt_cache") or self._arc_gestalt_cache is None:
+                                    self._arc_gestalt_cache = ArcGestaltEStitchSolver()
+                                _gest2 = self._arc_gestalt_cache.solve_task(train_raw, test_raw, time_budget_s=0.10, skip_oe=True)
+                                if _gest2.get("solved_train") and _gest2.get("predictions") and list(_gest2["predictions"]) != preds_c99:
+                                    _oe_p2 = list(_gest2["predictions"])
+                                    _oe_p2_prog = str(_gest2.get("program") or "arc_gestalt_estitch")
+                            except Exception:
+                                pass
+                        result.update({
+                            "status": "solved",
+                            "solver": "arc_oe_compositional_synthesizer_v1",
+                            "program": str(_oe_cands[0].get("name") or "arc_oe"),
+                            "predictions": preds_c99,
+                            "attempt_2_predictions": _oe_p2,
+                            "attempt_2_program": _oe_p2_prog,
+                            "candidates": _oe_cands,
+                            "answer": preds_c99[0] if len(preds_c99) == 1 else preds_c99,
+                        })
+                except Exception:
+                    preds_c99 = []
             if not preds_c99:
                 try:
                     from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
@@ -3036,6 +3216,14 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                         kb_hits = kb_hits or _chits
             except Exception:
                 pass
+        if answer is None and q_txt and getattr(self, "world_kb", None) is not None and hasattr(self.world_kb, "query_science_fact"):
+            try:
+                _qf_k = self.world_kb.query_science_fact(q_txt)
+                if isinstance(_qf_k, Mapping) and (_qf_k.get("solved") or _qf_k.get("value") is not None):
+                    answer = _qf_k.get("value") if _qf_k.get("value") is not None else _qf_k.get("answer")
+                    cas_frame = str(_qf_k.get("schema_id") or "world_kb_entity_triple")
+            except Exception:
+                pass
         if answer is None and q_txt:
             try:
                 from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
@@ -3450,6 +3638,15 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 fn_c = _auto_fn_c or "solve"
                 code_c = f"def {fn_c}({', '.join(pnames_c)}):\n" + "\n".join("    " + ln for ln in body_c.splitlines()) + "\n"
                 synth_res = {"func_name": fn_c, "params": pnames_c, "body": body_c, "code": code_c}
+        if synth_res is None and (prompt_c or tests_c):
+            _gf_py = _synthesize_verified_greenfield(
+                self,
+                spec_txt=prompt_c,
+                tests=tests_c,
+                func_name_hint=_auto_fn_c,
+            )
+            if _gf_py is not None:
+                synth_res = _gf_py
         if synth_res is None and spec_c:
             # Try stateful multi-method class synthesis first if class/constructor trace is present,
             # or fallback if prose function synthesis produces unverified code (e.g. `get` inside LRUCache).
