@@ -1566,6 +1566,8 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
             // Aspect check for standard glyph (or narrow 'I'/'1')
             if (bw > bh * 2) continue;
             uint64_t gmask = 0;
+            double dens[35];
+            double norm_d = 0.0;
             for (int gy = 0; gy < 7; ++gy) {
                 int y_lo = r0 + (gy * bh) / 7;
                 int y_hi = std::max(y_lo + 1, r0 + ((gy + 1) * bh) / 7);
@@ -1579,6 +1581,9 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
                             if (grid[yy][xx] == fg_tok) fg_c++;
                         }
                     }
+                    double dv = (tot_c > 0) ? ((double)fg_c / (double)tot_c) : 0.0;
+                    dens[gy * 5 + gx] = dv;
+                    norm_d += dv * dv;
                     if (tot_c > 0 && fg_c * 3 >= tot_c) gmask |= (1ULL << (gy * 5 + gx));
                 }
             }
@@ -1587,6 +1592,25 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
             for (const auto& gt : kFont) {
                 int d = __builtin_popcountll(gmask ^ gt.mask);
                 if (d < best_d) { best_d = d; best_ch = gt.ch; }
+            }
+            if (best_d > 5 && norm_d > 1e-6) {
+                // Normalized continuous block-density squared-cosine correlation fallback for anti-aliased TrueType/serif fonts
+                double best_cos2 = 0.0;
+                char cos_ch = 0;
+                for (const auto& gt : kFont) {
+                    int pop = __builtin_popcountll(gt.mask);
+                    if (pop == 0) continue;
+                    double dot = 0.0;
+                    for (int b = 0; b < 35; ++b) {
+                        if ((gt.mask >> b) & 1ULL) dot += dens[b];
+                    }
+                    double cs2 = (dot * dot) / (norm_d * (double)pop);
+                    if (cs2 > best_cos2) { best_cos2 = cs2; cos_ch = gt.ch; }
+                }
+                if (cos_ch && best_cos2 >= 0.6084) { // 0.78^2
+                    best_ch = cos_ch;
+                    best_d = 4;
+                }
             }
             if (best_ch && best_d <= 5) {
                 glyphs.push_back({best_ch, c0, r0, c1 + 1, r1 + 1, best_d});

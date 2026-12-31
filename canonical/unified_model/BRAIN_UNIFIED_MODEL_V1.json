@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "97aba0fef4e75c9ffb17da6e36b5648734663d980bcc42965e4d5cd62e6785f8"
+  "value": "f657d744ddeb3b405eb672562d8e3df68d996f648302d8f2c8f1f02e66713608"
  },
  "engines": [
   {
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "38a4e9949bca060a1ca52670fa2137a54a302149f880b085cd5a36a7e6b93ed7",
+   "sha256": "907d6d5afb2dd6a6f0278d6a40f5152864049ebe6e07f721632990fee5cd3a0e",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "66d05b3e049a51d264b002abde4b8b67d2046e567fcbb4aad2eb6b08510c11ee"
+  "source_tree_digest": "e45cc68b0fc630c4dca53b4d50508e27854fba9dd8dda4fc7ea3b24e9a4e19bc"
  },
  "research_index": [
   {
@@ -358879,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "38a4e9949bca060a1ca52670fa2137a54a302149f880b085cd5a36a7e6b93ed7",
+   "sha256": "907d6d5afb2dd6a6f0278d6a40f5152864049ebe6e07f721632990fee5cd3a0e",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -358957,7 +358957,7 @@
    "imported_by_count": 13,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "70b6c694b4843d7b2c074b0dfcde85fbf053c922740047d73be7566607a8b251",
+   "sha256": "adf750ca87acc201f36d38cc901d83ffdcc3d7d675fa6d77297faa5ce08567c0",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 84,
    "symbols": [
@@ -359032,7 +359032,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "026ae8e64ab7e0614a6034d4023123e241b917753fabee2f6bfd7ca7379d1471",
+   "sha256": "6fc5b2ad3cad7ea35ab6ad86ea6a94619fcb30b50d8fcfb1de3692b12942c32e",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 4,
    "symbols": [
@@ -455226,7 +455226,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/slotted_versioned_egraph_v1.py",
-   "imported_by_count": 9,
+   "imported_by_count": 10,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/slotted_versioned_egraph_v1.py",
    "sha256": "437fbe7e119ddc244da2a59e9c987acaa2669ea414532a928d9b89ca78698c2b",

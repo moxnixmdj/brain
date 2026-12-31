@@ -3877,8 +3877,57 @@ def synthesize_structural_python_body(
                 "        _comps -= 1",
                 "return _comps",
             ])
-            if _verify_body(pnames, cand_cc, examples):
-                return cand_cc
+        if _verify_body(pnames, cand_cc, examples):
+            return cand_cc
+
+    # 0e-ter. General Higher-Order Callable combinators ((seq, fn) -> group_by / index_by / count_by / partition / filter / map / sort / extrema)
+    if len(pnames) == 2 and all(
+        isinstance(args[0], (list, tuple)) and callable(args[1]) for args, _ in examples
+    ):
+        xs_h, fn_h = pnames[0], pnames[1]
+        _hof_cands = [
+            "\n".join([
+                "_out = {}",
+                f"for _x in {xs_h}:",
+                f"    _k = {fn_h}(_x)",
+                "    _out.setdefault(_k, []).append(_x)",
+                "return _out",
+            ]),
+            "\n".join([
+                "_out = {}",
+                f"for _x in {xs_h}:",
+                f"    _out[{fn_h}(_x)] = _x",
+                "return _out",
+            ]),
+            "\n".join([
+                "_out = {}",
+                f"for _x in {xs_h}:",
+                f"    _k = {fn_h}(_x)",
+                "    _out[_k] = _out.get(_k, 0) + 1",
+                "return _out",
+            ]),
+            "\n".join([
+                "_t, _f = [], []",
+                f"for _x in {xs_h}:",
+                f"    (_t if {fn_h}(_x) else _f).append(_x)",
+                "return (_t, _f)",
+            ]),
+            "\n".join([
+                "_t, _f = [], []",
+                f"for _x in {xs_h}:",
+                f"    (_t if {fn_h}(_x) else _f).append(_x)",
+                "return [_t, _f]",
+            ]),
+            f"return [_x for _x in {xs_h} if {fn_h}(_x)]",
+            f"return [{fn_h}(_x) for _x in {xs_h}]",
+            f"return sorted({xs_h}, key={fn_h})",
+            f"return sorted({xs_h}, key={fn_h}, reverse=True)",
+            f"return max({xs_h}, key={fn_h})",
+            f"return min({xs_h}, key={fn_h})",
+        ]
+        for _hc in _hof_cands:
+            if _verify_body(pnames, _hc, examples):
+                return _hc
 
     if len(pnames) == 1 and all(
         isinstance(args[0], dict) and isinstance(exp, dict)

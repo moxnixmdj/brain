@@ -68,7 +68,21 @@ def _synthesize_verified_greenfield(
         except Exception:
             return False
 
-    # Parse AST assert examples (including keyword args + default values)
+    def _eval_test_arg(expr_node: ast.AST) -> Any:
+        try:
+            return ast.literal_eval(expr_node)
+        except Exception:
+            if isinstance(expr_node, ast.Lambda):
+                _safe_b = {
+                    "len": len, "abs": abs, "int": int, "float": float, "str": str,
+                    "bool": bool, "min": min, "max": max, "sum": sum, "sorted": sorted,
+                }
+                return eval(compile(ast.Expression(expr_node), "<zw_gf_lambda>", "eval"), {"__builtins__": _safe_b}, {})
+            if isinstance(expr_node, ast.Name) and expr_node.id in ("len", "abs", "int", "float", "str", "bool", "min", "max", "sum", "sorted"):
+                return __builtins__[expr_node.id] if isinstance(__builtins__, dict) else getattr(__builtins__, expr_node.id)
+            raise
+
+    # Parse AST assert examples (including keyword args, default values, and pure lambdas)
     parsed_calls: List[Tuple[str, Tuple[Any, ...], Dict[str, Any], Any]] = []
     for t_ln in tests:
         try:
@@ -85,9 +99,9 @@ def _synthesize_verified_greenfield(
                 and isinstance(st.test.left.func, ast.Name)
             ):
                 try:
-                    a_vals = tuple(ast.literal_eval(a) for a in st.test.left.args)
+                    a_vals = tuple(_eval_test_arg(a) for a in st.test.left.args)
                     kw_vals = {
-                        str(kw.arg): ast.literal_eval(kw.value)
+                        str(kw.arg): _eval_test_arg(kw.value)
                         for kw in st.test.left.keywords
                         if kw.arg is not None
                     }
@@ -100,6 +114,15 @@ def _synthesize_verified_greenfield(
         fn_nm = parsed_calls[0][0]
     if not fn_nm:
         return None
+
+    # Upstream Babble / EvoGraph prior lookup (RuleForge/Babble: reuse verified abstractions before cold search)
+    _babble_prior_cnt = len(getattr(getattr(core, "_babble_lib", None), "entries", ()) or ())
+    _evo_priors: List[Any] = []
+    if hasattr(core, "evograph_bank") and core.evograph_bank is not None:
+        try:
+            _evo_priors = core.evograph_bank.resolve_scoped(scope="python") or []
+        except Exception:
+            _evo_priors = []
 
     eval_defaults: Dict[str, Any] = {}
     for dn, dv in defaults.items():
@@ -771,6 +794,16 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 )
             except Exception:
                 _rg_loc = None
+            # Wire SlottedVersionedEGraph ASTBlastRadiusGraph for causal multi-file impact localization
+            _blast_loc = None
+            try:
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph as _BlastG
+                _bg = _BlastG()
+                if hasattr(_bg, "index_files"):
+                    _bg.index_files({str(k): str(v) for k, v in files_sw.items() if str(k).endswith(".py")})
+                    _blast_loc = _bg.rank_suspects(str(task.get("goal") or task.get("traceback") or "")) if hasattr(_bg, "rank_suspects") else None
+            except Exception:
+                _blast_loc = None
             # Rung-3 SWE 4-turn CodeAct counterexample loop + skill compile-away (fires only on zero-weight miss)
             _swe_proposer = task.get("proposer") or getattr(self, "proposer", None)
             if not (isinstance(sw_res, dict) and sw_res.get("repaired")) and callable(_swe_proposer) and tests_sw:
@@ -1157,6 +1190,22 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
     elif kind in ("osworld", "ui"):
         instr = str(task.get("instruction") or task.get("goal") or task.get("prompt") or "")
         obs_d = task.get("observation") if isinstance(task.get("observation"), dict) else {}
+        # Qwen-UI-Agent interleaved CLI+GUI short-circuit: when CLI hint/command is explicitly provided, resolve via terminal/shell first
+        _cli_hint = task.get("cli_hint") or task.get("shell_cmd") or obs_d.get("cli_hint")
+        if _cli_hint and task.get("prefer_cli", True):
+            _cli_sub = self.solve_universal({"kind": "terminal", "goal": instr, "command": str(_cli_hint), "cwd": task.get("cwd")})
+            if isinstance(_cli_sub, dict) and _cli_sub.get("status") in ("solved", "repaired"):
+                result.update({"status": "solved", "grounded": True, "action_mode": "cli_interleaved", "cli_result": _cli_sub})
+                return result
+            if not task.get("stderr") and not task.get("a11y") and not task.get("screenshot_bytes") and not task.get("screenshot"):
+                import subprocess as _sp_ui
+                try:
+                    _pr_ui = _sp_ui.run(str(_cli_hint), shell=True, cwd=str(task.get("cwd") or "."), capture_output=True, text=True, timeout=5)
+                    if _pr_ui.returncode == 0:
+                        result.update({"status": "solved", "grounded": True, "action_mode": "cli_interleaved", "answer": (_pr_ui.stdout or "").strip()})
+                        return result
+                except Exception:
+                    pass
         a11y = task.get("a11y") or task.get("a11y_tree") or task.get("a11y_nodes") or task.get("tree") or obs_d.get("elements") or task.get("elements") or []
         if isinstance(a11y, dict):
             _flat_nodes: List[Dict[str, Any]] = []

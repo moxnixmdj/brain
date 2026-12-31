@@ -4672,6 +4672,7 @@ def _solve_quantum_aufbau_configuration(text: str) -> Optional[str]:
 def _solve_inline_formula_bindings_q(text: str) -> Any:
     """General algebraic compiler for prose stating an inline formula + variable bindings.
 
+    Supports arbitrary symbols plus bracketed concentration/indexed notation (`[A]`, `[NH4+]`, `x_1`).
     Example: `Calculate dG = dH - T*dS for dH = -40, T = 300, dS = -0.1` -> `-10`.
     """
     import ast as _ast_if
@@ -4679,13 +4680,23 @@ def _solve_inline_formula_bindings_q(text: str) -> Any:
 
     if "=" not in text:
         return None
+
+    # Bijectively canonicalize bracketed species/variables (`[A]` -> `_brk_A`, `[H+]` -> `_brk_H_pos`)
+    def _canon_bracket(m: _re_if.Match[str]) -> str:
+        inner = m.group(1).strip()
+        safe = inner.replace("+", "_pos").replace("-", "_neg")
+        safe = _re_if.sub(r"[^A-Za-z0-9_]", "_", safe)
+        return f"_brk_{safe}"
+
+    norm_text = _re_if.sub(r"\[([A-Za-z][A-Za-z0-9_+-]{0,15})\]", _canon_bracket, text)
+
     # Extract `<ident> = <numeric>` bindings (stripping trailing unit tokens like kJ, K, m/s)
     bindings: Dict[str, Fraction] = {}
     assign_spans: List[Tuple[int, int]] = []
     assign_re = _re_if.compile(
-        r"\b([A-Za-z][A-Za-z0-9_]{0,15})\s*=\s*([+-]?\d+(?:\.\d+)?(?:/\d+)?)(?=\s*(?:[,;.)\]]|\b|$|[A-Za-z/%^*]+))"
+        r"\b([A-Za-z_][A-Za-z0-9_]{0,24})\s*=\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?:/\d+)?)(?=\s*(?:[,;.)\]]|\b|$|[A-Za-z/%^*]+))"
     )
-    for m in assign_re.finditer(text):
+    for m in assign_re.finditer(norm_text):
         var_nm, num_s = m.group(1), m.group(2)
         try:
             bindings[var_nm] = Fraction(num_s)
@@ -4697,10 +4708,10 @@ def _solve_inline_formula_bindings_q(text: str) -> Any:
 
     # Find formula equation `<lhs> = <rhs>` NOT overlapping numeric bindings (never crossing `,`, `;`, or another `=`)
     eq_re = _re_if.compile(
-        r"([A-Za-z0-9_.*+\-/^()\s]{1,40})\s*=\s*([A-Za-z0-9_.*+\-/^()\s]{2,80})"
+        r"([A-Za-z0-9_.*+\-/^()\s]{1,60})\s*=\s*([A-Za-z0-9_.*+\-/^()\s]{2,120})"
     )
     formula_lhs = formula_rhs = None
-    for m in eq_re.finditer(text):
+    for m in eq_re.finditer(norm_text):
         s0, s1 = m.span()
         # Trim at prose connectors BEFORE checking overlap with numeric assignments
         lhs_raw = m.group(1)

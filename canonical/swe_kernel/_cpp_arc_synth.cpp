@@ -13837,6 +13837,119 @@ static bool try_cross_object_property_transfer(const Task& task, std::vector<Gri
     return false;
 }
 
+// ============================================================================
+// Family 69: CompDSL Polynomial `fold_repaint` + Global-Infer -> Local-Render
+// (`cristianoc/arc-agi-2-abstraction-dataset` algebraic object/mask fold)
+// ============================================================================
+static bool try_compdsl_fold_repaint(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 2 || task.expired()) return false;
+    for (int i = 0; i < task.n_tr; ++i) {
+        if (task.tr_in[i].h != task.tr_out[i].h || task.tr_in[i].w != task.tr_out[i].w) return false;
+        if (task.tr_in[i].h < 2 || task.tr_in[i].w < 2) return false;
+    }
+    for (int mode = 0; mode <= 2; ++mode) {
+        if (task.expired()) return false;
+        for (int bridge_src = 0; bridge_src <= 1; ++bridge_src) {
+            if (mode != 0 && bridge_src != 0) continue;
+            auto apply_fold = [&](const Grid& in, Grid& out) -> bool {
+                uint8_t bg = infer_bg(in);
+                auto comps = extract_components(in, bg, true, true);
+                if (comps.empty()) return false;
+                out = in;
+                if (mode == 0) {
+                    if (comps.size() < 2) return false;
+                    for (size_t i = 0; i < comps.size(); ++i) {
+                        for (size_t j = i + 1; j < comps.size(); ++j) {
+                            const auto& A = comps[i];
+                            const auto& B = comps[j];
+                            uint8_t pcol = (bridge_src == 0) ? A.color : B.color;
+                            int r_lo = std::max(A.min_r, B.min_r);
+                            int r_hi = std::min(A.max_r, B.max_r);
+                            if (r_lo <= r_hi && (A.max_c < B.min_c || B.max_c < A.min_c)) {
+                                int c_lo = std::min(A.max_c, B.max_c) + 1;
+                                int c_hi = std::max(A.min_c, B.min_c) - 1;
+                                for (int r = r_lo; r <= r_hi; ++r) {
+                                    for (int c = c_lo; c <= c_hi; ++c) {
+                                        if (out.at(r, c) == bg) out.set(r, c, pcol);
+                                    }
+                                }
+                            }
+                            int c_lo = std::max(A.min_c, B.min_c);
+                            int c_hi = std::min(A.max_c, B.max_c);
+                            if (c_lo <= c_hi && (A.max_r < B.min_r || B.max_r < A.min_r)) {
+                                int rr_lo = std::min(A.max_r, B.max_r) + 1;
+                                int rr_hi = std::max(A.min_r, B.min_r) - 1;
+                                for (int r = rr_lo; r <= rr_hi; ++r) {
+                                    for (int c = c_lo; c <= c_hi; ++c) {
+                                        if (out.at(r, c) == bg) out.set(r, c, pcol);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                } else if (mode == 1) {
+                    size_t t_idx = 0;
+                    for (size_t i = 1; i < comps.size(); ++i) {
+                        if (comps[i].cells.size() > comps[t_idx].cells.size()) t_idx = i;
+                    }
+                    if (comps[t_idx].cells.size() < 2) return false;
+                    const auto& T = comps[t_idx];
+                    int cr = (T.min_r + T.max_r) / 2;
+                    int cc = (T.min_c + T.max_c) / 2;
+                    for (size_t i = 0; i < comps.size(); ++i) {
+                        if (i == t_idx || comps[i].cells.size() != 1) continue;
+                        int mr = comps[i].cells[0].first;
+                        int mc = comps[i].cells[0].second;
+                        uint8_t mcol = comps[i].color;
+                        for (auto [tr, tc] : T.cells) {
+                            int nr = mr + (tr - cr);
+                            int nc = mc + (tc - cc);
+                            if (nr >= 0 && nr < out.h && nc >= 0 && nc < out.w && out.at(nr, nc) == bg) {
+                                out.set(nr, nc, mcol);
+                            }
+                        }
+                    }
+                    return true;
+                } else {
+                    uint8_t fill_c = comps[0].color;
+                    for (const auto& o : comps) {
+                        if (o.cells.size() == 1) { fill_c = o.color; break; }
+                    }
+                    for (const auto& o : comps) {
+                        if (o.cells.size() < 4) continue;
+                        for (int r = o.min_r + 1; r < o.max_r; ++r) {
+                            for (int c = o.min_c + 1; c < o.max_c; ++c) {
+                                if (out.at(r, c) == bg) out.set(r, c, fill_c);
+                            }
+                        }
+                    }
+                    return true;
+                }
+            };
+            bool ok = true;
+            for (int i = 0; i < task.n_tr; ++i) {
+                Grid p;
+                if (!apply_fold(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+            }
+            if (ok) {
+                preds_out.clear();
+                bool tok = true;
+                for (const auto& te : task.te_in) {
+                    Grid p;
+                    if (!apply_fold(te, p)) { tok = false; break; }
+                    preds_out.push_back(std::move(p));
+                }
+                if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_fold(g, p) ? p : g; })) {
+                    name_out = "cpp_compdsl_fold_repaint_" + std::to_string(mode) + "_" + std::to_string(bridge_src);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std::string& prog_name, int depth, int start_family, int* matched_family_out = nullptr) {
     uint64_t skel_key = (depth == 0 && start_family == 0) ? compute_task_skeleton_key(task) : 0ULL;
     auto record_skel = [&](int fam) {
@@ -13850,7 +13963,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     };
 
     typedef bool (*FamFn)(const Task&, std::vector<Grid>&, std::string&);
-    static const FamFn kSimpleFams[69] = {
+    static const FamFn kSimpleFams[70] = {
         try_panel_boolean_algebra,
         try_panel_composed_reduce,
         try_panel_selector_reduce,
@@ -13920,6 +14033,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
         try_relational_object_tree_stamp_and_count_extrap,
         try_periodic_2d_band_infill_and_repair,
         try_cross_object_property_transfer,
+        try_compdsl_fold_repaint,
     };
 
     auto run_fam = [&](int fam, FamFn fn) -> bool {
@@ -13941,7 +14055,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
             if (it != g_skeleton_bank.end()) cached_fams = it->second;
         }
         for (int cf : cached_fams) {
-            if (cf >= 0 && cf < 69 && kSimpleFams[cf] != nullptr && !task.expired()) {
+            if (cf >= 0 && cf < 70 && kSimpleFams[cf] != nullptr && !task.expired()) {
                 if (kSimpleFams[cf](task, preds, prog_name)) {
                     if (matched_family_out) *matched_family_out = cf;
                     return true;
@@ -13960,6 +14074,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 66 >= start_family && run_fam(66, kSimpleFams[66])) return true;
     if (depth == 0 && 67 >= start_family && run_fam(67, kSimpleFams[67])) return true;
     if (depth == 0 && 68 >= start_family && run_fam(68, kSimpleFams[68])) return true;
+    if (depth == 0 && 69 >= start_family && run_fam(69, kSimpleFams[69])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }
