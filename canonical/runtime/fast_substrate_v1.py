@@ -836,6 +836,20 @@ class JitRLAdvantageTable:
         q_val = bucket[0] / bucket[1]
         return q_val - baseline
 
+    def cobra_ucb(self, state_key: str, action_key: str, c: float = 0.25) -> float:
+        """COBRA-Skills contextual bandit UCB1 bonus for budgeted candidate prioritization."""
+        actions = self._stats.get(state_key)
+        if not actions:
+            return self.optimism
+        tot_r = sum(v[0] for v in actions.values())
+        tot_n = sum(v[1] for v in actions.values())
+        baseline = tot_r / tot_n if tot_n > 0 else 0.0
+        bucket = actions.get(action_key)
+        if bucket is None:
+            return self.optimism + c * math.sqrt(math.log(max(2.0, tot_n + 1.0)))
+        q_val = bucket[0] / bucket[1]
+        return (q_val - baseline) + c * math.sqrt(math.log(max(2.0, tot_n + 1.0)) / (bucket[1] + 1.0))
+
     def rerank(
         self,
         state_key: str,

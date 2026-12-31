@@ -184,3 +184,10 @@ jobs:
         run: |
           pip install -q pytest
           pytest -q canonical/tests/test_polyglot_proposer_e2e_v1.py canonical/tests/test_quixbugs_repair_solver_v1.py canonical/tests/test_quixbugs_one_fix_transfer_v1.py canonical/tests/test_retained_repair_boundary_v1.py canonical/tests/test_retained_repair_production_qualification_v1.py
+      - name: Run Real Distribution Gate + Fast Verify + External Frontier Harness Manifest (weights=0)
+        env:
+          PYTHONPATH: .
+        run: |
+          python3 canonical/tools/real_dist_gate_v1.py --no-cache
+          python3 canonical/tools/fast_verify_v1.py
+          python3 -m canonical.eval.external_frontier_harness_runner_v1 --out /tmp/external_frontier_manifest.json

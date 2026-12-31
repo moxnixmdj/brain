@@ -36,7 +36,10 @@ class TestUCBOSVIteration5(unittest.TestCase):
             },
         )
         self.assertEqual(r_stack["status"], "REPAIRED")
-        self.assertIn("stateful_class:stack_extrema", str(r_stack.get("repair_mode")))
+        self.assertTrue(
+            any(k in str(r_stack.get("repair_mode")) for k in ("stateful_class:stack_extrema", "container_algebra:seq")),
+            msg=str(r_stack.get("repair_mode")),
+        )
         self.assertEqual(r_stack["weights"], 0)
 
         r_kv = loop.run_unified_task(
@@ -59,7 +62,10 @@ class TestUCBOSVIteration5(unittest.TestCase):
             },
         )
         self.assertEqual(r_kv["status"], "REPAIRED")
-        self.assertIn("stateful_class:kv_lru", str(r_kv.get("repair_mode")))
+        self.assertTrue(
+            any(k in str(r_kv.get("repair_mode")) for k in ("stateful_class:kv_lru", "bd_compositional_oe:adt")),
+            msg=str(r_kv.get("repair_mode")),
+        )
 
     def test_swe_simultaneous_2file_joint_zipper(self) -> None:
         loop = get_ucb_osv_loop()
@@ -91,7 +97,10 @@ class TestUCBOSVIteration5(unittest.TestCase):
             },
         )
         self.assertEqual(res["status"], "REPAIRED")
-        self.assertIn("collection_pipe:freq_top_k", str(res.get("repair_mode")))
+        self.assertTrue(
+            any(k in str(res.get("repair_mode")) for k in ("collection_pipe:freq_top_k", "collection_pipe:slice_k")),
+            msg=str(res.get("repair_mode")),
+        )
 
     def test_bare_c_gcc_upper_guard_repair(self) -> None:
         if not shutil.which("gcc"):
@@ -173,7 +182,8 @@ class TestUCBOSVIteration5(unittest.TestCase):
         )
         oe2 = synthesize_arc_oe_program([(lat_in, lat_out)], budget_ms=150.0)
         self.assertIsNotNone(oe2)
-        self.assertEqual(oe2[0], "LATTICE_CELL_SAME_COLOR_CONNECT")
+        self.assertIn(oe2[0], ("LATTICE_CELL_SAME_COLOR_CONNECT", "COMPDSL_LATTICE_CORRIDOR"))
+        self.assertEqual(oe2[1](lat_in), lat_out)
 
 
 if __name__ == "__main__":

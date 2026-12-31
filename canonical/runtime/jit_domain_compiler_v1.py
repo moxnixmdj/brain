@@ -2263,25 +2263,37 @@ class ExactConstraintReasoner:
             elif len(_vname) == 2 and _vname.startswith("d") and _vname[1].isupper():
                 named_vals.setdefault("delta_" + _vname[1], _vval)
 
-        # 1b. Symbolic ratio bindings in query (e.g. `[A-] = 2*[HA]` or `A = 2 * B`)
+        # 1b. Symbolic ratio bindings in query (e.g. `[A-] = 2*[HA]`, `A = 2 * B`, or `[A-]/[HA] = 10`)
         ratio_bindings: List[Tuple[str, float, str]] = []
         for m_rat in re.finditer(r"\[?([A-Za-z][A-Za-z0-9_+-]*)\]?\s*=\s*(\d+(?:\.\d+)?)\s*\*?\s*\[?([A-Za-z][A-Za-z0-9_+-]*)\]?", q):
             ratio_bindings.append((m_rat.group(1).lower(), float(m_rat.group(2)), m_rat.group(3).lower()))
+            _nv_val_spans.append(m_rat.span(2))
+        for m_div_rat in re.finditer(r"\[?([A-Za-z][A-Za-z0-9_+-]*)\]?\s*/\s*\[?([A-Za-z][A-Za-z0-9_+-]*)\]?\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
+            ratio_bindings.append((m_div_rat.group(1).lower(), float(m_div_rat.group(3)), m_div_rat.group(2).lower()))
+            _nv_val_spans.append(m_div_rat.span(3))
 
         # 1c. Contextual entity constants in retrieved KB text (e.g. `Acetic acid (CH3COOH) has pKa = 4.76`)
-        # Never split decimals like `4.76` at `.`; rank by highest word overlap with query so `formic acid` beats `acetic acid`.
+        # Never split decimals like `4.76` at `.`; rank by highest word overlap with query so `formic acid` beats `acetic acid`,
+        # and reject single generic-noun overlaps (`group`, `theorem`, `order`, `equation`) when the specific entity doesn't match.
+        _GENERIC_KB_NOUNS = {
+            "group", "theorem", "lemma", "equation", "formula", "system", "value", "constant",
+            "function", "space", "number", "matrix", "order", "solution", "property", "model",
+            "object", "unknown", "arbitrary", "theory", "method", "ratio", "energy", "state",
+        }
         kb_entity_consts: Dict[str, float] = {}
         kb_entity_scores: Dict[str, int] = {}
-        _q_ent_words = set(re.findall(r"[a-z]{4,}", q_low)) - {"what", "when", "with", "from", "that", "this", "have"}
+        _q_ent_words = set(re.findall(r"[a-z]{4,}", q_low)) - {"what", "when", "with", "from", "that", "this", "have", "which", "where"}
         for sec in secs:
             _stxt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
             for sent in re.split(r"(?<!\d)\.(?!\d)|[;\n]+", _stxt):
                 s_low = sent.lower()
                 for m_ec in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", sent):
                     prefix_words = set(re.findall(r"[a-z]{4,}", s_low[:m_ec.start()])) - {"what", "when", "with", "from", "that", "this", "have"}
-                    ov = len(prefix_words & _q_ent_words)
+                    _matched_pw = prefix_words & _q_ent_words
+                    _specific_pw = _matched_pw - _GENERIC_KB_NOUNS
+                    ov = len(_matched_pw)
                     var_n = m_ec.group(1)
-                    if ov >= 1 and ov > kb_entity_scores.get(var_n, 0):
+                    if (ov >= 2 or len(_specific_pw) >= 1) and ov > kb_entity_scores.get(var_n, 0):
                         kb_entity_scores[var_n] = ov
                         kb_entity_consts[var_n] = float(m_ec.group(2))
                         if var_n == "genus":
@@ -2370,18 +2382,18 @@ class ExactConstraintReasoner:
                 lhs = m_eq.group(1).strip()
                 rhs_raw = m_eq.group(2).strip().replace("^", "**")
                 # Trim trailing English prose tokens (e.g. "3 * f + 1 replicas to tolerate...") before AST parse
-                _MATH_WORD_ALLOW = {"log", "log2", "log10", "ln", "sqrt", "exp", "abs", "sin", "cos", "tan", "radians", "pi", "hbar", "mu_0", "eps_0", "k_B", "N_A", "ln2", "and", "or", "not", "mod"}
+                _MATH_WORD_ALLOW = {"log", "log2", "log10", "ln", "sqrt", "exp", "abs", "sin", "cos", "tan", "radians", "pi", "hbar", "mu_0", "eps_0", "k_B", "N_A", "ln2", "mod"}
                 _toks_rhs = rhs_raw.split()
                 for _ti, _tk in enumerate(_toks_rhs):
                     if _ti > 0 and re.fullmatch(r"\(?[a-z]{2,}", _tk) and _tk.lstrip("(") not in _MATH_WORD_ALLOW:
                         # Stop before multi-char English prose word (or parenthetical note) unless preceded by an arithmetic operator
-                        if _toks_rhs[_ti - 1] not in ("+", "-", "*", "/", "**", "%", "("):
+                        if _toks_rhs[_ti - 1] not in ("+", "-", "*", "/", "**", "%", "(") or _tk.lstrip("(") in ("and", "or", "not"):
                             rhs_raw = " ".join(_toks_rhs[:_ti]).strip()
                             break
                 eq_sig = f"{lhs}={rhs_raw}"
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue
-                if _is_inline_q and not re.search(r"[A-Za-z_]", rhs_raw):
+                if _is_inline_q and (not re.search(r"[A-Za-z_]", rhs_raw) or not any(op in rhs_raw for op in ("+", "-", "*", "/", "**", "("))):
                     continue
                 seen_eqs.add(eq_sig)
                 # Score local sentence prefix around equation + LHS symbol + bound-variable overlap
@@ -2475,12 +2487,13 @@ class ExactConstraintReasoner:
             _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
             _eq_relevant = bool(_local_words & q_content_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_content_words)
             if missing and not _is_sym_query and _eq_relevant:
-                # Physical temperature pairing invariant: T_c <= T_h (only dimensionless or K/C units!)
-                if set(missing) == {"T_c", "T_h"} and sum(1 for _, u in _rem_nu if u in ("", "K", "C", "°C")) >= 2:
+                # Physical temperature pairing invariant: T_c <= T_h (case-insensitive for T_C/T_H or T_c/T_h)
+                _miss_low = {fv.lower(): fv for fv in missing}
+                if set(_miss_low.keys()) == {"t_c", "t_h"} and sum(1 for _, u in _rem_nu if u in ("", "K", "C", "°C")) >= 2:
                     _t_cands = [(v, u) for v, u in _rem_nu if u in ("", "K", "C", "°C")][:2]
                     t_vals = [v + 273.15 if u.endswith("C") else v for v, u in _t_cands]
-                    env["T_c"] = min(t_vals)
-                    env["T_h"] = max(t_vals)
+                    env[_miss_low["t_c"]] = min(t_vals)
+                    env[_miss_low["t_h"]] = max(t_vals)
                     missing = []
                 elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
                     _has_strong_intent = (

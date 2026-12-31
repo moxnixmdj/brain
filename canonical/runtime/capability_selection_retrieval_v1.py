@@ -314,6 +314,15 @@ def shortlist(goal: str, registry: Mapping[str, Mapping[str, Any]], root: Any, k
             "proposals": [],
         }
     q = bm25._tokens(focus.get("query"))
+    _STEM_SYN = {
+        "memoize": "memoization",
+        "memoise": "memoisation",
+        "parallelize": "parallel",
+        "parallelise": "parallel",
+    }
+    for _qt in list(q):
+        if _qt in _STEM_SYN and _STEM_SYN[_qt] not in q:
+            q.append(_STEM_SYN[_qt])
     if not q:
         return {
             "schema": SCHEMA,

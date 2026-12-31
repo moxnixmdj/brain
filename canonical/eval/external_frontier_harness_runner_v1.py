@@ -155,6 +155,20 @@ EXTERNAL_SUITES: Dict[str, ExternalSuiteSpec] = {
         ),
         notes="Dec 2026 Claude Fable 5.2 = 73.2% no-tools / 74.2% with tools.",
     ),
+    "osworld_g": ExternalSuiteSpec(
+        suite_id="osworld_g",
+        label="OSWorld-G GUI Grounding + Refusal",
+        official_denominator=564,
+        metric="grounding_acc_pct",
+        dec_2026_sota_pct=67.0,
+        required_bins=("python3",),
+        env_dataset_var="OSWORLD_G_DATASET",
+        run_command_template=(
+            "PYTHONPATH=. python3 -m canonical.eval.external_frontier_harness_runner_v1 "
+            "--eval-local osworld_g --dataset ${OSWORLD_G_DATASET}"
+        ),
+        notes="Pure non-AX screenshot grounding + refusal split (zero Docker needed; fails closed on missing target).",
+    ),
 }
 
 
@@ -280,12 +294,65 @@ def emit_harness_bundle(
     }
 
 
+def evaluate_osworld_g_dataset(dataset_path: str | Path, *, limit: int = 0) -> Dict[str, Any]:
+    """Evaluate a real OSWorld-G JSON/JSONL dataset deterministically (`0` weights, fail-closed on missing file)."""
+    p = Path(dataset_path)
+    if not p.is_file():
+        return {"status": "UNMEASURED_MISSING_PREREQS", "dataset": str(p), "weights": 0}
+    from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+    from canonical.runtime._zw_cua_steplearn_v1 import ground_non_ax_canvas_step
+
+    core = UnifiedZeroWeightCoreV1()
+    raw = p.read_text(encoding="utf-8", errors="replace").strip()
+    rows = json.loads(raw) if raw.startswith("[") else [json.loads(ln) for ln in raw.splitlines() if ln.strip()]
+    if limit > 0:
+        rows = rows[:limit]
+    ok = 0
+    refusal_ok = 0
+    refusal_tot = 0
+    for row in rows:
+        instr = str(row.get("instruction") or "")
+        img_path = row.get("image_path")
+        img_bytes = Path(img_path).read_bytes() if img_path and Path(img_path).is_file() else None
+        canvas = row.get("canvas_2d")
+        res = ground_non_ax_canvas_step(core, instr, canvas, ocr_tokens=row.get("ocr_tokens") or (), screenshot_bytes=img_bytes)
+        bbox = row.get("bbox")
+        if bbox is None:
+            refusal_tot += 1
+            if not res.get("grounded"):
+                ok += 1
+                refusal_ok += 1
+        elif res.get("grounded") and isinstance(res.get("target"), Mapping):
+            x = float(res["target"].get("x", -1))
+            y = float(res["target"].get("y", -1))
+            if float(bbox[0]) <= x <= float(bbox[2]) and float(bbox[1]) <= y <= float(bbox[3]):
+                ok += 1
+    total = len(rows)
+    return {
+        "schema": "ZW_EVAL_SCORECARD_V1",
+        "suite": "osworld_g",
+        "status": "MEASURED_LOCAL",
+        "total": total,
+        "correct": ok,
+        "grounding_acc_pct": round(100.0 * ok / max(1, total), 2),
+        "refusal_correct": refusal_ok,
+        "refusal_total": refusal_tot,
+        "weights": 0,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Preflight & launch external frontier benchmark harnesses.")
     ap.add_argument("--suite", action="append", help="Specific suite id (repeatable); default: all.")
     ap.add_argument("--out", type=str, default="", help="Optional JSON output path.")
     ap.add_argument("--emit-bundle", type=str, default="", help="Emit Dockerfile + run_all_harnesses.sh bundle dir.")
+    ap.add_argument("--eval-local", type=str, default="", help="Run local zero-weight eval (e.g. osworld_g).")
+    ap.add_argument("--dataset", type=str, default="", help="Path to local external dataset JSON/JSONL.")
     args = ap.parse_args(argv)
+    if args.eval_local == "osworld_g":
+        res = evaluate_osworld_g_dataset(args.dataset)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("status") == "MEASURED_LOCAL" else 1
     if args.emit_bundle:
         res = emit_harness_bundle(args.emit_bundle, suites=args.suite)
         print(json.dumps(res, indent=2))

@@ -201,8 +201,22 @@ def induce_procedure_from_verified_run(
 
     # Promote core domain observables into initial required preconditions; keep full set for narrowing
     core_required = [o for o in obs_sorted if o.startswith("has_") or o.startswith("domain:")]
+    step_kinds = [str(st.get("action") or st.get("kind") or st.get("op") or "step") for st in abstract_steps[:8]]
+    l0_abstract = f"[{domain}/{goal_kind}] {len(abstract_steps)} steps ({', '.join(step_kinds[:4])}); holes={','.join(used_holes) or 'none'}"
+    l1_overview = {
+        "viking_uri": f"viking://cu/{domain}/{goal_kind}/{pid}",
+        "domain": domain,
+        "goal_kind": goal_kind,
+        "required_holes": used_holes,
+        "required_env_observables": sorted(core_required),
+        "step_outline": step_kinds,
+        "frame_invariants": inv_sorted,
+    }
     record = {
         "procedure_id": pid,
+        "viking_uri": l1_overview["viking_uri"],
+        "l0_abstract": l0_abstract,
+        "l1_overview": l1_overview,
         "status": STATUS_PROVISIONAL,
         "domain": domain,
         "goal_kind": goal_kind,
@@ -219,6 +233,59 @@ def induce_procedure_from_verified_run(
     }
     procs[pid] = record
     return record
+
+
+def recall_progressive(
+    store: Mapping[str, Any],
+    *,
+    domain: str,
+    goal_kind: str,
+    env_observables: Sequence[str],
+    hole_bindings: Mapping[str, str],
+    detail_level: str = "L2",
+) -> list[dict[str, Any]]:
+    """OpenViking-style L0/L1/L2 progressive context retrieval for zero-weight procedures."""
+    lvl = str(detail_level or "L2").upper()
+    obs_set = set(str(o) for o in env_observables)
+    procs = store.get("procedures") or {}
+    out: list[dict[str, Any]] = []
+    for pid, proc in sorted(procs.items(), key=lambda kv: (-int(kv[1].get("support_count", 1)), kv[0])):
+        if proc.get("status") == STATUS_QUARANTINED:
+            continue
+        if proc.get("domain") != domain or proc.get("goal_kind") != goal_kind:
+            continue
+        req_obs = set(proc.get("required_env_observables") or ())
+        if not req_obs.issubset(obs_set):
+            continue
+        req_holes = proc.get("required_holes") or []
+        if any(h not in hole_bindings or not str(hole_bindings[h]) for h in req_holes):
+            continue
+        uri = proc.get("viking_uri") or f"viking://cu/{domain}/{goal_kind}/{pid}"
+        l0 = proc.get("l0_abstract") or f"[{domain}/{goal_kind}] {len(proc.get('steps') or ())} steps"
+        if lvl == "L0":
+            out.append({"procedure_id": pid, "viking_uri": uri, "detail_level": "L0", "l0_abstract": l0, "support_count": int(proc.get("support_count", 1))})
+        elif lvl == "L1":
+            l1 = proc.get("l1_overview") or {
+                "viking_uri": uri,
+                "domain": domain,
+                "goal_kind": goal_kind,
+                "required_holes": list(req_holes),
+                "step_outline": [str(st.get("action") or st.get("kind") or "step") for st in (proc.get("steps") or ())[:8]],
+            }
+            out.append({"procedure_id": pid, "viking_uri": uri, "detail_level": "L1", "l0_abstract": l0, "l1_overview": l1, "support_count": int(proc.get("support_count", 1))})
+        else:
+            inst_steps = [_instantiate_value(st, hole_bindings) for st in proc.get("steps") or ()]
+            out.append({
+                "procedure_id": pid,
+                "viking_uri": uri,
+                "detail_level": "L2",
+                "l0_abstract": l0,
+                "status": proc.get("status"),
+                "support_count": int(proc.get("support_count", 1)),
+                "steps": inst_steps,
+                "frame_invariants": list(proc.get("frame_invariants") or ()),
+            })
+    return out
 
 
 def recall_procedures(
