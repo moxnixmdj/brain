@@ -658,9 +658,19 @@ def induce_bidirectional_arc_program(train_pairs: Sequence[tuple]) -> Optional[A
                 if not ok_c:
                     break
             if ok_c and cmap:
-                _fn_cm = lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
-                _fn_cm._op_chain = (_c1,)
-                return _fn_cm
+                _non_id = {k: v for k, v in cmap.items() if k != v}
+                _pair_in_cols = [set(v for r in x for v in r) for x, _ in train_pairs]
+                _pair_out_cols = [set(v for r in y for v in r) for _, y in train_pairs]
+                _disjoint_pair_targets = (
+                    len(train_pairs) >= 2
+                    and len(set(_non_id.values())) >= 2
+                    and all(oc and oc <= ic for ic, oc in zip(_pair_in_cols, _pair_out_cols))
+                    and len(set().union(*_pair_out_cols)) > max(len(oc) for oc in _pair_out_cols)
+                )
+                if not _disjoint_pair_targets:
+                    _fn_cm = lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
+                    _fn_cm._op_chain = (_c1,)
+                    return _fn_cm
 
     return None
 

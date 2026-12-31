@@ -13729,9 +13729,107 @@ static bool try_periodic_2d_band_infill_and_repair(const Task& task, std::vector
                     if (!apply_periodic(te, p)) { tok = false; break; }
                     preds_out.push_back(std::move(p));
                 }
-                if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_periodic(g, p) ? p : g; })) {
-                    name_out = fill_only_bg ? "cpp_periodic_2d_infill_bg" : "cpp_periodic_2d_infill_all";
-                    return true;
+                    if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_periodic(g, p) ? p : g; })) {
+                        name_out = fill_only_bg ? "cpp_periodic_2d_infill_bg" : "cpp_periodic_2d_infill_all";
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+}
+
+// Family 68: Relational Cross-Object Property Transfer & Recolored Crop (`ARCGraph` Equivariant)
+static bool try_cross_object_property_transfer(const Task& task, std::vector<Grid>& preds_out, std::string& name_out) {
+    if (task.n_tr < 2 || task.expired()) return false;
+    for (int conn8 = 0; conn8 <= 1 && !task.expired(); ++conn8) {
+        for (int bg_mode = 0; bg_mode <= 1; ++bg_mode) {
+            for (int src_mode = 0; src_mode < 4; ++src_mode) {
+                for (int mrk_mode = 0; mrk_mode < 4; ++mrk_mode) {
+                    for (int out_mode = 0; out_mode < 4; ++out_mode) {
+                        auto apply_xobj = [&](const Grid& in, Grid& out) -> bool {
+                            uint8_t bg = (bg_mode == 0) ? 0 : infer_bg(in);
+                            auto comps = extract_components(in, bg, conn8 != 0, true);
+                            if (comps.size() < 2) return false;
+                            int src_idx = -1;
+                            for (int idx = 0; idx < static_cast<int>(comps.size()); ++idx) {
+                                const auto& c = comps[idx];
+                                if (src_mode == 0) {
+                                    if (src_idx < 0 || c.area > comps[src_idx].area) src_idx = idx;
+                                } else if (src_mode == 1) {
+                                    if (c.area > 1 && (src_idx < 0 || c.area > comps[src_idx].area)) src_idx = idx;
+                                } else if (src_mode == 2) {
+                                    int cw = c.max_c - c.min_c + 1;
+                                    int sw = (src_idx < 0) ? -1 : (comps[src_idx].max_c - comps[src_idx].min_c + 1);
+                                    if (cw > sw) src_idx = idx;
+                                } else {
+                                    int ch = c.max_r - c.min_r + 1;
+                                    int sh = (src_idx < 0) ? -1 : (comps[src_idx].max_r - comps[src_idx].min_r + 1);
+                                    if (ch > sh) src_idx = idx;
+                                }
+                            }
+                            if (src_idx < 0) return false;
+                            int mrk_idx = -1;
+                            int col_counts[16]{};
+                            for (int r = 0; r < in.h; ++r)
+                                for (int c = 0; c < in.w; ++c)
+                                    col_counts[in.at(r, c) & 15]++;
+                            for (int idx = 0; idx < static_cast<int>(comps.size()); ++idx) {
+                                if (idx == src_idx) continue;
+                                const auto& c = comps[idx];
+                                if (mrk_mode == 0) {
+                                    if (mrk_idx < 0 || c.area < comps[mrk_idx].area) mrk_idx = idx;
+                                } else if (mrk_mode == 1) {
+                                    if (c.area == 1 && mrk_idx < 0) mrk_idx = idx;
+                                } else if (mrk_mode == 2) {
+                                    if (mrk_idx < 0 || col_counts[c.color & 15] < col_counts[comps[mrk_idx].color & 15]) mrk_idx = idx;
+                                } else {
+                                    if (mrk_idx < 0 || c.min_c > comps[mrk_idx].min_c) mrk_idx = idx;
+                                }
+                            }
+                            if (mrk_idx < 0) return false;
+                            const auto& src = comps[src_idx];
+                            uint8_t tgt_col = comps[mrk_idx].color;
+                            if (out_mode <= 1) {
+                                int oh = src.max_r - src.min_r + 1;
+                                int ow = src.max_c - src.min_c + 1;
+                                out = Grid{oh, ow};
+                                for (int r = 0; r < oh; ++r)
+                                    for (int c = 0; c < ow; ++c)
+                                        out.set(r, c, out_mode == 1 ? tgt_col : bg);
+                                if (out_mode == 0) {
+                                    for (auto [cr, cc] : src.cells) {
+                                        out.set(cr - src.min_r, cc - src.min_c, tgt_col);
+                                    }
+                                }
+                            } else {
+                                out = in;
+                                for (auto [cr, cc] : src.cells) out.set(cr, cc, tgt_col);
+                                if (out_mode == 3) {
+                                    for (auto [mr, mc] : comps[mrk_idx].cells) out.set(mr, mc, bg);
+                                }
+                            }
+                            return true;
+                        };
+                        bool ok = true;
+                        for (int i = 0; i < task.n_tr; ++i) {
+                            Grid p;
+                            if (!apply_xobj(task.tr_in[i], p) || !(p == task.tr_out[i])) { ok = false; break; }
+                        }
+                        if (ok) {
+                            preds_out.clear();
+                            bool tok = true;
+                            for (const auto& te : task.te_in) {
+                                Grid p;
+                                if (!apply_xobj(te, p)) { tok = false; break; }
+                                preds_out.push_back(std::move(p));
+                            }
+                            if (tok && check_sdmhans_equiv(task, [&](const Grid& g) { Grid p; return apply_xobj(g, p) ? p : g; })) {
+                                name_out = "cpp_cross_obj_transfer_" + std::to_string(src_mode) + "_" + std::to_string(mrk_mode) + "_" + std::to_string(out_mode);
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -13752,7 +13850,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     };
 
     typedef bool (*FamFn)(const Task&, std::vector<Grid>&, std::string&);
-    static const FamFn kSimpleFams[68] = {
+    static const FamFn kSimpleFams[69] = {
         try_panel_boolean_algebra,
         try_panel_composed_reduce,
         try_panel_selector_reduce,
@@ -13821,6 +13919,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
         try_object_map_and_rot_sym_combinators,
         try_relational_object_tree_stamp_and_count_extrap,
         try_periodic_2d_band_infill_and_repair,
+        try_cross_object_property_transfer,
     };
 
     auto run_fam = [&](int fam, FamFn fn) -> bool {
@@ -13842,7 +13941,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
             if (it != g_skeleton_bank.end()) cached_fams = it->second;
         }
         for (int cf : cached_fams) {
-            if (cf >= 0 && cf < 68 && kSimpleFams[cf] != nullptr && !task.expired()) {
+            if (cf >= 0 && cf < 69 && kSimpleFams[cf] != nullptr && !task.expired()) {
                 if (kSimpleFams[cf](task, preds, prog_name)) {
                     if (matched_family_out) *matched_family_out = cf;
                     return true;
@@ -13860,6 +13959,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 65 >= start_family && run_fam(65, kSimpleFams[65])) return true;
     if (depth == 0 && 66 >= start_family && run_fam(66, kSimpleFams[66])) return true;
     if (depth == 0 && 67 >= start_family && run_fam(67, kSimpleFams[67])) return true;
+    if (depth == 0 && 68 >= start_family && run_fam(68, kSimpleFams[68])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }

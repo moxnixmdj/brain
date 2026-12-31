@@ -3838,6 +3838,26 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                     self._cl_crystallized_seen.clear()
                 self.jit_kb.jitrl_record_trajectory(kind, _cl_goal, _cl_route, 1.0)
                 result["continual_skill_crystallized"] = True
+            # EvoGraph scoped continual evolution + CODESKILL/Ruler compaction + Futamura specialization
+            try:
+                from canonical.runtime._zw_world_kb import EvoGraphSkillBank as _EGBank
+                if not hasattr(self, "evograph_bank") or self.evograph_bank is None:
+                    self.evograph_bank = _EGBank()
+                _eg_scope = str(task.get("scope") or task.get("repo_id") or repo_dir or kind)
+                _eg_body = str(result.get("code") or result.get("program") or result.get("answer") or _cl_route)[:320]
+                _eg_add = self.evograph_bank.add_skill_version(
+                    f"{kind}:{_cl_route}",
+                    _eg_body,
+                    scope=_eg_scope,
+                    error_trigger=str(task.get("stderr") or task.get("error") or ""),
+                    verified=True,
+                )
+                self.evograph_bank.record_and_specialize_workflow(_eg_scope, [kind, _cl_route])
+                if len(self.evograph_bank._nodes) % 8 == 0:
+                    result["evograph_compaction"] = self.evograph_bank.compact_skill_bank(scope=_eg_scope)
+                result["evograph_skill_id"] = _eg_add.get("version_id")
+            except Exception:
+                pass
             _prog_txt = str(result.get("code") or result.get("program") or result.get("answer") or "")[:512]
             self._omega28_solve_buffer.append({
                 "domain": kind,

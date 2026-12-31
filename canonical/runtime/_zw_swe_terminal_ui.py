@@ -3638,6 +3638,56 @@ def synthesize_structural_python_body(
                     ])
                     if _verify_body(pnames, cand_tok, examples):
                         return cand_tok
+            # 0d-bis. Finite-State String Scanner (FST) for quoted / escaped / delimited parsing
+            if any(any(q in args[0] for q in ('"', "'", "\\")) for args, _ in examples):
+                for _dl in (",", ";", "\t", "|", " "):
+                    if not any(_dl in args[0] for args, _ in examples):
+                        continue
+                    for _qt in ('"', "'"):
+                        if not any(_qt in args[0] for args, _ in examples):
+                            continue
+                        for _esc in (None, "\\"):
+                            for _dq in (False, True):
+                                for _st in (False, True):
+                                    _fst_lines = [
+                                        "_out = []",
+                                        "_buf = []",
+                                        "_in_q = False",
+                                        "_i = 0",
+                                        f"_n = len({s0})",
+                                        "while _i < _n:",
+                                        f"    _ch = {s0}[_i]",
+                                    ]
+                                    if _esc:
+                                        _fst_lines.extend([
+                                            f"    if _ch == {_esc!r} and _i + 1 < _n:",
+                                            f"        _buf.append({s0}[_i + 1])",
+                                            "        _i += 2",
+                                            "        continue",
+                                        ])
+                                    _fst_lines.append(f"    if _ch == {_qt!r}:")
+                                    if _dq:
+                                        _fst_lines.extend([
+                                            f"        if _in_q and _i + 1 < _n and {s0}[_i + 1] == {_qt!r}:",
+                                            f"            _buf.append({_qt!r})",
+                                            "            _i += 2",
+                                            "            continue",
+                                        ])
+                                    _fst_lines.extend([
+                                        "        _in_q = not _in_q",
+                                        f"    elif _ch == {_dl!r} and not _in_q:",
+                                        "        _tok = ''.join(_buf)" + (".strip()" if _st else ""),
+                                        "        _out.append(_tok)",
+                                        "        _buf = []",
+                                        "    else:",
+                                        "        _buf.append(_ch)",
+                                        "    _i += 1",
+                                        "_out.append(''.join(_buf)" + (".strip()" if _st else "") + ")",
+                                        "return _out",
+                                    ])
+                                    cand_fst = "\n".join(_fst_lines)
+                                    if _verify_body(pnames, cand_fst, examples):
+                                        return cand_fst
         if all(isinstance(exp, dict) for _, exp in examples):
             for rec_pat in (r"[,;&\n]+", r"[,;|&\n]+"):
                 for kv_sep in ("=", ":"):

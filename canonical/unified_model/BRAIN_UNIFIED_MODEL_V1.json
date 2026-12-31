@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "27317f62e9794b06f385a3deaa812dc7f8d6430c56a764488e9187b7f81a6e58"
+  "value": "42fd041fdd10b5c664bd6f3cc1393be41552aa959d78d4aa2b9317d97495536c"
  },
  "engines": [
   {
@@ -32572,7 +32572,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "solve_arc_task_c99",
     "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-    "source_sha256": "0fd4691d2b6be3973b0d5da5a14741f1916a519c0b1f194bae1ecb7ea7bbfc2d"
+    "source_sha256": "e34bc89f2c8d669453d08eb500f424c694439f50bb6f93c78916036432674396"
    },
    "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
    "triggers": [
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "1b1c5a2f8a5ff32f2daf5410f82990e02aac416058d94defabda793d56d4afd0",
+   "sha256": "ff4d9d85a8bcbe689a16e421a05542ac400498156d9e2767192b5f4e5f5b9d1f",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "816873620680d9cef172ebdd7559f3e34933cac56d4c750c2ea548541488bb4b"
+  "source_tree_digest": "b72ff5341ee2fbdc3319f62cb3892479f05946953369a247b2d88e44551ab623"
  },
  "research_index": [
   {
@@ -358182,7 +358182,7 @@
    "imported_by_count": 2,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_cua_steplearn_v1.py",
-   "sha256": "c0e8e3260c77d089270c94824ce5c3f687e30bb75d50d184267452ba18efaf1f",
+   "sha256": "245b3a9ac04bd9f9d9e5e5307d95d4360b14cf1e1c7975ddffc6236da5a9e602",
    "summary": "Iter AD Slice 3: Non-AX Visual Widget Segmentation, CoAct-1 Code-First CUA + StepLearn,",
    "symbol_count": 12,
    "symbols": [
@@ -358879,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "1b1c5a2f8a5ff32f2daf5410f82990e02aac416058d94defabda793d56d4afd0",
+   "sha256": "ff4d9d85a8bcbe689a16e421a05542ac400498156d9e2767192b5f4e5f5b9d1f",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -359032,7 +359032,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "0630951958ebb6a36d6b121f1b8b05c00d87521b119ed71eeb2c1d6515e6a86f",
+   "sha256": "37decfde21f4bf0cc810ccd3874830a5586821de58ab35b826359c3c6892a3a0",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 4,
    "symbols": [
@@ -361650,7 +361650,7 @@
    "imported_by_count": 9,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "064c415b85c904d10d81e5957f282d48954b96a3da7ef1275fafba72bf532e00",
+   "sha256": "18415e9043f1ab4fe0e0300aa7e855ed15ee3b9d529bb0c9d4612b359ef5c9c2",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 62,
    "symbols": [
@@ -361764,7 +361764,7 @@
    "imported_by_count": 2,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_wake_sleep_astar_v1.py",
-   "sha256": "70f41e7ab2fad81589f19c3c10ec1d49c485384cdfbffdaa01de65ab1688d2b4",
+   "sha256": "1e80df685c98522dc904284be306894689a5dd2b878da485a5e414462da36a69",
    "summary": "Zero-Weight Wake-Sleep E-Stitch Macro Compiler, Multi-Step Object-Graph A* & Structural Solvers for ARC.",
    "symbol_count": 32,
    "symbols": [
@@ -445090,7 +445090,7 @@
    "imported_by_count": 16,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "0fd4691d2b6be3973b0d5da5a14741f1916a519c0b1f194bae1ecb7ea7bbfc2d",
+   "sha256": "e34bc89f2c8d669453d08eb500f424c694439f50bb6f93c78916036432674396",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
    "symbol_count": 10,
    "symbols": [

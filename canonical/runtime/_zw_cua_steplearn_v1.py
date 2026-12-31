@@ -259,8 +259,17 @@ def ground_non_ax_canvas_step(
     """Ground a GUI instruction directly onto segmented 2D widgets or raw PNG/PPM screenshots (`0` weights)."""
     toks = list(ocr_tokens)
     sx = sy = 1.0
+    raw_pix_cache: Optional[Tuple[int, int, int, List[bytes]]] = None
     if canvas_2d is None and screenshot_bytes:
-        canvas_2d, sx, sy = decode_screenshot_native_2d(screenshot_bytes)
+        rw, rh, rbpp, rrows = _decode_raw_pixels(screenshot_bytes)
+        if rw > 0 and rh > 0 and rrows:
+            raw_pix_cache = (rw, rh, rbpp, rrows)
+            stride = 1
+            while max(rw // stride, rh // stride) > 1024:
+                stride += 1
+            gw = max(4, rw // stride)
+            gh = max(4, rh // stride)
+            canvas_2d, sx, sy = _sample_rows_to_canvas(rw, rh, rbpp, rrows, gw, gh)
     if canvas_2d is None:
         canvas_2d = []
     widgets = segment_ui_widgets_2d(canvas_2d)
@@ -292,11 +301,10 @@ def ground_non_ax_canvas_step(
                     "height": float(oh.get("height", 0)) * sy,
                     "backend": "cpp17_ocr_5x7",
                 })
-            # Zoom-to-Essence: 1:1 & multi-scale integer crop OCR inside each coarse widget
-            # so glyphs on colored/solid buttons or 2x/3x UI scaling are never masked by global bg
+            # Zoom-to-Essence: 1:1 native pixel sub-crop (even on >1024px 1080p/4K screens) & multi-scale integer OCR
             for wd in widgets:
                 bx0, by0, bx1, by1 = wd["bbox"]
-                if wd["width"] < 8 or wd["height"] < 7:
+                if wd["width"] < 6 or wd["height"] < 5:
                     continue
                 nbx0, nby0, nbx1, nby1 = bx0 * sx, by0 * sy, bx1 * sx, by1 * sy
                 has_hit = any(
@@ -306,23 +314,48 @@ def ground_non_ax_canvas_step(
                 )
                 if has_hit:
                     continue
-                crop = wd["crop"]
-                scales = (1, 2, 3) if wd["height"] >= 14 else (1,)
-                for k in scales:
-                    sub_crop = crop if k == 1 else [row[::k] for row in crop[::k]]
-                    if len(sub_crop) < 5 or (len(sub_crop[0]) if sub_crop else 0) < 3:
-                        continue
-                    sub_hits = cpp_ocr_widgets_5x7(sub_crop) or []
-                    if sub_hits:
-                        for oh in sub_hits:
-                            toks.append({
-                                "text": oh.get("text", ""),
-                                "left": (bx0 + float(oh.get("left", 0)) * k) * sx,
-                                "top": (by0 + float(oh.get("top", 0)) * k) * sy,
-                                "width": float(oh.get("width", 0)) * k * sx,
-                                "height": float(oh.get("height", 0)) * k * sy,
-                                "backend": f"cpp17_zoom_ocr_5x7_x{k}",
-                            })
+                if raw_pix_cache is not None and (sx > 1.0 or sy > 1.0):
+                    rw, rh, rbpp, rrows = raw_pix_cache
+                    rx0 = max(0, int(nbx0) - 2)
+                    ry0 = max(0, int(nby0) - 2)
+                    rx1 = min(rw, int(nbx1 + 0.99) + 2)
+                    ry1 = min(rh, int(nby1 + 0.99) + 2)
+                    native_sub_rows = [rrows[r][rx0 * rbpp : rx1 * rbpp] for r in range(ry0, ry1)]
+                    crop, _, _ = _sample_rows_to_canvas(rx1 - rx0, ry1 - ry0, rbpp, native_sub_rows, rx1 - rx0, ry1 - ry0)
+                    crop_origin_x, crop_origin_y = float(rx0), float(ry0)
+                    crop_sx = crop_sy = 1.0
+                else:
+                    crop = wd["crop"]
+                    crop_origin_x, crop_origin_y = float(bx0) * sx, float(by0) * sy
+                    crop_sx, crop_sy = sx, sy
+                ch_h = len(crop)
+                ch_w = len(crop[0]) if ch_h else 0
+                if ch_h < 5 or ch_w < 3:
+                    continue
+                crop_variants = [(crop, 0, 0)]
+                if ch_h >= 12 and ch_w >= 16:
+                    crop_variants.append(([row[1:-1] for row in crop[1:-1]], 1, 1))
+                found_sub = False
+                scales = (1, 2, 3) if ch_h >= 14 else (1,)
+                for base_crop, off_x, off_y in crop_variants:
+                    for k in scales:
+                        sub_crop = base_crop if k == 1 else [row[::k] for row in base_crop[::k]]
+                        if len(sub_crop) < 5 or (len(sub_crop[0]) if sub_crop else 0) < 3:
+                            continue
+                        sub_hits = cpp_ocr_widgets_5x7(sub_crop) or []
+                        if sub_hits:
+                            for oh in sub_hits:
+                                toks.append({
+                                    "text": oh.get("text", ""),
+                                    "left": crop_origin_x + (off_x + float(oh.get("left", 0)) * k) * crop_sx,
+                                    "top": crop_origin_y + (off_y + float(oh.get("top", 0)) * k) * crop_sy,
+                                    "width": float(oh.get("width", 0)) * k * crop_sx,
+                                    "height": float(oh.get("height", 0)) * k * crop_sy,
+                                    "backend": f"cpp17_zoom_ocr_5x7_x{k}",
+                                })
+                            found_sub = True
+                            break
+                    if found_sub:
                         break
         except Exception:
             pass
