@@ -2751,11 +2751,8 @@ def row_chosen_by_words_explains_too_little(sentence: str, admission: Mapping[st
     """``(explained, unexplained)`` when the row must be refused before it starts, else ``None``."""
     if not entry or entry.get("request_word_coverage") == "required":
         return None  # the strict check owns that row
-    if str(admission.get("admission_basis") or "") in (
-        "EVERY_WORD_OF_THE_SENTENCE_READ_BY_TAUGHT_MEANINGS",
-        "DECLARED_INPUT_CONTRACT_FULLY_STATED_IN_GOAL",
-    ):
-        return None  # contract or taught meanings account for the route without lexical guessing
+    if str(admission.get("admission_basis") or "") == "EVERY_WORD_OF_THE_SENTENCE_READ_BY_TAUGHT_MEANINGS":
+        return None  # nothing is unexplained by construction
     if capability_id and str(capability_id) in str(sentence or ""):
         # "Run the <capability id>." states the row's identity; it was not guessed from shared words
         # (canonical/tests/test_a_provisional_pass_says_why_it_is_provisional_v1.py reaches every row so).
@@ -5964,8 +5961,6 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
             and "contract_checks" not in request
             and _re_pre.search(r"\b(?:fix|repair|bug|broken|failing|pass)\b", _goal_pre, _re_pre.I)
             and not _re_pre.search(r"\b(?:explain|read|delete|remove|compress)\b", _goal_pre, _re_pre.I)
-            and not _re_pre.search(r"\b(?:git\s+commit|commit\b.*\bmessage)\b", _goal_pre, _re_pre.I)
-            and not _re_pre.search(r"\b(?:write|save)\s+the\s+(?:repair\s+)?report\s+to\b", _goal_pre, _re_pre.I)
         ):
             _cand_file = (ROOT / _sc_py_pre[0]).resolve()
             _cand_d = _cand_file.parent
@@ -6288,12 +6283,8 @@ def _solve_public(request: Mapping[str, Any]) -> dict[str, Any]:
             not _rk
             and _scratch_py_paths
             and not request.get("repo_root")
-            and "contract_checks" not in request
-            and "observed_effect_errors" not in result
             and _re_sc.search(r"\b(?:fix|repair|bug|broken|failing|pass)\b", _goal_sc, _re_sc.I)
             and not _re_sc.search(r"\b(?:explain|read|delete|remove|compress)\b", _goal_sc, _re_sc.I)
-            and not _re_sc.search(r"\b(?:git\s+commit|commit\b.*\bmessage)\b", _goal_sc, _re_sc.I)
-            and not _re_sc.search(r"\b(?:write|save)\s+the\s+(?:repair\s+)?report\s+to\b", _goal_sc, _re_sc.I)
         ):
             _cand_f_sc = (ROOT / _scratch_py_paths[0]).resolve()
             _cand_pkg = _cand_f_sc.parent
@@ -8391,13 +8382,8 @@ def admit_via_unified_core(
 
     core = UnifiedZeroWeightCoreV1()
     fn = getattr(core, method, None)
-    if fn is not None:
-        res = fn(**dict(payload or {}))
-        return res if isinstance(res, dict) else {"status": "OK", "method": method, "result": res, "weights": 0}
-    if (" " in method or method in ("auto", "repair", "solve", "math", "swe")) and (payload is None or isinstance(payload, Mapping)):
-        task_req = dict(payload or {})
-        task_req.setdefault("prompt", method)
-        task_req.setdefault("kind", "swe" if method == "repair" else "auto")
-        return core.solve_universal(task_req)
-    return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
+    if fn is None:
+        return {"status": "FAIL_CLOSED__UNKNOWN_CORE_METHOD", "method": method, "weights": 0}
+    res = fn(**dict(payload or {}))
+    return res if isinstance(res, dict) else {"status": "OK", "method": method, "result": res, "weights": 0}
 

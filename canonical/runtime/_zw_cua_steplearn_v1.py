@@ -411,6 +411,25 @@ def ground_non_ax_canvas_step(
 
     _COLOR_WORDS = {"red", "green", "blue", "yellow", "orange", "purple", "cyan", "white", "black", "gray", "grey"}
     _POS_WORDS = {"top", "bottom", "left", "right", "center"}
+    _ICON_SYNONYMS = {
+        "icon_close": {"close", "dismiss", "cancel", "exit", "x"},
+        "icon_menu": {"menu", "drawer", "hamburger", "nav", "navigation"},
+        "icon_search": {"search", "find", "lookup", "query", "magnifier"},
+        "icon_plus": {"add", "new", "create", "plus"},
+        "icon_check": {"check", "confirm", "done", "ok", "accept", "apply"},
+        "icon_back": {"back", "prev", "previous", "return"},
+        "icon_forward": {"forward", "next", "continue"},
+        "icon_play": {"play", "start", "run"},
+    }
+
+    def _tok_set(raw_text: str) -> set[str]:
+        base = set(re.findall(r"[a-z0-9_]+", str(raw_text or "").lower()))
+        expanded = set(base)
+        for bt in base:
+            if bt in _ICON_SYNONYMS:
+                expanded |= _ICON_SYNONYMS[bt]
+        return expanded
+
     q_toks = {
         t for t in re.findall(r"[a-z0-9_]+", str(instruction or "").lower())
         if t not in {"click", "press", "open", "select", "tap", "the", "a", "an", "on", "icon", "button"}
@@ -437,7 +456,7 @@ def ground_non_ax_canvas_step(
             tx = float(tk.get("left", tk.get("x", 0))) + float(tk.get("width", tk.get("w", 0))) * 0.5
             ty = float(tk.get("top", tk.get("y", 0))) + float(tk.get("height", tk.get("h", 0))) * 0.5
             if nbx0 <= tx <= nbx1 and nby0 <= ty <= nby1:
-                ttoks = set(re.findall(r"[a-z0-9_]+", str(tk.get("text") or "").lower()))
+                ttoks = _tok_set(str(tk.get("text") or ""))
                 ov = len(q_toks & ttoks)
                 if ov > 0:
                     sc += 1.5 * ov
@@ -480,7 +499,7 @@ def ground_non_ax_canvas_step(
             }
     # Direct borderless OCR-word grounding (handles multi-glyph words not enclosed by a border container)
     for tidx, tk in enumerate(toks):
-        ttoks = set(re.findall(r"[a-z0-9_]+", str(tk.get("text") or "").lower()))
+        ttoks = _tok_set(str(tk.get("text") or ""))
         ov = len(q_toks & ttoks)
         if ov > 0:
             sc_tok = 1.6 * ov

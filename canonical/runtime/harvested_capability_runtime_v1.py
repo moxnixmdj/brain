@@ -142,34 +142,7 @@ def run(request: Mapping[str, Any], root: Any = None) -> dict[str, Any]:
         "result_key_count": receipt.get("result_key_count"),
         "ran_by": receipt.get("ran_by"),
     })
-    out["contract"] = verify_requires_ensures_contract(row, out)
     return out
-
-
-def verify_requires_ensures_contract(
-    row: Mapping[str, Any],
-    exec_out: Mapping[str, Any],
-) -> Dict[str, Any]:
-    """Rattle-inspired deterministic `requires`/`ensures` contract checker (does NOT spoof OIDC)."""
-    requires = {
-        "has_entrypoint": bool(row.get("entrypoint")),
-        "has_sha256": bool(row.get("sha256")),
-        "kind": str(row.get("kind") or ""),
-    }
-    observed = exec_out.get("observed") or {}
-    ensures = {
-        "executed": bool(exec_out.get("executed")),
-        "non_empty_sha256": bool(exec_out.get("result_sha256")),
-        "no_error": not bool(observed.get("error") or observed.get("exception")),
-        "zero_model_calls": int(exec_out.get("model_calls", 0) or 0) == 0,
-    }
-    satisfied = all(requires.values()) and all(ensures.values())
-    return {
-        "requires": requires,
-        "ensures": ensures,
-        "contract_satisfied": satisfied,
-        "oidc_admitted": bool(exec_out.get("admitted", False)),
-    }
 
 
 def main(argv: list[str] | None = None) -> int:

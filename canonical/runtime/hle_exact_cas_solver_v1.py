@@ -558,26 +558,6 @@ def _propose_base(
         except Exception:
             pass
 
-    # 8b. Exact finite LaTeX \sum_{v=a}^{b} f(v) and \prod_{v=a}^{b} f(v) over Q
-    m_sp = re.search(
-        r"\\(sum|prod)\s*_\s*\{?\s*([A-Za-z])\s*=\s*(-?\d+)\s*\}?\s*\^\s*\{?\s*(-?\d+)\s*\}?\s*([0-9A-Za-z\s+\-*/^(){}.,]+?)[?.!]?$",
-        q,
-    )
-    if m_sp:
-        try:
-            op_sp, var_sp = m_sp.group(1), m_sp.group(2)
-            lo_sp, hi_sp = int(m_sp.group(3)), int(m_sp.group(4))
-            body_sp = m_sp.group(5).strip().replace("{", "(").replace("}", ")")
-            if 0 <= hi_sp - lo_sp <= 10000 and body_sp:
-                acc = Fraction(0) if op_sp == "sum" else Fraction(1)
-                for _kv in range(lo_sp, hi_sp + 1):
-                    _ev_s = re.sub(rf"\b{re.escape(var_sp)}\b", f"({_kv})", body_sp)
-                    _val_k = _eval_exact_expr(_insert_implicit_mul(_ev_s))
-                    acc = (acc + _val_k) if op_sp == "sum" else (acc * _val_k)
-                return _ok(task_id, _fmt_frac(acc), f"EXACT_{op_sp.upper()}_Q", {"var": var_sp, "lo": lo_sp, "hi": hi_sp})
-        except Exception:
-            pass
-
     # 9. Optional SymPy fallback when installed in the runtime (strictly gated on explicit math keywords/expressions)
     try:
         import sympy as sp  # type: ignore
@@ -876,39 +856,27 @@ def propose_extended(
                     ledger.record(law_name, "compute_scientific_law", res_law)
                     num_keys = [
                         rk for rk in res_law
-                        if rk not in ("ok", "solved", "law", "weights", "spontaneous")
-                        and not isinstance(res_law[rk], bool)
-                        and isinstance(res_law[rk], (int, float, Fraction))
+                        if rk not in ("ok", "law", "weights", "spontaneous") and isinstance(res_law[rk], (int, float))
                     ]
                     if num_keys:
                         ans_v = res_law[num_keys[0]]
-                        ans_s = _fmt_frac(ans_v) if isinstance(ans_v, Fraction) else f"{ans_v:.10g}"
-                        return _ok(task_id, ans_s, "SCIENTIFIC_LAW_EXACT", {"law": law_name, "result": res_law, "ledger_steps": len(ledger.steps)})
+                        return _ok(task_id, f"{ans_v:.10g}", "SCIENTIFIC_LAW_EXACT", {"law": law_name, "result": res_law, "ledger_steps": len(ledger.steps)})
 
-        global _IN_PROPOSE_EXTENDED
-        _prev_ssp = globals().get("_IN_PROPOSE_EXTENDED", False)
-        _IN_PROPOSE_EXTENDED = True
-        try:
-            res_prose = _ssp(q)
-        finally:
-            _IN_PROPOSE_EXTENDED = _prev_ssp
+        res_prose = _ssp(q)
         if res_prose and res_prose.get("ok"):
             ledger = _SciLedger()
             ledger.record(str(res_prose.get("law") or "prose"), "solve_science_prose", res_prose)
-            if str(res_prose.get("law") or "") != "symbolic_math_ir":
-                num_keys = [
-                    rk for rk in res_prose
-                    if rk not in ("ok", "solved", "law", "weights", "spontaneous")
-                    and not isinstance(res_prose[rk], bool)
-                    and isinstance(res_prose[rk], (int, float, Fraction))
-                ]
-                if num_keys:
-                    ans_v = res_prose[num_keys[0]]
-                    ans_s = _fmt_frac(ans_v) if isinstance(ans_v, Fraction) else f"{ans_v:.10g}"
-                    return _ok(task_id, ans_s, "SCIENTIFIC_PROSE_EXACT", res_prose)
+            num_keys = [
+                rk for rk in res_prose
+                if rk not in ("ok", "law", "weights", "spontaneous") and isinstance(res_prose[rk], (int, float))
+            ]
+            if num_keys:
+                ans_v = res_prose[num_keys[0]]
+                return _ok(task_id, f"{ans_v:.10g}", "SCIENTIFIC_PROSE_EXACT", res_prose)
     except Exception:
         pass
     # 5. Unified Verified-or-Abstain Symbolic Math & Chemistry CAS (`_zw_symbolic_math`)
+    global _IN_PROPOSE_EXTENDED
     _prev_in_pe = globals().get("_IN_PROPOSE_EXTENDED", False)
     _IN_PROPOSE_EXTENDED = True
     try:

@@ -1778,8 +1778,6 @@ class InstantJITKnowledgeEngine:
         victims: Sequence[Mapping[str, Any]] = (),
         archive: Sequence[Mapping[str, Any]] = (),
         language: str = "python",
-        scope: str = "global",
-        error_trigger: str = "",
     ) -> dict[str, Any]:
         """Admission-gated continual code skill crystallization (`lesson_admission_gate_v1`).
 
@@ -1815,44 +1813,17 @@ class InstantJITKnowledgeEngine:
 
         v_list = [_to_victim(v, i) for i, v in enumerate(victims) if isinstance(v, Mapping)]
         a_list = [_to_victim(v, i) for i, v in enumerate(archive) if isinstance(v, Mapping)]
-        if str(before_snippet).strip() == str(after_snippet).strip():
-            return {"admitted": False, "verdict": "REJECT", "reason": "NO_OP_EMPTY_DIFF", "weights": 0}
-        _depth_collapse = 0.0
-        if language == "python":
-            try:
-                from canonical.runtime.nary_estitch_v1 import compress_terms, python_ast_to_nary_term
-                _tb = python_ast_to_nary_term(ast.parse(before_snippet))
-                _ta = python_ast_to_nary_term(ast.parse(after_snippet))
-                _cr = compress_terms([_tb, _ta], min_savings=2, rounds=1)
-                _depth_collapse = float(max((getattr(m, "depth_reduction", 0.0) for m in getattr(_cr, "macros", ())), default=0.0))
-                if _tb != _ta and _depth_collapse == 0.0:
-                    _depth_collapse = float(abs(len(ast.dump(ast.parse(after_snippet))) - len(ast.dump(ast.parse(before_snippet)))) >= 8) * 2.0
-            except Exception:
-                _depth_collapse = 0.0
         gate = _gate_eval(before_snippet, after_snippet, victims=v_list, archive=a_list, language=language)
         if gate.get("verdict") != "ADMIT":
-            return {"admitted": False, "verdict": gate.get("verdict"), "reason": gate.get("reason"), "gate": gate, "depth_collapse": _depth_collapse, "weights": 0}
+            return {"admitted": False, "verdict": gate.get("verdict"), "reason": gate.get("reason"), "gate": gate, "weights": 0}
         rec = self.record_xskill(
             domain,
             intent,
             [f"gate_admitted:{before_snippet[:48]}->{after_snippet[:48]}"],
-            f"LessonAdmissionGate(ADMIT, held_out={len(v_list)}, depth_collapse={_depth_collapse:.1f}, scope={scope})",
+            f"LessonAdmissionGate(ADMIT, held_out={len(v_list)})",
             verified=True,
         )
-        _evo_res = None
-        try:
-            _wkb = getattr(self, "world_kb", None)
-            if _wkb is not None and hasattr(_wkb, "evo_skills"):
-                _evo_res = _wkb.evo_skills.add_skill_version(
-                    f"{domain}:{intent}",
-                    f"{before_snippet.strip()} => {after_snippet.strip()}",
-                    scope=scope,
-                    error_trigger=error_trigger,
-                    verified=True,
-                )
-        except Exception:
-            _evo_res = None
-        return {"admitted": True, "verdict": "ADMIT", "gate": gate, "depth_collapse": _depth_collapse, "recorded": rec, "evograph": _evo_res, "weights": 0}
+        return {"admitted": True, "verdict": "ADMIT", "gate": gate, "recorded": rec, "weights": 0}
 
     def ingest_csr_knowledge_pack(
         self,

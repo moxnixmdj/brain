@@ -132,10 +132,7 @@ class TestIter2ZeroWeightUnificationV1(unittest.TestCase):
             [{"input": [[1, 0, 0, 0], [0, 1, 1, 0], [0, 1, 0, 0], [0, 0, 0, 0]]}],
         )
         self.assertTrue(res2["solved_train"])
-        self.assertTrue(
-            (">>" in str(res2["program"])) or ("+" in str(res2["program"])),
-            msg=str(res2["program"]),
-        )
+        self.assertIn(">>", str(res2["program"]))
         # Test recolored: [[1,0,0,0],[0,7,7,0],[0,7,0,0],[0,0,0,0]] -> rot90 CCW -> [[0,0,0,0],[0,7,0,0],[0,7,7,0],[1,0,0,0]]
         self.assertEqual(res2["predictions"][0], [[0, 0, 0, 0], [0, 7, 0, 0], [0, 7, 7, 0], [1, 0, 0, 0]])
 

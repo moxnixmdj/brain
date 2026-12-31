@@ -4731,12 +4731,11 @@ class UnifiedComputedBasisClosedLoop:
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
                             }
-            # Fast unified Stage 3a00 `universal_multihunk_witness_cegis` + full repo `repair_repo_unified_zero_model`
+            # Fallback: full repo `repair_repo_unified_zero_model` + `propagate_relational_zipper`
             try:
                 import pathlib as _pl
                 import tempfile as _tf
                 from canonical.swe_kernel.metamorphic_habitation_zipper_v1 import repair_repo_unified_zero_model
-                from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1 as _UZWC
 
                 with _tf.TemporaryDirectory() as _td:
                     rp = _pl.Path(_td)
@@ -4745,26 +4744,8 @@ class UnifiedComputedBasisClosedLoop:
                         fp.parent.mkdir(parents=True, exist_ok=True)
                         fp.write_text(str(rbody), encoding="utf-8")
                     (rp / "__target__.py").write_text(source, encoding="utf-8")
-                    _body_lns = "\n".join(f"    {ln}" for ln in "\n".join(str(tc) for tc in test_cases).splitlines())
-                    (rp / "test_unified.py").write_text(f"from __target__ import *\n\ndef test_unified():\n{_body_lns}\n", encoding="utf-8")
-                    u3_res = _UZWC().repair_repository(rp, ["test_unified.py"], engine="zero_weight", apply=True)
-                    if isinstance(u3_res, Mapping) and str(u3_res.get("status", "")).lower() == "repaired":
-                        _pf_map = u3_res.get("patched_files") or {}
-                        patched_src_u3 = str(_pf_map.get("__target__.py") or (rp / "__target__.py").read_text(encoding="utf-8"))
-                        patched_rf_u3 = {rf: str(_pf_map.get(rf) or (rp / rf).read_text(encoding="utf-8")) for rf in repo_files}
-                        if _passes(patched_src_u3, patched_rf_u3):
-                            return {
-                                "status": "REPAIRED",
-                                "patched_source": patched_src_u3,
-                                "patched_repo_files": patched_rf_u3,
-                                "repair_mode": f"multifile_joint:{u3_res.get('repair_mode', 'universal_multihunk_witness_cegis')}",
-                                "candidates_evaluated": eval_count + int(u3_res.get("candidates_tried", 1)),
-                                "prior_skill_hits": len(prior_hits),
-                                "def_use_lines": def_use_lines,
-                                "relation_neighbors": relation_neighbors,
-                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-                                "weights": 0,
-                            }
+                    t_lines = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
+                    (rp / "test_unified.py").write_text("def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines).splitlines()) + "\n", encoding="utf-8")
                     zres = repair_repo_unified_zero_model(rp, "test_unified.py", issue_text=issue_text or None, timeout_s=10.0)
                     if zres.get("repaired"):
                         patched_rf = {rf: (rp / rf).read_text(encoding="utf-8") for rf in repo_files}
@@ -4835,9 +4816,9 @@ class UnifiedComputedBasisClosedLoop:
                         fp_dw.parent.mkdir(parents=True, exist_ok=True)
                         fp_dw.write_text(str(rbody), encoding="utf-8")
                     (rp_dw / "__target__.py").write_text(source, encoding="utf-8")
-                    _dw_lns = "\n".join(f"    {ln}" for ln in "\n".join(str(tc) for tc in test_cases).splitlines())
+                    t_lines_dw = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
                     (rp_dw / "test_unified.py").write_text(
-                        f"from __target__ import *\n\ndef test_unified():\n{_dw_lns}\n",
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines_dw).splitlines()) + "\n",
                         encoding="utf-8",
                     )
                     dw_cands, dw_checked = synthesize_live_differential_witness_repairs_in_ram(
@@ -4890,10 +4871,9 @@ class UnifiedComputedBasisClosedLoop:
                         fp_ac.write_text(str(rbody), encoding="utf-8")
                     if source.strip():
                         (rp_ac / "__target__.py").write_text(source, encoding="utf-8")
-                    _ac_hdr = "from __target__ import *\n\n" if source.strip() else ""
-                    _ac_lns = "\n".join(f"    {ln}" for ln in "\n".join(str(tc) for tc in test_cases).splitlines())
+                    t_lines_ac = (["from __target__ import *\n"] if source.strip() else []) + [str(tc) for tc in test_cases]
                     (rp_ac / "test_unified.py").write_text(
-                        f"{_ac_hdr}def test_unified():\n{_ac_lns}\n",
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines_ac).splitlines()) + "\n",
                         encoding="utf-8",
                     )
                     ac_res = repair_repo_angelic_cegis(rp_ac, "test_unified.py", timeout_s=4)
@@ -4952,9 +4932,9 @@ class UnifiedComputedBasisClosedLoop:
                 with _tf.TemporaryDirectory() as _td_aoe:
                     _rp_aoe = _pl.Path(_td_aoe)
                     (_rp_aoe / "__target__.py").write_text(source, encoding="utf-8")
-                    _aoe_lns = "\n".join(f"    {ln}" for ln in "\n".join(str(tc) for tc in test_cases).splitlines())
+                    _tl_aoe = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
                     (_rp_aoe / "test_unified.py").write_text(
-                        f"from __target__ import *\n\ndef test_unified():\n{_aoe_lns}\n",
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(_tl_aoe).splitlines()) + "\n",
                         encoding="utf-8",
                     )
                     _aoe_res = repair_file_angelic_oe(_rp_aoe, "__target__.py", "test_unified.py", timeout_s=2.0)

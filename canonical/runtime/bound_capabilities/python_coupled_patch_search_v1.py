@@ -46,7 +46,7 @@ def _evaluate(repo:pathlib.Path, tests:list[pathlib.Path], timeout_s:int)->dict[
     timed_out=False
     rows=[]
     for test in tests:
-        r=ptg._run_tests(repo,[sys.executable,str(test.relative_to(repo))],timeout_s,extra_env={"PYTHONPATH":str(repo)})
+        r=ptg._run_tests(repo,[sys.executable,str(test.relative_to(repo))],timeout_s)
         ok=r["returncode"]==0 and not r["timed_out"]
         failures += 0 if ok else 1
         timed_out = timed_out or bool(r["timed_out"])

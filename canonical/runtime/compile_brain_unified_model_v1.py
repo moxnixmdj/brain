@@ -2192,25 +2192,8 @@ def _promotion_block(root: Path) -> dict[str, Any]:
     if aa_path.is_file():
         try:
             aad = json.loads(aa_path.read_text(encoding="utf-8"))
-            adapters_list = list(aad.get("adapters") or [])
-            zero_arg_adapters = 0
-            contract_verified_adapters = 0
-            for arow in adapters_list:
-                if not isinstance(arow, Mapping):
-                    continue
-                syms = list(arow.get("symbols") or [])
-                has_za = any(isinstance(s, Mapping) and not s.get("args") for s in syms)
-                if has_za:
-                    zero_arg_adapters += 1
-                rel_p = str(arow.get("path") or "")
-                pref = str(arow.get("preferred_symbol") or "")
-                if rel_p and pref and syms and (root / rel_p).is_file():
-                    contract_verified_adapters += 1
             auto_adapter_info = {
-                "auto_adapted_callable_total": int(aad.get("total_adapters") or len(adapters_list)),
-                "auto_adapter_zero_arg_callable": zero_arg_adapters,
-                "auto_adapter_contract_verified": contract_verified_adapters,
-                "auto_adapter_oidc_admitted": 0,
+                "auto_adapted_callable_total": int(aad.get("total_adapters") or 0),
                 "auto_adapter_source_only_covered": int(aad.get("source_only_covered") or 0),
                 "auto_adapter_harvested_covered": int(aad.get("harvested_covered") or 0),
                 "auto_adapter_registry_path": "canonical/state/AUTO_ADAPTER_REGISTRY_V1.json",
@@ -2415,8 +2398,6 @@ def compile_model(root: str | Path | None = None, *, kb_pack: str | Path | None 
                                    (anatomy.get("domains") or {}).values()),
             "promotion_candidates": promotion.get("candidates") or 0,
             "promotion_callable": promotion.get("callable_now") or 0,
-            "promotion_auto_adapters": promotion.get("auto_adapted_callable_total") or 0,
-            "promotion_contract_verified": promotion.get("auto_adapter_contract_verified") or 0,
         },
         "provenance": {
             "compiler": "canonical/runtime/compile_brain_unified_model_v1.py",
@@ -2873,8 +2854,6 @@ def delta_compile_model(
             ),
             "promotion_candidates": promotion.get("candidates") or 0,
             "promotion_callable": promotion.get("callable_now") or 0,
-            "promotion_auto_adapters": promotion.get("auto_adapted_callable_total") or 0,
-            "promotion_contract_verified": promotion.get("auto_adapter_contract_verified") or 0,
         },
         "provenance": {
             "compiler": "canonical/runtime/compile_brain_unified_model_v1.py",

@@ -141,15 +141,7 @@ def _workflow_referenced_paths() -> set[pathlib.Path]:
     return refs
 
 
-def run_audit(entry_points: Union[str, pathlib.Path, Iterable[str]] = LIVE_ENTRY_POINTS) -> dict:
-    if isinstance(entry_points, (str, pathlib.Path)):
-        ep_path = pathlib.Path(entry_points)
-        if ep_path.is_dir():
-            eps_list: List[str] = list(LIVE_ENTRY_POINTS)
-        else:
-            eps_list = [str(ep_path)]
-    else:
-        eps_list = list(entry_points)
+def run_audit(entry_points: Iterable[str] = LIVE_ENTRY_POINTS) -> dict:
     all_py = sorted(
         p for p in (ROOT / "canonical").rglob("*.py")
         if "__pycache__" not in p.parts
@@ -161,7 +153,7 @@ def run_audit(entry_points: Union[str, pathlib.Path, Iterable[str]] = LIVE_ENTRY
     ]
     visited: set[pathlib.Path] = set()
     q: deque[pathlib.Path] = deque()
-    for ep in eps_list + dynamic_suites:
+    for ep in list(entry_points) + dynamic_suites:
         p = (ROOT / ep).resolve()
         if p.is_file() and p not in visited:
             visited.add(p)

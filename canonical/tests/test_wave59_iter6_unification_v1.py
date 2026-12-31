@@ -45,13 +45,8 @@ class TestIter6ZeroWeightUnificationV1(unittest.TestCase):
         }
         res = self.core.solve_repo_unified(repo, instruction="fix multi-hunk Sentinel equality crash")
         self.assertTrue(res.get("repaired"), msg=str(res))
-        self.assertIn(res.get("engine"), ("graph_broadcast_invariant_repair", "getafix_ast_miner_8c"))
-        _patched_cfg = str(res.get("patched_source") or (res.get("patched_files") or {}).get("cfg.py") or "")
-        self.assertTrue(
-            (_patched_cfg.count("is None") + _patched_cfg.count("is not None")) >= 2
-            or "if other is None:" in _patched_cfg,
-            msg=_patched_cfg,
-        )
+        self.assertEqual(res.get("engine"), "graph_broadcast_invariant_repair")
+        self.assertGreaterEqual(int(res.get("sites_propagated", 0)), 2)
 
     def test_02_arc_relational_object_interaction_and_depth3_estitch(self) -> None:
         from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver

@@ -2959,7 +2959,6 @@ static void try_universal_wave2(Task *T, const GridSet *base) {
                         const Grid *in = (phase == 0) ? &base->tr[i] : &base->te[i];
                         uint8_t bg = g_bg(in, 0);
                         Grid g = *in;
-                        int step_ch = 0;
                         for (int r = 0; r < in->h; r++)
                             for (int c = 0; c < in->w; c++) {
                                 if (g_at(in, r, c) != only_fc) continue;
@@ -2973,13 +2972,10 @@ static void try_universal_wave2(Task *T, const GridSet *base) {
                                         if (d < bd) { bd = d; bc = sv; tie = 0; }
                                         else if (d == bd && sv != bc) tie = 1;
                                     }
-                                if (bd < 999999 && !tie) { g_set(&g, r, c, (uint8_t)bc); ch = 1; step_ch = 1; }
+                                if (bd < 999999 && !tie) { g_set(&g, r, c, (uint8_t)bc); ch = 1; }
                             }
                         if (phase == 0) { if (!g_eq(&g, &T->tr_out[i])) ok = 0; }
-                        else {
-                            if (!step_ch) ok = 0;
-                            te_p[i] = g;
-                        }
+                        else te_p[i] = g;
                     }
                 }
                 if (ok && ch) {

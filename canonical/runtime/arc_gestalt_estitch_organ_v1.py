@@ -5868,7 +5868,7 @@ class ArcGestaltEStitchSolver:
     ) -> dict[str, Any]:
         """Induce an exact verified grid program on `train_raw` and predict `test_raw`."""
         t0 = time.perf_counter()
-        _ts = max(0.015, min(1.50, float(time_budget_s) / 2.2))
+        _ts = max(0.20, min(1.50, float(time_budget_s) / 2.2))
         train_pairs = [(to_grid(p["input"]), to_grid(p["output"])) for p in train_raw]
         test_inputs = [to_grid(t["input"]) for t in test_raw]
         ops = dict(self.base_ops)
@@ -5954,12 +5954,7 @@ class ArcGestaltEStitchSolver:
                 _oe_b = max(35.0, min(90.0, (1.10 * _ts - (time.perf_counter() - t0)) * 450.0))
                 _oe_res = synthesize_arc_oe_program(train_pairs, budget_ms=_oe_b, extra_ops=ops)
                 if _oe_res is not None:
-                    _oe_chain = tuple(getattr(_oe_res[1], "_op_chain", ()) or ())
-                    if not _oe_chain and " >> " in str(_oe_res[0]):
-                        _oe_parts = tuple(p.strip() for p in str(_oe_res[0]).split(" >> ") if p.strip())
-                        if len(_oe_parts) >= 2 and all(p in self.base_ops for p in _oe_parts):
-                            _oe_chain = _oe_parts
-                    return _finish(_oe_res[0], _oe_res[1], _oe_res[2], chain=_oe_chain)
+                    return _finish(_oe_res[0], _oe_res[1], _oe_res[2])
             except Exception:
                 pass
 
@@ -6060,11 +6055,10 @@ class ArcGestaltEStitchSolver:
             return _finish(_cb_n, _cb_fn, _cb_map, (_cb_n,))
 
         # 2D: MADIL Two-Part MDL Invertible Object Decomposition & Local Transform Synthesis
-        if time.perf_counter() - t0 < float(time_budget_s):
-            madil_res = _induce_madil_part_composition(train_pairs, ops)
-            if madil_res is not None:
-                m_name, m_fn = madil_res
-                return _finish(m_name, m_fn, None)
+        madil_res = _induce_madil_part_composition(train_pairs, ops)
+        if madil_res is not None:
+            m_name, m_fn = madil_res
+            return _finish(m_name, m_fn, None)
 
         # 3. Depth-2 Composition (`op2(op1(x))` + exact color bijection) with Minato ZBDD sparse-delta quotienting
         # Pre-compute op1 results on training inputs once, collapsing both identical grids AND sparse-delta signatures!
@@ -6153,36 +6147,32 @@ class ArcGestaltEStitchSolver:
                     h_obj.update(bytes(v & 0xFF for v in rw))
             return h_obj.digest()
 
-        op1_cache: list[tuple[str, list[Grid]]] = []
-        if time.perf_counter() - t0 < float(time_budget_s):
-            x0, y0 = train_pairs[0]
-            seen_obs: set[bytes] = {_obs_digest([x for x, _ in train_pairs])}
-            seen_op1_states: set[tuple[Any, ...]] = {
-                tuple(_zbdd_sparse_delta_sig(x, x) for x, _ in train_pairs)
-            }
-            for n1, f1 in ops.items():
-                if time.perf_counter() - t0 >= float(time_budget_s):
-                    break
-                if n1 == "id":
-                    continue
-                try:
-                    o0 = f1(x0)
-                    if o0 == x0:
-                        continue
-                    outs1 = [o0] + [f1(x) for x, _ in train_pairs[1:]]
-                    dig = _obs_digest(outs1)
-                    if dig in seen_obs:
-                        continue
-                    seen_obs.add(dig)
-                except Exception:
-                    continue
-                sig1 = tuple(_zbdd_sparse_delta_sig(x, o1) for (x, _), o1 in zip(train_pairs, outs1))
-                if sig1 in seen_op1_states:
-                    continue
-                seen_op1_states.add(sig1)
-                op1_cache.append((n1, outs1))
-
         x0, y0 = train_pairs[0]
+        seen_obs: set[bytes] = {_obs_digest([x for x, _ in train_pairs])}
+        op1_cache: list[tuple[str, list[Grid]]] = []
+        seen_op1_states: set[tuple[Any, ...]] = {
+            tuple(_zbdd_sparse_delta_sig(x, x) for x, _ in train_pairs)
+        }
+        for n1, f1 in ops.items():
+            if n1 == "id":
+                continue
+            try:
+                o0 = f1(x0)
+                if o0 == x0:
+                    continue
+                outs1 = [o0] + [f1(x) for x, _ in train_pairs[1:]]
+                dig = _obs_digest(outs1)
+                if dig in seen_obs:
+                    continue
+                seen_obs.add(dig)
+            except Exception:
+                continue
+            sig1 = tuple(_zbdd_sparse_delta_sig(x, o1) for (x, _), o1 in zip(train_pairs, outs1))
+            if sig1 in seen_op1_states:
+                continue
+            seen_op1_states.add(sig1)
+            op1_cache.append((n1, outs1))
+
         targets = [y for _, y in train_pairs]
         y0_dims = grid_dims(y0)
         _d4_inv_pairs: list[tuple[str, Callable[[Grid], Grid], Grid]] = []
@@ -6410,17 +6400,13 @@ class ArcGestaltEStitchSolver:
                 continue
             if all(px == x for (px, _), (x, _) in zip(pre_pairs, train_pairs)):
                 continue
-            if time.perf_counter() - t0 >= float(time_budget_s):
-                break
             for synth_name, synth_fn in stage2_synths:
-                if time.perf_counter() - t0 >= float(time_budget_s):
-                    break
                 induced = synth_fn(pre_pairs)
                 if induced is not None:
                     return _finish(f"{p_name} >> {synth_name}", lambda g, _pf=p_fn, _sf=induced: _sf(_pf(g)), None)
 
         # 3C-bis. Monochrome/Foreground-Mask Stage-2 Lifting + Consistent Color Bijection (zero templates!)
-        if time.perf_counter() - t0 < float(time_budget_s) and len(train_pairs) >= 1 and all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        if len(train_pairs) >= 1 and all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
             mono_pairs = []
             for x, y in train_pairs:
                 bx, by = bg_color_of(x), bg_color_of(y)
@@ -6428,8 +6414,6 @@ class ArcGestaltEStitchSolver:
                 my = tuple(tuple(0 if v == by else 1 for v in row) for row in y)
                 mono_pairs.append((mx, my))
             for synth_name, synth_fn in stage2_synths:
-                if time.perf_counter() - t0 >= float(time_budget_s):
-                    break
                 induced_m = synth_fn(mono_pairs)
                 if induced_m is None:
                     continue
@@ -7023,33 +7007,39 @@ class ArcGestaltEStitchSolver:
                     return _finish(chosen_e[0], chosen_e[1], None)
 
         # 3E-bis. Periodic 2D Band / Concentric Frame / Dihedral Tiling & MDL Cell-Tree Learner (`ARC-AGI-2` motifs)
-        # 3E/3F/3G fallbacks (only if within time budget)
-        if time.perf_counter() - t0 < float(time_budget_s):
-            _hdc_fn = induce_hdc_stencil_transduction(train_pairs)
-            if _hdc_fn is not None:
-                return _finish("HDC_STENCIL_LOO", _hdc_fn, None)
+        _pband = induce_periodic_band_or_frame(train_pairs)
+        if _pband is not None:
+            return _finish(_pband[0], _pband[1], None)
 
-        if time.perf_counter() - t0 < float(time_budget_s):
-            # 3G. Fields Model (arXiv:2612.07885) multi-workspace residual refiner on near-miss workspaces
-            _ws_cands: list[tuple[str, Callable[[Grid], Grid]]] = [
-                (nm, fn) for nm, fn in ops.items() if nm != "id"
-            ]
-            for chain, macro in sorted(self.learned_macros.items(), key=lambda kv: -kv[1].reuse_count)[:12]:
-                if all(nm in ops for nm in chain):
-                    def _ws_mfn(g: Grid, _ch: tuple[str, ...] = chain) -> Grid:
-                        cur = g
-                        for nm in _ch:
-                            cur = ops[nm](cur)
-                        return cur
-                    _ws_cands.append((macro.name, _ws_mfn))
-            _d4_ws = ("rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose", "grav_S", "grav_N", "grav_W", "grav_E", "fill_holes", "crop_nonbg")
-            for n1, _outs1 in op1_cache[:12]:
-                for n2 in _d4_ws:
-                    if n2 != n1 and n2 in ops:
-                        _ws_cands.append((f"{n1}>>{n2}", lambda g, _f1=ops[n1], _f2=ops[n2]: _f2(_f1(g))))
-            _fields_res = FieldsModelMultiWorkspaceRefiner().refine(train_pairs, _ws_cands)
-            if _fields_res.get("solved") and callable(_fields_res.get("fn")):
-                return _finish(str(_fields_res["program"]), _fields_res["fn"], None)
+        _ctree = induce_cell_decision_tree(train_pairs)
+        if _ctree is not None:
+            return _finish(_ctree[0], _ctree[1], None)
+
+        # 3F. HDC local cross-stencil fallback when all algebraic/D4/evolutionary compositions do not match
+        _hdc_fn = induce_hdc_stencil_transduction(train_pairs)
+        if _hdc_fn is not None:
+            return _finish("HDC_STENCIL_LOO", _hdc_fn, None)
+
+        # 3G. Fields Model (arXiv:2612.07885) multi-workspace residual refiner on near-miss workspaces
+        _ws_cands: list[tuple[str, Callable[[Grid], Grid]]] = [
+            (nm, fn) for nm, fn in ops.items() if nm != "id"
+        ]
+        for chain, macro in sorted(self.learned_macros.items(), key=lambda kv: -kv[1].reuse_count)[:12]:
+            if all(nm in ops for nm in chain):
+                def _ws_mfn(g: Grid, _ch: tuple[str, ...] = chain) -> Grid:
+                    cur = g
+                    for nm in _ch:
+                        cur = ops[nm](cur)
+                    return cur
+                _ws_cands.append((macro.name, _ws_mfn))
+        _d4_ws = ("rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose", "grav_S", "grav_N", "grav_W", "grav_E", "fill_holes", "crop_nonbg")
+        for n1, _outs1 in op1_cache[:12]:
+            for n2 in _d4_ws:
+                if n2 != n1 and n2 in ops:
+                    _ws_cands.append((f"{n1}>>{n2}", lambda g, _f1=ops[n1], _f2=ops[n2]: _f2(_f1(g))))
+        _fields_res = FieldsModelMultiWorkspaceRefiner().refine(train_pairs, _ws_cands)
+        if _fields_res.get("solved") and callable(_fields_res.get("fn")):
+            return _finish(str(_fields_res["program"]), _fields_res["fn"], None)
 
         return {
             "schema": SCHEMA,

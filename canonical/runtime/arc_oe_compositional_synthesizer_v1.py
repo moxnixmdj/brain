@@ -7319,17 +7319,7 @@ def synthesize_arc_oe_candidates(
     out_cands: List[Dict[str, Any]] = []
     seen_preds: set[Tuple[Grid, ...]] = set()
 
-    _pair_in_cols = [set(v for r in x for v in r) for x, _ in pairs]
-    _pair_out_cols = [set(v for r in y for v in r) for _, y in pairs]
-    _disjoint_pair_targets = (
-        len(pairs) >= 2
-        and all(oc and oc <= ic for ic, oc in zip(_pair_in_cols, _pair_out_cols))
-        and len(set().union(*_pair_out_cols)) > max(len(oc) for oc in _pair_out_cols)
-    )
-
     def _add_cand(name: str, preds: List[Grid]) -> None:
-        if _disjoint_pair_targets and ("cmap" in name.lower() or "_cm(" in name.lower() or "color_map" in name.lower()):
-            return
         key = tuple(preds)
         if key in seen_preds:
             return

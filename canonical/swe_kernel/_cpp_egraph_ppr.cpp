@@ -1529,109 +1529,251 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
     for (const auto& kv : counts) { if (kv.second > bg_cnt) { bg_cnt = kv.second; bg = kv.first; } }
 
     // 8-connected components corresponding to candidate glyph strokes (preserves diagonal strokes in A, K, S, V, X, Z)
-    std::vector<uint8_t> vis((size_t)h * (size_t)w, 0);
-    struct GlyphHit { char ch; int x0, y0, x1, y1, dist; };
+    struct GlyphHit { std::string text; int x0, y0, x1, y1, dist; bool is_icon; };
     std::vector<GlyphHit> glyphs;
-    std::vector<std::pair<int, int>> st;
-    for (int sr = 0; sr < h; ++sr) {
-        for (int sc = 0; sc < w; ++sc) {
-            size_t sidx = (size_t)sr * (size_t)w + (size_t)sc;
-            if (vis[sidx] || grid[sr][sc] == bg) continue;
-            vis[sidx] = 1;
-            st.clear();
-            st.push_back({sr, sc});
-            int r0 = sr, r1 = sr, c0 = sc, c1 = sc;
-            std::string fg_tok = grid[sr][sc];
-            while (!st.empty()) {
-                auto [r, c] = st.back();
-                st.pop_back();
-                if (r < r0) r0 = r; if (r > r1) r1 = r;
-                if (c < c0) c0 = c; if (c > c1) c1 = c;
-                for (int dr = -1; dr <= 1; ++dr) {
-                    for (int dc = -1; dc <= 1; ++dc) {
-                        if (dr == 0 && dc == 0) continue;
-                        int nr = r + dr, nc = c + dc;
-                        if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
-                            size_t nidx = (size_t)nr * (size_t)w + (size_t)nc;
-                            if (!vis[nidx] && grid[nr][nc] == fg_tok) {
-                                vis[nidx] = 1;
-                                st.push_back({nr, nc});
+
+    auto score_box = [&](int r0, int r1, int c0, int c1, const std::string& fg_tok, bool any_fg,
+                         std::string& out_txt, int& out_dist, double& out_cos2, bool& out_icon) -> bool {
+        int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+        if (bh < 5 || bw < 2 || bh > 64 || bw > 56 || bw > bh * 2) return false;
+        uint64_t gmask = 0;
+        double dens[35];
+        double norm_d = 0.0;
+        for (int gy = 0; gy < 7; ++gy) {
+            int y_lo = r0 + (gy * bh) / 7;
+            int y_hi = std::max(y_lo + 1, r0 + ((gy + 1) * bh) / 7);
+            for (int gx = 0; gx < 5; ++gx) {
+                int x_lo = c0 + (gx * bw) / 5;
+                int x_hi = std::max(x_lo + 1, c0 + ((gx + 1) * bw) / 5);
+                int fg_c = 0, tot_c = 0;
+                for (int yy = y_lo; yy < y_hi; ++yy) {
+                    for (int xx = x_lo; xx < x_hi; ++xx) {
+                        tot_c++;
+                        bool is_fg = any_fg ? (grid[yy][xx] != bg) : (grid[yy][xx] == fg_tok);
+                        if (is_fg) fg_c++;
+                    }
+                }
+                double dv = (tot_c > 0) ? ((double)fg_c / (double)tot_c) : 0.0;
+                dens[gy * 5 + gx] = dv;
+                norm_d += dv * dv;
+                if (tot_c > 0 && fg_c * 3 >= tot_c) gmask |= (1ULL << (gy * 5 + gx));
+            }
+        }
+        if (norm_d <= 1e-6) return false;
+        char best_ch = 0;
+        int best_d = 99;
+        for (const auto& gt : kFont) {
+            int d = __builtin_popcountll(gmask ^ gt.mask);
+            if (d < best_d) { best_d = d; best_ch = gt.ch; }
+        }
+        double best_cos2 = 0.0;
+        char cos_ch = 0;
+        for (const auto& gt : kFont) {
+            int pop = __builtin_popcountll(gt.mask);
+            if (pop == 0) continue;
+            double dot = 0.0;
+            for (int b = 0; b < 35; ++b) {
+                if ((gt.mask >> b) & 1ULL) dot += dens[b];
+            }
+            double cs2 = (dot * dot) / (norm_d * (double)pop);
+            if (cs2 > best_cos2) { best_cos2 = cs2; cos_ch = gt.ch; }
+        }
+        if (best_d > 5 && cos_ch && best_cos2 >= 0.6084) {
+            best_ch = cos_ch;
+            best_d = 4;
+        }
+        // High-confidence topological UI icon bank (wins over weak Hamming letter match when cosine strictly dominates)
+        if (bw >= 5 && bh >= 5 && bw <= bh * 2 && bh <= bw * 2) {
+            struct IconTpl { const char* name; uint64_t mask; };
+            static const IconTpl kIcons[] = {
+                {"ICON_CLOSE",   pack5x7("#...#", ".#.#.", "..#..", ".#.#.", "#...#", ".....", ".....")},
+                {"ICON_CLOSE",   pack5x7("#...#", ".#.#.", "..#..", "..#..", ".#.#.", "#...#", ".....")},
+                {"ICON_MENU",    pack5x7("#####", ".....", "#####", ".....", "#####", ".....", ".....")},
+                {"ICON_MENU",    pack5x7("#####", ".....", ".....", "#####", ".....", ".....", "#####")},
+                {"ICON_PLUS",    pack5x7("..#..", "..#..", "#####", "..#..", "..#..", ".....", ".....")},
+                {"ICON_CHECK",   pack5x7("....#", "...#.", "#.#..", ".#...", ".....", ".....", ".....")},
+                {"ICON_CHECK",   pack5x7(".....", "....#", "...#.", "#.#..", ".#...", ".....", ".....")},
+                {"ICON_SEARCH",  pack5x7(".##..", "#..#.", "#..#.", ".##..", "...#.", "....#", ".....")},
+                {"ICON_BACK",    pack5x7("..#..", ".#...", "#####", ".#...", "..#..", ".....", ".....")},
+                {"ICON_FORWARD", pack5x7("..#..", "...#.", "#####", "...#.", "..#..", ".....", ".....")},
+                {"ICON_PLAY",    pack5x7("#....", "###..", "#####", "###..", "#....", ".....", ".....")},
+            };
+            double best_ic2 = 0.0;
+            const char* best_ic = nullptr;
+            for (const auto& it : kIcons) {
+                int pop = __builtin_popcountll(it.mask);
+                if (pop == 0) continue;
+                double dot = 0.0;
+                for (int b = 0; b < 35; ++b) {
+                    if ((it.mask >> b) & 1ULL) dot += dens[b];
+                }
+                double cs2 = (dot * dot) / (norm_d * (double)pop);
+                if (cs2 > best_ic2) { best_ic2 = cs2; best_ic = it.name; }
+            }
+            if (best_ic && ((best_ch == 0 || best_d > 5) ? (best_ic2 >= 0.72) : (best_ic2 >= 0.88 && best_ic2 > best_cos2 + 0.08))) {
+                out_txt = best_ic;
+                out_dist = 2;
+                out_cos2 = best_ic2;
+                out_icon = true;
+                return true;
+            }
+        }
+        if (best_ch && best_d <= 5) {
+            out_txt = std::string(1, best_ch);
+            out_dist = best_d;
+            out_cos2 = best_cos2;
+            out_icon = false;
+            return true;
+        }
+        return false;
+    };
+
+    auto match_box = [&](int r0, int r1, int c0, int c1, const std::string& fg_tok, bool any_fg) {
+        std::string txt;
+        int dist = 99;
+        double cs2 = 0.0;
+        bool is_ic = false;
+        if (score_box(r0, r1, c0, c1, fg_tok, any_fg, txt, dist, cs2, is_ic)) {
+            glyphs.push_back({txt, c0, r0, c1 + 1, r1 + 1, dist, is_ic});
+        }
+    };
+
+    auto extract_pass = [&](bool any_fg) {
+        std::vector<uint8_t> vis((size_t)h * (size_t)w, 0);
+        std::vector<std::pair<int, int>> st;
+        struct SmallFrag { int r0, r1, c0, c1; std::string fg; };
+        std::vector<SmallFrag> small_frags;
+
+        for (int sr = 0; sr < h; ++sr) {
+            for (int sc = 0; sc < w; ++sc) {
+                size_t sidx = (size_t)sr * (size_t)w + (size_t)sc;
+                if (vis[sidx] || grid[sr][sc] == bg) continue;
+                vis[sidx] = 1;
+                st.clear();
+                st.push_back({sr, sc});
+                int r0 = sr, r1 = sr, c0 = sc, c1 = sc;
+                std::string fg_tok = grid[sr][sc];
+                while (!st.empty()) {
+                    auto [r, c] = st.back();
+                    st.pop_back();
+                    if (r < r0) r0 = r; if (r > r1) r1 = r;
+                    if (c < c0) c0 = c; if (c > c1) c1 = c;
+                    for (int dr = -1; dr <= 1; ++dr) {
+                        for (int dc = -1; dc <= 1; ++dc) {
+                            if (dr == 0 && dc == 0) continue;
+                            int nr = r + dr, nc = c + dc;
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                                size_t nidx = (size_t)nr * (size_t)w + (size_t)nc;
+                                if (!vis[nidx] && (any_fg ? (grid[nr][nc] != bg) : (grid[nr][nc] == fg_tok))) {
+                                    vis[nidx] = 1;
+                                    st.push_back({nr, nc});
+                                }
                             }
                         }
                     }
                 }
-            }
-            int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
-            if (bh < 5 || bw < 2 || bh > 64 || bw > 56) continue;
-            // Aspect check for standard glyph (or narrow 'I'/'1')
-            if (bw > bh * 2) continue;
-            uint64_t gmask = 0;
-            double dens[35];
-            double norm_d = 0.0;
-            for (int gy = 0; gy < 7; ++gy) {
-                int y_lo = r0 + (gy * bh) / 7;
-                int y_hi = std::max(y_lo + 1, r0 + ((gy + 1) * bh) / 7);
-                for (int gx = 0; gx < 5; ++gx) {
-                    int x_lo = c0 + (gx * bw) / 5;
-                    int x_hi = std::max(x_lo + 1, c0 + ((gx + 1) * bw) / 5);
-                    int fg_c = 0, tot_c = 0;
-                    for (int yy = y_lo; yy < y_hi; ++yy) {
-                        for (int xx = x_lo; xx < x_hi; ++xx) {
-                            tot_c++;
-                            if (grid[yy][xx] == fg_tok) fg_c++;
+                int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
+                if (bh < 5 || bw < 2) {
+                    if (bw >= 2 && bw <= 32 && bh <= 32) small_frags.push_back({r0, r1, c0, c1, fg_tok});
+                    continue;
+                }
+                if (bh > 64) continue;
+                // Wide touching/kerned glyph blob -> greedy cosine-maximizing sliding-window glyph cutter
+                if (bw > (int)(bh * 1.15) && bw >= 8 && bw <= 240) {
+                    std::vector<GlyphHit> seg_hits;
+                    int cur_x = c0;
+                    int cw_min = std::max(3, (bh * 45) / 100);
+                    int cw_max = std::min(bw, std::max(cw_min + 2, (bh * 105) / 100));
+                    bool seg_ok = true;
+                    while (cur_x <= c1) {
+                        int rem = c1 - cur_x + 1;
+                        if (rem < 2) break;
+                        std::string best_t;
+                        int best_d = 99, best_w = 0;
+                        double best_c2 = 0.0;
+                        bool best_ic = false;
+                        int hi_w = std::min(rem, cw_max);
+                        int lo_w = std::min(rem, cw_min);
+                        for (int cw = lo_w; cw <= hi_w; ++cw) {
+                            std::string t_c;
+                            int d_c = 99;
+                            double c2 = 0.0;
+                            bool ic = false;
+                            if (score_box(r0, r1, cur_x, cur_x + cw - 1, fg_tok, any_fg, t_c, d_c, c2, ic) && !ic) {
+                                if (c2 > best_c2 || (std::abs(c2 - best_c2) < 1e-6 && d_c < best_d)) {
+                                    best_c2 = c2; best_d = d_c; best_t = t_c; best_w = cw; best_ic = ic;
+                                }
+                            }
+                        }
+                        if (best_w <= 0 || best_c2 < 0.62) { seg_ok = false; break; }
+                        seg_hits.push_back({best_t, cur_x, r0, cur_x + best_w, r1 + 1, best_d, best_ic});
+                        cur_x += best_w;
+                        // Skip blank separator columns if any
+                        while (cur_x <= c1) {
+                            bool col_has = false;
+                            for (int rr = r0; rr <= r1; ++rr) {
+                                if (any_fg ? (grid[rr][cur_x] != bg) : (grid[rr][cur_x] == fg_tok)) { col_has = true; break; }
+                            }
+                            if (col_has) break;
+                            cur_x++;
                         }
                     }
-                    double dv = (tot_c > 0) ? ((double)fg_c / (double)tot_c) : 0.0;
-                    dens[gy * 5 + gx] = dv;
-                    norm_d += dv * dv;
-                    if (tot_c > 0 && fg_c * 3 >= tot_c) gmask |= (1ULL << (gy * 5 + gx));
-                }
-            }
-            char best_ch = 0;
-            int best_d = 99;
-            for (const auto& gt : kFont) {
-                int d = __builtin_popcountll(gmask ^ gt.mask);
-                if (d < best_d) { best_d = d; best_ch = gt.ch; }
-            }
-            if (best_d > 5 && norm_d > 1e-6) {
-                // Normalized continuous block-density squared-cosine correlation fallback for anti-aliased TrueType/serif fonts
-                double best_cos2 = 0.0;
-                char cos_ch = 0;
-                for (const auto& gt : kFont) {
-                    int pop = __builtin_popcountll(gt.mask);
-                    if (pop == 0) continue;
-                    double dot = 0.0;
-                    for (int b = 0; b < 35; ++b) {
-                        if ((gt.mask >> b) & 1ULL) dot += dens[b];
+                    if (seg_ok && !seg_hits.empty()) {
+                        for (auto& sh : seg_hits) glyphs.push_back(std::move(sh));
+                        continue;
                     }
-                    double cs2 = (dot * dot) / (norm_d * (double)pop);
-                    if (cs2 > best_cos2) { best_cos2 = cs2; cos_ch = gt.ch; }
                 }
-                if (cos_ch && best_cos2 >= 0.6084) { // 0.78^2
-                    best_ch = cos_ch;
-                    best_d = 4;
-                }
-            }
-            if (best_ch && best_d <= 5) {
-                glyphs.push_back({best_ch, c0, r0, c1 + 1, r1 + 1, best_d});
+                match_box(r0, r1, c0, c1, fg_tok, any_fg);
             }
         }
+
+        // Cluster nearby multi-bar small fragments (e.g. hamburger MENU icon, '=', ':') into icon boxes
+        if (!small_frags.empty()) {
+            std::vector<uint8_t> used(small_frags.size(), 0);
+            for (size_t i = 0; i < small_frags.size(); ++i) {
+                if (used[i]) continue;
+                used[i] = 1;
+                int r0 = small_frags[i].r0, r1 = small_frags[i].r1;
+                int c0 = small_frags[i].c0, c1 = small_frags[i].c1;
+                bool changed = true;
+                while (changed) {
+                    changed = false;
+                    for (size_t j = 0; j < small_frags.size(); ++j) {
+                        if (used[j]) continue;
+                        const auto& f = small_frags[j];
+                        if (f.c1 >= c0 - 4 && f.c0 <= c1 + 4 && f.r1 >= r0 - 6 && f.r0 <= r1 + 6) {
+                            used[j] = 1;
+                            r0 = std::min(r0, f.r0); r1 = std::max(r1, f.r1);
+                            c0 = std::min(c0, f.c0); c1 = std::max(c1, f.c1);
+                            changed = true;
+                        }
+                    }
+                }
+                match_box(r0, r1, c0, c1, small_frags[i].fg, any_fg);
+            }
+        }
+    };
+
+    extract_pass(false);
+    if (glyphs.empty()) {
+        // Fallback for anti-aliased TrueType glyphs where edge shading splits single-color components
+        extract_pass(true);
     }
     if (glyphs.empty()) return "[]";
     std::sort(glyphs.begin(), glyphs.end(), [](const GlyphHit& a, const GlyphHit& b) {
         if (std::abs(a.y0 - b.y0) > 3) return a.y0 < b.y0;
         return a.x0 < b.x0;
     });
-    struct WordBox { std::string text; int x0, y0, x1, y1, total_dist; };
+    struct WordBox { std::string text; int x0, y0, x1, y1, total_dist; bool is_icon; };
     std::vector<WordBox> words;
     for (const auto& g : glyphs) {
-        if (!words.empty()) {
+        if (!g.is_icon && !words.empty() && !words.back().is_icon) {
             auto& wcur = words.back();
             int gap = g.x0 - wcur.x1;
             int dy = std::abs(g.y0 - wcur.y0);
             int gh = std::max(5, g.y1 - g.y0);
             if (dy <= 3 && gap >= 0 && gap <= std::max(3, gh / 2)) {
-                wcur.text.push_back(g.ch);
+                wcur.text += g.text;
                 wcur.x1 = std::max(wcur.x1, g.x1);
                 wcur.y0 = std::min(wcur.y0, g.y0);
                 wcur.y1 = std::max(wcur.y1, g.y1);
@@ -1639,7 +1781,7 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
                 continue;
             }
         }
-        words.push_back({std::string(1, g.ch), g.x0, g.y0, g.x1, g.y1, g.dist});
+        words.push_back({g.text, g.x0, g.y0, g.x1, g.y1, g.dist, g.is_icon});
     }
     std::ostringstream os;
     os << "[";

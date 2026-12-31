@@ -3538,26 +3538,6 @@ def _compile_goal_body(goal: str, admissible: Mapping[str, Mapping[str, Any]], r
     # if no unambiguous complete route exists, refuse instead of running the
     # incomplete winner.  A complete pinned route never pays for retrieval.
     if single_shape and selected:
-        _mev = compiled.get("match_evidence") or {}
-        _wb_filled = set(((compiled.get("binding_provenance") or {}).get("filled_by_world_binding")) or ())
-        _c_inputs = compiled.get("inputs") or {}
-        _kw_set = {str(w).lower() for w in (_mev.get("matched_keywords") or ())}
-        if (
-            not (_mev.get("matched_provides") or ())
-            and not (_mev.get("matched_requires") or ())
-            and not (_mev.get("matched_identity") or ())
-            and len(_kw_set) <= 1
-            and _kw_set <= {"run", "execute", "do", "make", "start", "use"}
-            and not request_names_capability_id(text, selected)
-            and (not _c_inputs or set(_c_inputs.keys()) <= _wb_filled)
-        ):
-            rules.append("F29_REQUEST_NAMED_NOTHING")
-            raise GoalCompilationFailure(
-                "GOAL_COMPILATION_NO_VERIFIED_CAPABILITY_MATCH",
-                selected + ":generic_verb_only_no_stated_inputs",
-            )
-
-    if single_shape and selected:
         unserved = _unserved_stated_file_paths(text, compiled.get("inputs") or {}, root)
         if unserved:
             retrieved = _retrieval_first_selection(text, admissible, root, rules)
