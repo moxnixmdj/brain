@@ -33,7 +33,11 @@ def _load_lib() -> Optional[ctypes.CDLL]:
     with _LOCK:
         if _LIB is not None and _SHA == sha:
             return _LIB
-        so_path = Path(tempfile.gettempdir()) / f"brain_cpp_arc_synth_{sha}.so"
+        local_so = _CPP_SRC.with_suffix(".so")
+        if local_so.exists() and local_so.stat().st_mtime >= _CPP_SRC.stat().st_mtime:
+            so_path = local_so
+        else:
+            so_path = Path(tempfile.gettempdir()) / f"brain_cpp_arc_synth_{sha}.so"
         if not so_path.exists():
             cxx = shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
             if not cxx:

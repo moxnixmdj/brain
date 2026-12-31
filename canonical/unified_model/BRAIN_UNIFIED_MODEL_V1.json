@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "f657d744ddeb3b405eb672562d8e3df68d996f648302d8f2c8f1f02e66713608"
+  "value": "027ca4aac046ca470637ec4fa9531da6cd86e03eaa5a84569f96c25908efe3aa"
  },
  "engines": [
   {
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "907d6d5afb2dd6a6f0278d6a40f5152864049ebe6e07f721632990fee5cd3a0e",
+   "sha256": "99d8f3dd6e2cf45736b6f97b772eabbba502d5a01c13789899c476a63516a40f",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "e45cc68b0fc630c4dca53b4d50508e27854fba9dd8dda4fc7ea3b24e9a4e19bc"
+  "source_tree_digest": "a260f52975bb6aebeba63026a5641ff9f17fd9593dfd5d25e7741a7c4ffcf3f6"
  },
  "research_index": [
   {
@@ -358879,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "907d6d5afb2dd6a6f0278d6a40f5152864049ebe6e07f721632990fee5cd3a0e",
+   "sha256": "99d8f3dd6e2cf45736b6f97b772eabbba502d5a01c13789899c476a63516a40f",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -358957,7 +358957,7 @@
    "imported_by_count": 13,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "adf750ca87acc201f36d38cc901d83ffdcc3d7d675fa6d77297faa5ce08567c0",
+   "sha256": "d31af553f590bc3d7604090f28af0c330df2b291db3dc1dd7262f8f82081e932",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 84,
    "symbols": [
@@ -359032,7 +359032,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "6fc5b2ad3cad7ea35ab6ad86ea6a94619fcb30b50d8fcfb1de3692b12942c32e",
+   "sha256": "e50bc0a27c037c3992e8d2756cf52eaf8f261d7419b7af10d7dda8d0889d064b",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 4,
    "symbols": [
@@ -447747,7 +447747,7 @@
    "imported_by_count": 18,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cpp_arc_synth_v1.py",
-   "sha256": "e8037bfb49bf8b4217252c7b1dcc1e3e263bdb27332522c81d4e361f2c5ec7d1",
+   "sha256": "3ec86b977cec9944ce516a8df07c3f5232822b9945f34bbf049ef2e32032a2c8",
    "summary": "Pure C++17 Compositional Object-Graph + Observational-Equivalence ARC Synthesizer Wrapper (0 neural weights).",
    "symbol_count": 7,
    "symbols": [
@@ -450789,7 +450789,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/metamorphic_habitation_zipper_v1.py",
-   "imported_by_count": 18,
+   "imported_by_count": 19,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/metamorphic_habitation_zipper_v1.py",
    "sha256": "de17d977021fc4f6a464ed0909a0efaa12d935251429b8b0c622d171b98d3584",

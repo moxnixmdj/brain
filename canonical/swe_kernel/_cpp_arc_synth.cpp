@@ -1253,7 +1253,7 @@ static bool try_oe_bidir_mitm(const Task& task, std::vector<Grid>& preds_out, st
     f_frontier.push_back(froot);
     for (int d = 1; d <= 2; ++d) {
         std::vector<Node> f_next;
-        size_t cap = (d == 1) ? 48 : 36;
+        size_t cap = (d == 1) ? 128 : 48;
         for (const auto& cur : f_frontier) {
             if (task.expired()) return false;
             for (int op = 0; op < OP_COUNT; ++op) {
@@ -13953,7 +13953,7 @@ static bool try_compdsl_fold_repaint(const Task& task, std::vector<Grid>& preds_
 static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std::string& prog_name, int depth, int start_family, int* matched_family_out = nullptr) {
     uint64_t skel_key = (depth == 0 && start_family == 0) ? compute_task_skeleton_key(task) : 0ULL;
     auto record_skel = [&](int fam) {
-        if (depth == 0 && skel_key != 0ULL && fam <= 22) {
+        if (depth == 0 && skel_key != 0ULL && fam <= 69) {
             std::lock_guard<std::mutex> lk(g_skel_mu);
             auto& vec = g_skeleton_bank[skel_key];
             if (std::find(vec.begin(), vec.end(), fam) == vec.end() && vec.size() < 8) {
@@ -14075,6 +14075,7 @@ static bool solve_task_core_from(const Task& task, std::vector<Grid>& preds, std
     if (depth == 0 && 67 >= start_family && run_fam(67, kSimpleFams[67])) return true;
     if (depth == 0 && 68 >= start_family && run_fam(68, kSimpleFams[68])) return true;
     if (depth == 0 && 69 >= start_family && run_fam(69, kSimpleFams[69])) return true;
+    if (depth == 0 && 26 >= start_family && run_fam(26, kSimpleFams[26])) return true;
     for (int fam = 0; fam <= 22; ++fam) {
         if (run_fam(fam, kSimpleFams[fam])) return true;
     }

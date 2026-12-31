@@ -2914,6 +2914,161 @@ def synthesize_stateful_class_from_traces(
             }
         except Exception:
             continue
+
+    # Candidate Family N: General Algebraic State-Transition CEGIS (0 class-name hardcoding)
+    # Synthesizes state container (`deque(maxlen=cap)`, unbounded `deque`, `list`, `dict`) +
+    # mutator transitions + observer projections directly verified against `test_prog`.
+    prose_l = prose.lower()
+    _seq_ret_obs_pool = [
+        ("list(self._q)", ("list", "items", "values", "all", "snapshot", "history", "contents", "entries", "elements", "oldest")),
+        ("list(reversed(self._q))", ("rev", "newest", "lifo", "desc")),
+        ("sorted(self._q)", ("sort", "asc", "order")),
+        ("self._q[-1] if self._q else None", ("last", "back", "rear", "tail", "top", "peek", "recent", "latest")),
+        ("self._q[0] if self._q else None", ("first", "front", "head", "oldest")),
+        ("len(self._q)", ("size", "len", "count")),
+        ("len(self._q) == 0", ("empty", "isempty")),
+        ("(self._cap is not None and len(self._q) >= self._cap)", ("full", "isfull")),
+        ("sum(self._q)", ("sum", "total")),
+        ("(sum(self._q) / len(self._q) if self._q else 0.0)", ("avg", "average", "mean")),
+        ("min(self._q) if self._q else None", ("min",)),
+        ("max(self._q) if self._q else None", ("max",)),
+    ]
+
+    def _rank_obs_exprs(mname: str) -> List[str]:
+        nm = _norm(mname)
+        scored: List[Tuple[int, str]] = []
+        for idx_o, (expr_s, kws) in enumerate(_seq_ret_obs_pool):
+            sc = sum(10 for kw in kws if kw in nm)
+            if any(k in nm for k in ("tolist", "items", "values", "all", "getall")) and expr_s.startswith("list("):
+                sc += 15
+            if "oldest" in prose_l and expr_s == "list(self._q)":
+                sc += 8
+            scored.append((sc, expr_s))
+        scored.sort(key=lambda x: -x[0])
+        return [e for _, e in scored[:5]]
+
+    # Build minimal container + mutator templates
+    _mut_methods = [m for m, a in method_arities.items() if a >= 1 or any(k in _norm(m) for k in ("pop", "remove", "clear", "reset", "dequeue", "shift", "poll"))]
+    _obs_methods = [m for m in method_arities if m not in _mut_methods]
+    _1arg_muts = [m for m in _mut_methods if method_arities[m] == 1]
+    _0arg_muts = [m for m in _mut_methods if method_arities[m] == 0]
+
+    # Case N1: Sequence/Buffer/Window state (`deque(maxlen=cap)` or `deque()` or sorted `list`)
+    if len(_1arg_muts) <= 2 and len(_obs_methods) <= 4 and all(method_arities[m] == 0 for m in _obs_methods):
+        import itertools as _it_adt
+        _container_specs: List[Tuple[str, str, str]] = []
+        if ctor_arity >= 1:
+            _container_specs.append(("bounded_deque", "        self._cap = max(0, int(args[0])) if args else None\n        self._q = _dq(maxlen=self._cap) if self._cap is not None else _dq()", "self._q.append(x0)"))
+            _container_specs.append(("bounded_deque_left", "        self._cap = max(0, int(args[0])) if args else None\n        self._q = _dq(maxlen=self._cap) if self._cap is not None else _dq()", "self._q.appendleft(x0)"))
+        _container_specs.append(("unbounded_deque", "        self._cap = None\n        self._q = _dq()", "self._q.append(x0)"))
+        _container_specs.append(("sorted_list", "        self._cap = max(0, int(args[0])) if args else None\n        self._q = []", "_bis_adt.insort(self._q, x0)"))
+
+        obs_choices = [_rank_obs_exprs(om) for om in _obs_methods]
+        for _cname_c, _init_blk, _append_stmt in _container_specs:
+            # If 1-arg mutator returns a value in tests (e.g. MovingAverage.next), test both void and avg/len return
+            mut_ret_opts = ["pass", "(sum(self._q) / len(self._q) if self._q else 0.0)", "len(self._q)", "list(self._q)"] if any(method_returns_val.get(m) for m in _1arg_muts) else ["pass"]
+            for mut_ret in mut_ret_opts:
+                combos = list(_it_adt.product(*obs_choices)) if obs_choices else [()]
+                for combo in combos[:24]:
+                    c_lines = [
+                        "from collections import deque as _dq",
+                        "import bisect as _bis_adt",
+                        f"class {cls_name}:",
+                        "    def __init__(self, *args):",
+                        _init_blk,
+                    ]
+                    for mm in _1arg_muts:
+                        c_lines.extend([
+                            f"    def {mm}(self, x0):",
+                            f"        {_append_stmt}",
+                        ])
+                        if mut_ret != "pass":
+                            c_lines.append(f"        return {mut_ret}")
+                    for zm in _0arg_muts:
+                        zm_n = _norm(zm)
+                        if "clear" in zm_n or "reset" in zm_n:
+                            c_lines.extend([f"    def {zm}(self):", "        self._q.clear()"])
+                        elif "left" in zm_n or "deq" in zm_n or "poll" in zm_n or "shift" in zm_n:
+                            c_lines.extend([f"    def {zm}(self):", "        return self._q.popleft() if self._q else None"])
+                        else:
+                            c_lines.extend([f"    def {zm}(self):", "        return self._q.pop() if self._q else None"])
+                    for om, oexpr in zip(_obs_methods, combo):
+                        c_lines.extend([
+                            f"    def {om}(self):",
+                            f"        return {oexpr}",
+                        ])
+                    cand_code_n = "\n".join(c_lines) + "\n"
+                    ns_n: Dict[str, Any] = {}
+                    try:
+                        exec(compile(cand_code_n, "<zw_stateful_cegis>", "exec"), ns_n, ns_n)
+                        exec(compile(test_prog, "<zw_stateful_cegis_test>", "exec"), ns_n, ns_n)
+                        return {
+                            "func_name": cls_name,
+                            "params": [],
+                            "body": cand_code_n,
+                            "code": cand_code_n,
+                            "kind": "stateful_class_cegis",
+                            "methods": sorted(method_arities.keys()),
+                        }
+                    except Exception:
+                        continue
+
+    # Case N2: Key-Value / Counter Map CEGIS (`dict` state with optional `cap` FIFO eviction)
+    _kv_2arg = [m for m, a in method_arities.items() if a == 2]
+    _kv_1arg_mut = [m for m, a in method_arities.items() if a == 1 and not method_returns_val.get(m)]
+    _kv_1arg_obs = [m for m, a in method_arities.items() if a == 1 and method_returns_val.get(m)]
+    if _kv_2arg or (_kv_1arg_mut and _kv_1arg_obs):
+        for _dflt_v in ("None", "0", "-1", "False"):
+            d_lines = [
+                f"class {cls_name}:",
+                "    def __init__(self, *args):",
+                "        self._cap = max(0, int(args[0])) if args else None",
+                "        self._d = {}",
+            ]
+            for m2 in _kv_2arg:
+                d_lines.extend([
+                    f"    def {m2}(self, k, v):",
+                    "        self._d[k] = v",
+                    "        if self._cap is not None and len(self._d) > self._cap:",
+                    "            self._d.pop(next(iter(self._d)))",
+                ])
+            for m1 in _kv_1arg_mut:
+                m1_n = _norm(m1)
+                if any(k in m1_n for k in ("del", "rem", "pop", "evict")):
+                    d_lines.extend([f"    def {m1}(self, k):", "        self._d.pop(k, None)"])
+                else:
+                    d_lines.extend([f"    def {m1}(self, k):", "        self._d[k] = self._d.get(k, 0) + 1"])
+            for o1 in _kv_1arg_obs:
+                o1_n = _norm(o1)
+                if any(k in o1_n for k in ("has", "contain", "exist", "in")):
+                    d_lines.extend([f"    def {o1}(self, k):", "        return k in self._d"])
+                else:
+                    d_lines.extend([f"    def {o1}(self, k):", f"        return self._d.get(k, {_dflt_v})"])
+            for o0 in _obs_methods:
+                o0_n = _norm(o0)
+                if any(k in o0_n for k in ("size", "len", "count")):
+                    d_lines.extend([f"    def {o0}(self):", "        return len(self._d)"])
+                elif "key" in o0_n:
+                    d_lines.extend([f"    def {o0}(self):", "        return list(self._d.keys())"])
+                elif "val" in o0_n:
+                    d_lines.extend([f"    def {o0}(self):", "        return list(self._d.values())"])
+                else:
+                    d_lines.extend([f"    def {o0}(self):", "        return dict(self._d)"])
+            cand_code_d = "\n".join(d_lines) + "\n"
+            ns_d: Dict[str, Any] = {}
+            try:
+                exec(compile(cand_code_d, "<zw_stateful_kv_cegis>", "exec"), ns_d, ns_d)
+                exec(compile(test_prog, "<zw_stateful_kv_cegis_test>", "exec"), ns_d, ns_d)
+                return {
+                    "func_name": cls_name,
+                    "params": [],
+                    "body": cand_code_d,
+                    "code": cand_code_d,
+                    "kind": "stateful_class_kv_cegis",
+                    "methods": sorted(method_arities.keys()),
+                }
+            except Exception:
+                continue
     return None
 
 

@@ -794,16 +794,53 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 )
             except Exception:
                 _rg_loc = None
-            # Wire SlottedVersionedEGraph ASTBlastRadiusGraph for causal multi-file impact localization
+            # Wire SlottedVersionedEGraph ASTBlastRadiusGraph using real `.from_files` + `.blast_radius` API
             _blast_loc = None
             try:
                 from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph as _BlastG
-                _bg = _BlastG()
-                if hasattr(_bg, "index_files"):
-                    _bg.index_files({str(k): str(v) for k, v in files_sw.items() if str(k).endswith(".py")})
-                    _blast_loc = _bg.rank_suspects(str(task.get("goal") or task.get("traceback") or "")) if hasattr(_bg, "rank_suspects") else None
+                _py_sw = {str(k): str(v) for k, v in files_sw.items() if str(k).endswith(".py")}
+                if _py_sw:
+                    _bg = _BlastG.from_files(_py_sw)
+                    _blast_targets = sorted(fn for fn in _py_sw if not Path(fn).name.startswith("test_"))[:2]
+                    _blast_loc = {fn: _bg.blast_radius(fn, max_hops=2) for fn in _blast_targets}
             except Exception:
                 _blast_loc = None
+            # Unified 3-Wall Zero-Model fallback (`metamorphic_habitation_zipper_v1.repair_repo_unified_zero_model`)
+            if not (isinstance(sw_res, dict) and sw_res.get("repaired")) and tests_sw:
+                try:
+                    import tempfile as _tf_mhz
+                    from canonical.swe_kernel.metamorphic_habitation_zipper_v1 import repair_repo_unified_zero_model as _mhz_repair
+                    with _tf_mhz.TemporaryDirectory(prefix="zw_mhz_") as _td_mhz:
+                        _mhz_root = Path(_td_mhz)
+                        for _mfn, _msrc in files_sw.items():
+                            _mfp = _mhz_root / _mfn
+                            _mfp.parent.mkdir(parents=True, exist_ok=True)
+                            _mfp.write_text(str(_msrc), encoding="utf-8")
+                        _mhz_tf = "_zw_mhz_test.py"
+                        (_mhz_root / _mhz_tf).write_text("\n\n".join(tests_sw) + "\n", encoding="utf-8")
+                        _mhz_out = _mhz_repair(
+                            _mhz_root,
+                            _mhz_tf,
+                            issue_text=str(task.get("goal") or task.get("instruction") or task.get("spec") or ""),
+                            timeout_s=10.0,
+                            keep_patch_applied=True,
+                        )
+                        if isinstance(_mhz_out, dict) and _mhz_out.get("repaired"):
+                            _mhz_files = {
+                                fn: (_mhz_root / fn).read_text(encoding="utf-8", errors="replace")
+                                if (_mhz_root / fn).is_file() else src
+                                for fn, src in files_sw.items()
+                            }
+                            sw_res = {
+                                "repaired": True,
+                                "status": "repaired",
+                                "repair_mode": "metamorphic_habitation_zipper_v1",
+                                "zipper_result": _mhz_out,
+                                "blast_radius": _blast_loc,
+                                "files": _mhz_files,
+                            }
+                except Exception:
+                    pass
             # Rung-3 SWE 4-turn CodeAct counterexample loop + skill compile-away (fires only on zero-weight miss)
             _swe_proposer = task.get("proposer") or getattr(self, "proposer", None)
             if not (isinstance(sw_res, dict) and sw_res.get("repaired")) and callable(_swe_proposer) and tests_sw:
@@ -3728,6 +3765,11 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
             if verified_c and not flash_hit:
                 _f_name = str(synth_res.get("func_name") or "solve")
                 self._flash_skill_cache[f"{_f_name}:{hashlib.sha256(synth_res['code'].encode()).hexdigest()[:12]}"] = dict(synth_res)
+                if getattr(self, "_babble_lib", None) is not None and not task.get("no_cache"):
+                    try:
+                        self._babble_lib.compress_python_sources([synth_res["code"]], max_libs=2)
+                    except Exception:
+                        pass
                 if self._memap is not None:
                     _ar_adm = len(synth_res.get("params") or ()) or (len(_auto_ex[0][0]) if (_auto_ex and isinstance(_auto_ex[0][0], tuple)) else 1)
                     self._memap.admit_skill(
