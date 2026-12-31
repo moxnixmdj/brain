@@ -446,7 +446,7 @@ def ground_non_ax_canvas_step(
             cov = len(q_colors & w_colors)
             if cov > 0:
                 sc += 1.5 * cov
-        if q_pos and canvas_w > 0 and canvas_h > 0:
+        if (q_pos or q_toks & {"close", "dismiss", "x", "corner", "menu", "back"}) and canvas_w > 0 and canvas_h > 0:
             cx_rel = wd["centroid"][0] / canvas_w
             cy_rel = wd["centroid"][1] / canvas_h
             w_pos: set[str] = set()
@@ -458,6 +458,14 @@ def ground_non_ax_canvas_step(
             pov = len(q_pos & w_pos)
             if pov > 0:
                 sc += 1.0 * pov
+            bw_w, bh_w = max(1, bx1 - bx0), max(1, by1 - by0)
+            is_compact_sq = (0.55 <= (bw_w / bh_w) <= 1.8) and (bw_w <= canvas_w * 0.20) and (bh_w <= canvas_h * 0.25)
+            if (q_toks & {"close", "dismiss", "x"}) and is_compact_sq and cy_rel <= 0.35 and cx_rel >= 0.65:
+                sc += 1.25
+            elif ("corner" in q_toks) and (cy_rel <= 0.25 or cy_rel >= 0.75) and (cx_rel <= 0.25 or cx_rel >= 0.75):
+                sc += 0.9
+            elif (q_toks & {"menu", "back"}) and is_compact_sq and cy_rel <= 0.35 and cx_rel <= 0.35:
+                sc += 1.1
         if sc > best_sc:
             best_sc = sc
             nx, ny = round(wd["centroid"][0] * sx, 2), round(wd["centroid"][1] * sy, 2)

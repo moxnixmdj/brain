@@ -3858,7 +3858,7 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 result["evograph_skill_id"] = _eg_add.get("version_id")
             except Exception:
                 pass
-            _prog_txt = str(result.get("code") or result.get("program") or result.get("answer") or "")[:512]
+            _prog_txt = str(result.get("code") or result.get("program") or result.get("answer") or "")[:2048]
             self._omega28_solve_buffer.append({
                 "domain": kind,
                 "intent": _cl_goal,
@@ -3906,6 +3906,27 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                     _est = estitch_compress_corpus(_ext_asts, min_arity=0, max_arity=2, max_rounds=16)
                     _o28_summary["estitch_k"] = _est.get("compression_ratio", 1.0)
                     _o28_summary["estitch_macros"] = len(_est.get("macros") or ())
+                if len(self._omega28_solve_buffer) >= 4 and (time.perf_counter() - _o28_t0) * 1000.0 <= 4.8:
+                    try:
+                        from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary as _BabLib
+                        _ast_progs = [str(b.get("program") or "") for b in self._omega28_solve_buffer if b.get("program")]
+                        if len(_ast_progs) >= 2:
+                            if not hasattr(self, "_babble_lib") or self._babble_lib is None:
+                                self._babble_lib = _BabLib()
+                            _bab_res = self._babble_lib.compress_python_sources(_ast_progs[:8], max_libs=4, ac_canon=True)
+                            if isinstance(_bab_res, dict):
+                                _o28_summary["babble_nodes_saved"] = int(_bab_res.get("nodes_saved", 0))
+                                _o28_summary["babble_mdl_ratio"] = float(_bab_res.get("mdl_ratio", 1.0))
+                                _o28_summary["babble_libs"] = len(_bab_res.get("libs_learned") or ())
+                                for _bl in (_bab_res.get("libs_learned") or ())[:2]:
+                                    self.evograph_bank.add_skill_version(
+                                        scope=_eg_scope,
+                                        skill_name=f"babble_{_bl.get('lib_id', 'lib')}",
+                                        program=f"holes={_bl.get('holes')};uses={_bl.get('uses')};saved={_bl.get('nodes_saved')}",
+                                        verified=True,
+                                    )
+                    except Exception:
+                        pass
                 if len(self._omega28_solve_buffer) >= 6:
                     self._omega28_solve_buffer = self._omega28_solve_buffer[-2:]
                 _o28_summary["post_solve_ms"] = round((time.perf_counter() - _o28_t0) * 1000.0, 3)

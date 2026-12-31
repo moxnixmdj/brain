@@ -3809,6 +3809,77 @@ def synthesize_structural_python_body(
         if _verify_body(pnames, cand_flat, examples):
             return cand_flat
 
+    # 0e-bis. General Graph / DAG combinators: Kahn topological sort, cycle detection, components
+    if len(pnames) == 2 and all(
+        isinstance(args[0], int) and not isinstance(args[0], bool) and isinstance(args[1], list)
+        for args, _ in examples
+    ):
+        n_n, e_n = pnames[0], pnames[1]
+        if all(isinstance(exp, list) for _, exp in examples):
+            for _rev_e in (False, True):
+                _u_i, _v_i = (1, 0) if _rev_e else (0, 1)
+                cand_kahn = "\n".join([
+                    "from collections import deque as _dq_k",
+                    f"_adj = [[] for _ in range({n_n})]",
+                    f"_indeg = [0] * {n_n}",
+                    f"for _e in {e_n}:",
+                    f"    _u, _v = _e[{_u_i}], _e[{_v_i}]",
+                    "    _adj[_u].append(_v)",
+                    "    _indeg[_v] += 1",
+                    f"_q = _dq_k([_i for _i in range({n_n}) if _indeg[_i] == 0])",
+                    "_order = []",
+                    "while _q:",
+                    "    _u = _q.popleft()",
+                    "    _order.append(_u)",
+                    "    for _v in _adj[_u]:",
+                    "        _indeg[_v] -= 1",
+                    "        if _indeg[_v] == 0:",
+                    "            _q.append(_v)",
+                    f"return _order if len(_order) == {n_n} else []",
+                ])
+                if _verify_body(pnames, cand_kahn, examples):
+                    return cand_kahn
+        if all(isinstance(exp, bool) for _, exp in examples):
+            for _ret_acyc in (True, False):
+                cand_dag = "\n".join([
+                    "from collections import deque as _dq_d",
+                    f"_adj = [[] for _ in range({n_n})]",
+                    f"_indeg = [0] * {n_n}",
+                    f"for _u, _v in {e_n}:",
+                    "    _adj[_u].append(_v)",
+                    "    _indeg[_v] += 1",
+                    f"_q = _dq_d([_i for _i in range({n_n}) if _indeg[_i] == 0])",
+                    "_cnt = 0",
+                    "while _q:",
+                    "    _u = _q.popleft()",
+                    "    _cnt += 1",
+                    "    for _v in _adj[_u]:",
+                    "        _indeg[_v] -= 1",
+                    "        if _indeg[_v] == 0:",
+                    "            _q.append(_v)",
+                    f"return (_cnt == {n_n}) if {_ret_acyc} else (_cnt != {n_n})",
+                ])
+                if _verify_body(pnames, cand_dag, examples):
+                    return cand_dag
+        if all(isinstance(exp, int) and not isinstance(exp, bool) for _, exp in examples):
+            cand_cc = "\n".join([
+                f"_p = list(range({n_n}))",
+                "def _find(_x):",
+                "    while _p[_x] != _x:",
+                "        _p[_x] = _p[_p[_x]]",
+                "        _x = _p[_x]",
+                "    return _x",
+                f"_comps = {n_n}",
+                f"for _u, _v in {e_n}:",
+                "    _ru, _rv = _find(_u), _find(_v)",
+                "    if _ru != _rv:",
+                "        _p[_ru] = _rv",
+                "        _comps -= 1",
+                "return _comps",
+            ])
+            if _verify_body(pnames, cand_cc, examples):
+                return cand_cc
+
     if len(pnames) == 1 and all(
         isinstance(args[0], dict) and isinstance(exp, dict)
         for args, exp in examples

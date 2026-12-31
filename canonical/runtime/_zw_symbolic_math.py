@@ -4669,6 +4669,109 @@ def _solve_quantum_aufbau_configuration(text: str) -> Optional[str]:
     return " ".join(parts)
 
 
+def _solve_inline_formula_bindings_q(text: str) -> Any:
+    """General algebraic compiler for prose stating an inline formula + variable bindings.
+
+    Example: `Calculate dG = dH - T*dS for dH = -40, T = 300, dS = -0.1` -> `-10`.
+    """
+    import ast as _ast_if
+    import re as _re_if
+
+    if "=" not in text:
+        return None
+    # Extract `<ident> = <numeric>` bindings (stripping trailing unit tokens like kJ, K, m/s)
+    bindings: Dict[str, Fraction] = {}
+    assign_spans: List[Tuple[int, int]] = []
+    assign_re = _re_if.compile(
+        r"\b([A-Za-z][A-Za-z0-9_]{0,15})\s*=\s*([+-]?\d+(?:\.\d+)?(?:/\d+)?)(?=\s*(?:[,;.)\]]|\b|$|[A-Za-z/%^*]+))"
+    )
+    for m in assign_re.finditer(text):
+        var_nm, num_s = m.group(1), m.group(2)
+        try:
+            bindings[var_nm] = Fraction(num_s)
+            assign_spans.append(m.span())
+        except Exception:
+            continue
+    if not bindings:
+        return None
+
+    # Find formula equation `<lhs> = <rhs>` NOT overlapping numeric bindings (never crossing `,`, `;`, or another `=`)
+    eq_re = _re_if.compile(
+        r"([A-Za-z0-9_.*+\-/^()\s]{1,40})\s*=\s*([A-Za-z0-9_.*+\-/^()\s]{2,80})"
+    )
+    formula_lhs = formula_rhs = None
+    for m in eq_re.finditer(text):
+        s0, s1 = m.span()
+        # Trim at prose connectors BEFORE checking overlap with numeric assignments
+        lhs_raw = m.group(1)
+        rhs_raw = _re_if.split(r"\b(?:for|with|when|where|given|if|and)\b", m.group(2), maxsplit=1)[0].strip(" ,.;:")
+        adj_s0 = s0 + (len(lhs_raw) - len(lhs_raw.strip()))
+        adj_s1 = m.start(2) + len(rhs_raw)
+        if any(not (adj_s1 <= a0 or adj_s0 >= a1) for a0, a1 in assign_spans):
+            continue
+        lhs_c = lhs_raw.strip().split()[-1] if lhs_raw.strip() else ""
+        rhs_c = rhs_raw
+        if any(op in rhs_c for op in "+-*/^") and any(ch.isalpha() for ch in rhs_c):
+            formula_lhs, formula_rhs = lhs_c, rhs_c
+            break
+    if not formula_lhs or not formula_rhs:
+        return None
+
+    def _eval_frac_ast(expr_s: str, env: Dict[str, Fraction]) -> Optional[Fraction]:
+        src = expr_s.replace("^", "**")
+        try:
+            node = _ast_if.parse(src, mode="eval").body
+        except Exception:
+            return None
+
+        def _ev(nd: _ast_if.AST) -> Optional[Fraction]:
+            if isinstance(nd, _ast_if.Constant) and isinstance(nd.value, (int, float)) and not isinstance(nd.value, bool):
+                return Fraction(str(nd.value))
+            if isinstance(nd, _ast_if.Name):
+                return env.get(nd.id)
+            if isinstance(nd, _ast_if.UnaryOp) and isinstance(nd.op, _ast_if.USub):
+                v = _ev(nd.operand)
+                return -v if v is not None else None
+            if isinstance(nd, _ast_if.UnaryOp) and isinstance(nd.op, _ast_if.UAdd):
+                return _ev(nd.operand)
+            if isinstance(nd, _ast_if.BinOp):
+                lv, rv = _ev(nd.left), _ev(nd.right)
+                if lv is None or rv is None:
+                    return None
+                if isinstance(nd.op, _ast_if.Add):
+                    return lv + rv
+                if isinstance(nd.op, _ast_if.Sub):
+                    return lv - rv
+                if isinstance(nd.op, _ast_if.Mult):
+                    return lv * rv
+                if isinstance(nd.op, _ast_if.Div):
+                    return lv / rv if rv != 0 else None
+                if isinstance(nd.op, _ast_if.Pow) and rv.denominator == 1 and abs(rv.numerator) <= 12:
+                    return lv ** rv.numerator
+            return None
+
+        return _ev(node)
+
+    # Case 1: LHS is single unbound target symbol, RHS fully bound
+    if formula_lhs.isidentifier() and formula_lhs not in bindings:
+        val = _eval_frac_ast(formula_rhs, bindings)
+        if val is not None:
+            return _fmt_exact_q(val)
+    # Case 2: Single unknown anywhere in `lhs - (rhs) = 0` (linear solve via two-point affine eval)
+    all_syms = set(_re_if.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", f"{formula_lhs} {formula_rhs}"))
+    unknowns = [s for s in all_syms if s not in bindings]
+    if len(unknowns) == 1:
+        u = unknowns[0]
+        f0 = _eval_frac_ast(f"({formula_lhs}) - ({formula_rhs})", {**bindings, u: Fraction(0)})
+        f1 = _eval_frac_ast(f"({formula_lhs}) - ({formula_rhs})", {**bindings, u: Fraction(1)})
+        f2 = _eval_frac_ast(f"({formula_lhs}) - ({formula_rhs})", {**bindings, u: Fraction(2)})
+        if f0 is not None and f1 is not None and f2 is not None and (f2 - f1) == (f1 - f0):
+            slope = f1 - f0
+            if slope != 0:
+                return _fmt_exact_q(-f0 / slope)
+    return None
+
+
 def solve_math_prose_v2(text: str) -> Any:
     """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
     exact discrete algorithms -> finite sum/prod/combinatorics/factorial -> compositional word problems ->
@@ -4682,6 +4785,11 @@ def solve_math_prose_v2(text: str) -> Any:
     hm = _solve_higher_math_and_physics(text)
     if hm is not None:
         return hm
+
+    # 0b. Universal inline formula + numeric bindings (`dG = dH - T*dS for dH = -40, T = 300, dS = -0.1`)
+    if_val = _solve_inline_formula_bindings_q(text)
+    if if_val is not None:
+        return if_val
 
     # 1. Genuine Pratt AST symbolic calculus (handles sin(x^2), product/quotient/chain, LaTeX, Taylor, poly)
     calc = _try_symbolic_calculus(text)

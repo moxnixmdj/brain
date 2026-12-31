@@ -1562,15 +1562,24 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
                 }
             }
             int bw = c1 - c0 + 1, bh = r1 - r0 + 1;
-            if (bh < 5 || bw < 2 || bh > 28 || bw > 24) continue;
+            if (bh < 5 || bw < 2 || bh > 64 || bw > 56) continue;
             // Aspect check for standard glyph (or narrow 'I'/'1')
             if (bw > bh * 2) continue;
             uint64_t gmask = 0;
             for (int gy = 0; gy < 7; ++gy) {
-                int sy = r0 + (gy * bh) / 7;
+                int y_lo = r0 + (gy * bh) / 7;
+                int y_hi = std::max(y_lo + 1, r0 + ((gy + 1) * bh) / 7);
                 for (int gx = 0; gx < 5; ++gx) {
-                    int sx = c0 + (gx * bw) / 5;
-                    if (grid[sy][sx] == fg_tok) gmask |= (1ULL << (gy * 5 + gx));
+                    int x_lo = c0 + (gx * bw) / 5;
+                    int x_hi = std::max(x_lo + 1, c0 + ((gx + 1) * bw) / 5);
+                    int fg_c = 0, tot_c = 0;
+                    for (int yy = y_lo; yy < y_hi; ++yy) {
+                        for (int xx = x_lo; xx < x_hi; ++xx) {
+                            tot_c++;
+                            if (grid[yy][xx] == fg_tok) fg_c++;
+                        }
+                    }
+                    if (tot_c > 0 && fg_c * 3 >= tot_c) gmask |= (1ULL << (gy * 5 + gx));
                 }
             }
             char best_ch = 0;
