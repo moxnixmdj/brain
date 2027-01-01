@@ -3970,12 +3970,22 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
         raw = raw.split(None, 1)[1].strip() if " " in raw else raw
         low = raw.lower()
     # Split on `,`, `;`, `\n`, or ` and ` and drop non-equation trailing/leading prose clauses
+    def _strip_trailing_eq_prose(rhs_s: str) -> str:
+        s_r = rhs_s.strip()
+        for cut in (". ", "; ", " find ", " compute ", " determine ", " what is ", " for ", " where ", " such that ", " assuming "):
+            ci = s_r.lower().find(cut)
+            if ci > 0:
+                s_r = s_r[:ci].strip()
+        return s_r.rstrip(".,;:?!")
+
     chunks: List[str] = []
     for part in raw.replace(";", ",").replace("\n", ",").split(","):
         for sub in part.split(" and "):
             st = sub.strip()
-            if "=" in st:
-                _eq_i = st.find("=")
+            # Ignore pure inequality chunks (<=, >=, !=) with no standalone '='
+            st_no_ineq = st.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+            if "=" in st_no_ineq:
+                _eq_i = st_no_ineq.find("=")
                 _lhs_part = st[:_eq_i]
                 for _conn in (" such that ", " satisfying ", " with ", " where ", " given ", " if "):
                     _ci = _lhs_part.lower().rfind(_conn)
@@ -3990,7 +4000,10 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
                 for _lp in ("if ", "given ", "where ", "suppose "):
                     if st.lower().startswith(_lp):
                         st = st[len(_lp) :].strip()
-                chunks.append(st)
+                _lhs_c, _, _rhs_c = st.partition("=")
+                _rhs_c = _strip_trailing_eq_prose(_rhs_c)
+                if _lhs_c.strip() and _rhs_c:
+                    chunks.append(f"{_lhs_c.strip()} = {_rhs_c}")
     if not (1 <= len(chunks) <= 6) or any(ch.count("=") != 1 for ch in chunks):
         return None
 
@@ -5077,6 +5090,11 @@ def solve_math_prose_v2(text: str) -> Any:
     if lin_sys is not None:
         return lin_sys
 
+    # 1d. Exact Q Gröbner multivariate polynomial system solver + prose constraint filter
+    poly_sys = _try_solve_prose_poly_system_q(text)
+    if poly_sys:
+        return poly_sys[0] if len(poly_sys) == 1 else poly_sys
+
     # 2. Exact discrete/graph/NT/linalg/combinatorics algorithm library
     from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms
 
@@ -6090,9 +6108,13 @@ def _insert_implicit_mul_q(expr: str) -> str:
 
 def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
     """Phase V3: Zero-regex natural-prose routing for nonlinear/linear multivariate polynomial systems
-    (`solve system: x^2 + y^2 = 25, x + y = 7`, `2*x + 3*y = 12, x - y = 1`, `2x + 3y = 12; x - y = 1`)."""
+    (`solve system: x^2 + y^2 = 25, x + y = 7`, `2*x + 3*y = 12, x - y = 1`, `x + y = 10 and x * y = 21 for integer x <= y`)."""
     low = text.lower().strip()
-    if low.count("=") < 2 or "mod" in low or "≡" in text:
+    if "mod" in low or "≡" in text:
+        return None
+    # Count standalone '=' equations (excluding '<=', '>=', '!=', '==')
+    no_ineq = low.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+    if no_ineq.count("=") < 2:
         return None
     body = text.strip().rstrip("?.!")
     for mk in ("solve the system:", "solve system:", "solve the system", "solve system", "solve:", "solve", "find all solutions to"):
@@ -6108,7 +6130,32 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
         for ch in chunks:
             nxt.extend(ch.split(sep))
         chunks = nxt
-    eqs = [_insert_implicit_mul_q(c.strip().strip("{}[]() ")) for c in chunks if "=" in c]
+
+    def _clean_eq_chunk(raw_c: str) -> Optional[str]:
+        st = raw_c.strip().strip("{}[]() ")
+        st_ni = st.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+        if st_ni.count("=") != 1:
+            return None
+        eq_pos = st_ni.find("=")
+        lhs = st[:eq_pos].strip()
+        rhs = st[eq_pos + 1 :].strip()
+        for conn in (" such that ", " satisfying ", " with ", " where ", " given ", " if "):
+            ci = lhs.lower().rfind(conn)
+            if ci >= 0:
+                lhs = lhs[ci + len(conn) :].strip()
+        for lp in ("if ", "given ", "where ", "suppose "):
+            if lhs.lower().startswith(lp):
+                lhs = lhs[len(lp) :].strip()
+        for cut in (". ", "; ", " for ", " where ", " such that ", " satisfying ", " with ", " find ", " compute ", " determine "):
+            ri = rhs.lower().find(cut)
+            if ri > 0:
+                rhs = rhs[:ri].strip()
+        rhs = rhs.rstrip(".,;:?!")
+        if not lhs or not rhs:
+            return None
+        return _insert_implicit_mul_q(f"{lhs} = {rhs}")
+
+    eqs = [eq for c in chunks for eq in (_clean_eq_chunk(c),) if eq is not None]
     if len(eqs) < 2 or len(eqs) > 5:
         return None
     vars_set: set[str] = set()
@@ -6123,10 +6170,40 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
             return None
     if not (2 <= len(vars_set) <= 4):
         return None
-    res = solve_poly_system_q(eqs, sorted(vars_set))
-    if res.get("certified") and res.get("status") == "verified" and res.get("solutions"):
-        return res["solutions"]
-    return None
+    vars_sorted = sorted(vars_set)
+    res = solve_poly_system_q(eqs, vars_sorted)
+    if not (res.get("certified") and res.get("status") == "verified" and res.get("solutions")):
+        return None
+    sols: List[Dict[str, Any]] = list(res["solutions"])
+
+    # Filter candidate solutions by explicit natural-prose integrality & order constraints
+    if "integer" in low or "integers" in low:
+        int_sols = [s for s in sols if all(isinstance(s.get(v), int) for v in vars_sorted)]
+        if int_sols:
+            sols = int_sols
+    if "positive" in low:
+        pos_sols = [s for s in sols if all(isinstance(s.get(v), (int, float)) and s[v] > 0 for v in vars_sorted)]
+        if pos_sols:
+            sols = pos_sols
+    # Check pairwise & zero inequality constraints (`x <= y`, `x < y`, `x >= y`, `x > y`, `x > 0`, `x >= 0`)
+    compact_low = low.replace(" ", "")
+    for va in vars_sorted:
+        if f"{va}>0" in compact_low:
+            sols = [s for s in sols if float(Fraction(str(s[va]))) > 0]
+        if f"{va}>=0" in compact_low:
+            sols = [s for s in sols if float(Fraction(str(s[va]))) >= 0]
+        for vb in vars_sorted:
+            if va == vb:
+                continue
+            if f"{va}<={vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) <= float(Fraction(str(s[vb])))]
+            elif f"{va}<{vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) < float(Fraction(str(s[vb])))]
+            elif f"{va}>={vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) >= float(Fraction(str(s[vb])))]
+            elif f"{va}>{vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) > float(Fraction(str(s[vb])))]
+    return sols or None
 
 
 def _split_top_level_div(expr: str) -> Optional[Tuple[str, str]]:

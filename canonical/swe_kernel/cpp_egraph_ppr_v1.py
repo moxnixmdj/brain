@@ -45,6 +45,12 @@ def _get_lib() -> Optional[ctypes.CDLL]:
     if hasattr(lib, "cpp_ocr_widgets_5x7"):
         lib.cpp_ocr_widgets_5x7.argtypes = [ctypes.c_char_p]
         lib.cpp_ocr_widgets_5x7.restype = ctypes.c_char_p
+    if hasattr(lib, "cpp_wcoj_freejoin_match"):
+        lib.cpp_wcoj_freejoin_match.argtypes = [ctypes.c_char_p]
+        lib.cpp_wcoj_freejoin_match.restype = ctypes.c_char_p
+    if hasattr(lib, "cpp_slotted_ce_unify"):
+        lib.cpp_slotted_ce_unify.argtypes = [ctypes.c_char_p]
+        lib.cpp_slotted_ce_unify.restype = ctypes.c_char_p
     _LIB = lib
     return _LIB
 
@@ -240,4 +246,49 @@ def cpp_ocr_widgets_5x7(canvas_2d: Sequence[Sequence[Any]]) -> Optional[List[Dic
     for tok in out:
         tok["backend"] = "cpp17_ocr_5x7"
     return out
+
+
+def cpp_wcoj_freejoin_match(
+    facts_or_exprs: Sequence[str],
+    query_atoms: Sequence[str],
+) -> Optional[Dict[str, Any]]:
+    """C++17 AGM/min-fanout ordered WCOJ FreeJoin relational & e-graph pattern matcher (`0` weights)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "cpp_wcoj_freejoin_match") or not query_atoms:
+        return None
+    lines = [str(x).replace("\n", " ").strip() for x in facts_or_exprs if str(x).strip()]
+    lines.append("---")
+    lines.extend(str(q).replace("\n", " ").strip() for q in query_atoms if str(q).strip())
+    raw = lib.cpp_wcoj_freejoin_match("\n".join(lines).encode("utf-8", errors="ignore"))
+    if not raw:
+        return None
+    out = json.loads(raw.decode("utf-8"))
+    out["backend"] = "cpp17_wcoj_freejoin"
+    out["weights"] = 0
+    return out
+
+
+def cpp_slotted_ce_unify(
+    expr_a: str,
+    expr_b: str,
+    *,
+    rules: Sequence[str] = (),
+) -> Optional[Dict[str, Any]]:
+    """C++17 PLDI-2025 slotted alpha-canon + DeltaEGraph + 16-pt CE-witness unification (`0` weights)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "cpp_slotted_ce_unify") or not expr_a or not expr_b:
+        return None
+    lines = [str(expr_a).replace("\n", " "), str(expr_b).replace("\n", " ")]
+    for r in rules:
+        rs = str(r).replace("\n", " ").strip()
+        if rs:
+            lines.append(f"RULE:{rs}")
+    raw = lib.cpp_slotted_ce_unify("\n".join(lines).encode("utf-8", errors="ignore"))
+    if not raw:
+        return None
+    out = json.loads(raw.decode("utf-8"))
+    out["backend"] = "cpp17_slotted_ce_unify"
+    out["weights"] = 0
+    return out
+
 

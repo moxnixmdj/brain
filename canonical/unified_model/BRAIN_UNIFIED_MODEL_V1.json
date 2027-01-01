@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "dcc6b57bff780421702c79621aca3b076e84539670b356ffd049b389b8f0a840"
+  "value": "04a2ea96f130b15dee3f3ed6d3c20676baa2dac597177c2a2d94bf720b979ebd"
  },
  "engines": [
   {
@@ -36059,7 +36059,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "bb983d5748bfd42647886df01c87d02226497cdcc43ccc83877fa41f9cc7c574"
+    "source_sha256": "cc67b35693b69f73fbdc3e357c91114b54b8e3157e15309913d0ba962f904942"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -86035,7 +86035,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_futamura_bridge_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "d7791259e8cbacbfb9aa9e910b5e43a53b41e970dbb374697df4c9c4add2f924",
+   "sha256": "213bd628cf5c055acbb3f877f05110d052059c72d5a9ec7df18ad04e9d400646",
    "summary": "Extracted `UnifiedFutamuraAccelerationBridge` for `unified_zero_weight_core_v1`.",
    "triggers": [
     "futamura",
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "99d8f3dd6e2cf45736b6f97b772eabbba502d5a01c13789899c476a63516a40f",
+   "sha256": "e381f70f00e3ee6cec14c4e03ba63031aeaf9a3de781ca586e40854a46dc2251",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "a260f52975bb6aebeba63026a5641ff9f17fd9593dfd5d25e7741a7c4ffcf3f6"
+  "source_tree_digest": "fb578264853ac905aa07bdc99ad96c886b14885078d746572f9896569c3d6c71"
  },
  "research_index": [
   {
@@ -358454,7 +358454,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_futamura_bridge_v1.py",
-   "sha256": "d7791259e8cbacbfb9aa9e910b5e43a53b41e970dbb374697df4c9c4add2f924",
+   "sha256": "213bd628cf5c055acbb3f877f05110d052059c72d5a9ec7df18ad04e9d400646",
    "summary": "Extracted `UnifiedFutamuraAccelerationBridge` for `unified_zero_weight_core_v1`.",
    "symbol_count": 4,
    "symbols": [
@@ -358879,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "99d8f3dd6e2cf45736b6f97b772eabbba502d5a01c13789899c476a63516a40f",
+   "sha256": "e381f70f00e3ee6cec14c4e03ba63031aeaf9a3de781ca586e40854a46dc2251",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -358957,7 +358957,7 @@
    "imported_by_count": 13,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "d31af553f590bc3d7604090f28af0c330df2b291db3dc1dd7262f8f82081e932",
+   "sha256": "d7a6d1104aedff86dbbaaa573224f802d2cfe5e1ddfdd392ed4e9c0667da75bf",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 84,
    "symbols": [
@@ -359032,7 +359032,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "e50bc0a27c037c3992e8d2756cf52eaf8f261d7419b7af10d7dda8d0889d064b",
+   "sha256": "66a50cddf468ec55b7a74019e99d48968594cde60f5e5322df03d27cae26a521",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 4,
    "symbols": [
@@ -363864,10 +363864,10 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/babble_popper_kernel_v1.py",
-   "imported_by_count": 5,
+   "imported_by_count": 6,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/babble_popper_kernel_v1.py",
-   "sha256": "00ae8c3953490d853274487b64abfa0f4cabc5c9dba46b6ad08585e8c82352a1",
+   "sha256": "3d9b7543be68d78f7d5843c563b449430166bbba83ccfdb7d5d9679d19714a04",
    "summary": "Zero-Weight Instant-Learning & Graph-Prior Kernel (`babble_popper_kernel_v1`).",
    "symbol_count": 12,
    "symbols": [
@@ -398974,7 +398974,7 @@
    "imported_by_count": 9,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "bb983d5748bfd42647886df01c87d02226497cdcc43ccc83877fa41f9cc7c574",
+   "sha256": "cc67b35693b69f73fbdc3e357c91114b54b8e3157e15309913d0ba962f904942",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -447787,12 +447787,12 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/cpp_egraph_ppr_v1.py",
-   "imported_by_count": 6,
+   "imported_by_count": 7,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cpp_egraph_ppr_v1.py",
-   "sha256": "5001e10b2f88ead3efabc8f71aff32f0e181de86b124e74e1bb755edee6cc2e5",
+   "sha256": "f25ff87d51eb9ebd2b2de4b23101485fa6f562b2f105e7c7ee92400bd728ad9a",
    "summary": "Python ctypes bridge for `_cpp_egraph_ppr.so` (`0` weights).",
-   "symbol_count": 12,
+   "symbol_count": 14,
    "symbols": [
     "_get_lib",
     "cpp_delta_egraph_saturate",
@@ -447805,7 +447805,9 @@
     "cpp_ppr_retrieve",
     "cpp_ruler_infer_rules",
     "cpp_segment_ui_widgets_2d",
-    "cpp_slotted_alpha_canon"
+    "cpp_slotted_alpha_canon",
+    "cpp_slotted_ce_unify",
+    "cpp_wcoj_freejoin_match"
    ],
    "terms": {
     "bridge": 1,
@@ -447822,6 +447824,8 @@
     "cpp_ruler_infer_rules": 1,
     "cpp_segment_ui_widgets_2d": 1,
     "cpp_slotted_alpha_canon": 1,
+    "cpp_slotted_ce_unify": 1,
+    "cpp_wcoj_freejoin_match": 1,
     "ctypes": 1,
     "egraph": 1,
     "get_lib": 1,

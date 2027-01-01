@@ -391,6 +391,32 @@ class BabbleEGraphLibrary:
         res["holdout_admitted"] = True
         return res
 
+    @staticmethod
+    def match_relational_wcoj(
+        facts_or_exprs: Sequence[str],
+        query_atoms: Sequence[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Delegate multi-atom / cyclic relational & e-graph pattern matching to C++17 WCOJ FreeJoin."""
+        try:
+            from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_wcoj_freejoin_match
+            return cpp_wcoj_freejoin_match(facts_or_exprs, query_atoms)
+        except Exception:
+            return None
+
+    @staticmethod
+    def check_equiv_slotted_ce(
+        expr_a: str,
+        expr_b: str,
+        *,
+        rules: Sequence[str] = (),
+    ) -> Optional[Dict[str, Any]]:
+        """Verify equivalence via PLDI-2025 slotted alpha-canon + DeltaEGraph + 16-pt CE gate."""
+        try:
+            from canonical.swe_kernel.cpp_egraph_ppr_v1 import cpp_slotted_ce_unify
+            return cpp_slotted_ce_unify(expr_a, expr_b, rules=rules)
+        except Exception:
+            return None
+
 
 # ---------------------------------------------------------------------------
 # 2. Popper + MagicPopper Failure-Driven Inductive Logic Programming (ILP)

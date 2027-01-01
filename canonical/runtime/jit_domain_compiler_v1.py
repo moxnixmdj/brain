@@ -2496,12 +2496,17 @@ class ExactConstraintReasoner:
                     env[_miss_low["t_h"]] = max(t_vals)
                     missing = []
                 elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
+                    # Never bind raw unitless numbers positionally onto unrelated KB formulas for explicit '=' algebraic queries
+                    _is_explicit_eq_q = ("=" in q and not named_vals and all(u == "" for _, u in _rem_nu))
                     _has_strong_intent = (
-                        any(u != "" for _, u in _rem_nu)
-                        or len(_local_words & q_content_words) >= 2
-                        or lhs.lower() in q_low
-                        or lhs.split("_")[0].lower() in q_content_words
-                        or bool(named_vals)
+                        not _is_explicit_eq_q
+                        and (
+                            any(u != "" for _, u in _rem_nu)
+                            or len(_local_words & q_content_words) >= 2
+                            or lhs.lower() in q_low
+                            or lhs.split("_")[0].lower() in q_content_words
+                            or bool(named_vals)
+                        )
                     )
                     if _has_strong_intent and all((u == "" or u not in _UNIT_VAR_MAP or any(fv.lower().startswith(c.lower().split("_")[0]) for c in _UNIT_VAR_MAP[u])) for fv, (_, u) in zip(missing, _rem_nu)):
                         for fv, (nv, _) in zip(missing, _rem_nu):

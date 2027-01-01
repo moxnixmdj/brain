@@ -755,6 +755,59 @@ def test_unified_core_solve_universal_pipeline() -> None:
     assert r5["status"] == "routed" and r5["routed"] is not None
 
 
+def test_wcoj_freejoin_and_slotted_ce_unification() -> None:
+    """C++17 AGM-ordered WCOJ FreeJoin & PLDI-2025 Slotted CE-Unify reject bogus rules."""
+    from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary
+
+    facts = [f"edge(u{i}, v{i})" for i in range(120)] + [
+        "edge(a, b)", "edge(b, c)", "edge(a, c)",
+    ]
+    wres = BabbleEGraphLibrary.match_relational_wcoj(
+        facts, ["edge(?x, ?y)", "edge(?y, ?z)", "edge(?x, ?z)"]
+    )
+    assert wres is not None and wres["match_count"] == 1
+    assert wres["matches"][0] == {"?x": "a", "?y": "b", "?z": "c"}
+
+    r_eq = BabbleEGraphLibrary.check_equiv_slotted_ce(
+        "Lambda(Args(x), add(x, 0))", "Lambda(Args(y), add(0, y))"
+    )
+    assert r_eq is not None and r_eq["equivalent"] is True and r_eq["ce_disproved"] is False
+
+    r_ce = BabbleEGraphLibrary.check_equiv_slotted_ce(
+        "add(x, 1)", "add(x, 2)", rules=["add(?a, 1) => add(?a, 2)"]
+    )
+    assert r_ce is not None and r_ce["equivalent"] is False
+    assert r_ce["ce_disproved"] is True and r_ce["rejected_rules"] == 1
+
+
+def test_poly_systems_and_multihunk_anti_overfit() -> None:
+    """Exact Q Gröbner/linear prose systems and genuine 2-file SWE co-repair (no dead-param shortcut)."""
+    core = UnifiedZeroWeightCoreV1()
+    rm1 = core.solve_universal({"kind": "math", "text": "Solve x + y = 10 and x * y = 21 for integer x <= y."})
+    assert rm1["status"] == "solved" and rm1["answer"] == {"x": 3, "y": 7}
+
+    rm2 = core.solve_universal({"kind": "math", "text": "2x + 3y = 12, x - y = 1. Find x and y."})
+    assert rm2["status"] == "solved" and rm2["answer"] == {"x": 3, "y": 2}
+
+    rsw = core.solve_universal({
+        "kind": "swe",
+        "goal": "Fix discount calculation and cap minimum total at 0 across cart and pricing.",
+        "files": {
+            "shop/__init__.py": "",
+            "shop/pricing.py": "def apply_discount(price, pct):\n    return price * (1 - pct)\n",
+            "shop/cart.py": "from .pricing import apply_discount\ndef checkout(items, pct):\n    raw = sum(items)\n    return apply_discount(raw, pct)\n",
+        },
+        "tests": [
+            "from shop.cart import checkout\nassert checkout([50, 50], 20) == 80\nassert checkout([50, 50], 120) == 0"
+        ],
+    })
+    assert rsw["status"] == "solved" and rsw["repaired"] is True
+    pfiles = rsw.get("patched_files") or rsw.get("files") or {}
+    assert "apply_discount" in pfiles.get("shop/cart.py", "")
+    assert "/ 100" in pfiles.get("shop/pricing.py", "")
+
+
+
 
 
 

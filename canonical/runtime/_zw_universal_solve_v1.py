@@ -3923,7 +3923,7 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                 self._cl_crystallized_seen = set()
             if not hasattr(self, "_omega28_solve_buffer"):
                 self._omega28_solve_buffer: List[Dict[str, Any]] = []
-            if _cl_key not in self._cl_crystallized_seen:
+            if _cl_key not in self._cl_crystallized_seen and not _cl_route.startswith(("kb_formula_cas", "ucb_osv_kb_formula_cas")):
                 self._cl_crystallized_seen.add(_cl_key)
                 if len(self._cl_crystallized_seen) > 2048:
                     self._cl_crystallized_seen.clear()

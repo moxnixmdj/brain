@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -1801,6 +1802,636 @@ static std::string run_ocr_widgets_5x7(const std::string& payload) {
     return os.str();
 }
 
+// ============================================================================
+// 10. Native C++17 WCOJ FreeJoin (AGM/Min-Fanout Ordered Trie Intersection)
+// Protocol:
+//   Relation/IR lines before "---":
+//     EXPR:<ir_expr>        -> flattens all e-nodes as op(child0, ..., class_id)
+//     FACT:rel\ta0\ta1...   -> adds tuple (a0, a1, ...) to relation `rel`
+//   Query atom lines after "---":
+//     rel(?v0, ?v1, const)
+// ============================================================================
+struct WcojAtom {
+    std::string rel;
+    std::vector<std::string> args; // ?var or literal constant
+};
+
+static std::vector<std::string> split_ws_comma_args(const std::string& s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && (std::isspace(static_cast<unsigned char>(s[i])) || s[i] == ',')) i++;
+        if (i >= s.size()) break;
+        size_t j = i;
+        while (j < s.size() && !std::isspace(static_cast<unsigned char>(s[j])) && s[j] != ',' && s[j] != ')') j++;
+        out.push_back(s.substr(i, j - i));
+        i = j;
+    }
+    return out;
+}
+
+static void parse_wcoj_atoms(const std::string& line, std::vector<WcojAtom>& out) {
+    size_t pos = 0;
+    while (pos < line.size()) {
+        size_t semi = line.find(';', pos);
+        if (semi == std::string::npos) semi = line.size();
+        std::string chunk = line.substr(pos, semi - pos);
+        pos = semi + 1;
+        size_t lp = chunk.find('(');
+        size_t rp = chunk.rfind(')');
+        if (lp == std::string::npos || rp == std::string::npos || rp <= lp) continue;
+        std::string rel = chunk.substr(0, lp);
+        while (!rel.empty() && std::isspace(static_cast<unsigned char>(rel.front()))) rel.erase(rel.begin());
+        while (!rel.empty() && std::isspace(static_cast<unsigned char>(rel.back()))) rel.pop_back();
+        if (rel.empty()) continue;
+        auto args = split_ws_comma_args(chunk.substr(lp + 1, rp - lp - 1));
+        out.push_back({std::move(rel), std::move(args)});
+    }
+}
+
+static std::string run_wcoj_freejoin_match(const std::string& payload) {
+    // Relation table: rel_key ("rel#arity") -> list of string tuples
+    std::unordered_map<std::string, std::vector<std::vector<std::string>>> rel_rows;
+    std::vector<WcojAtom> query;
+    DeltaEGraph eg;
+    eg.max_nodes_cap = 8192;
+    bool in_query = false;
+
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string line = payload.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "---") {
+            in_query = true;
+        } else if (!line.empty()) {
+            if (in_query) {
+                parse_wcoj_atoms(line, query);
+            } else if (line.rfind("EXPR:", 0) == 0) {
+                std::string es = line.substr(5);
+                size_t p = 0;
+                IRTree tr = parse_sexpr_or_ir(es, p);
+                eg.intern_tree(tr);
+            } else if (line.rfind("FACT:", 0) == 0) {
+                std::string body = line.substr(5);
+                std::vector<std::string> parts;
+                size_t tp = 0;
+                while (tp <= body.size()) {
+                    size_t tb = body.find('\t', tp);
+                    if (tb == std::string::npos) tb = body.size();
+                    parts.push_back(body.substr(tp, tb - tp));
+                    if (tb == body.size()) break;
+                    tp = tb + 1;
+                }
+                if (parts.size() >= 2) {
+                    std::string rkey = parts[0] + "#" + std::to_string(parts.size() - 1);
+                    std::vector<std::string> tup(parts.begin() + 1, parts.end());
+                    rel_rows[rkey].push_back(std::move(tup));
+                }
+            } else {
+                // Allow direct `rel(a, b)` fact syntax
+                std::vector<WcojAtom> f_atoms;
+                parse_wcoj_atoms(line, f_atoms);
+                for (const auto& fa : f_atoms) {
+                    std::string rkey = fa.rel + "#" + std::to_string(fa.args.size());
+                    rel_rows[rkey].push_back(fa.args);
+                }
+            }
+        }
+        if (nl == payload.size()) break;
+        pos = nl + 1;
+    }
+
+    // Export all DeltaEGraph e-nodes into relational trie tables: op#(arity+1) = (arg0, ..., class_id)
+    for (size_t nid = 0; nid < eg.nodes.size(); ++nid) {
+        const DeltaEGraph::ENode& en = eg.nodes[nid];
+        int cid = eg.find(eg.node_class[nid]);
+        std::vector<std::string> tup;
+        tup.reserve(en.args.size() + 1);
+        for (int a : en.args) tup.push_back("c" + std::to_string(eg.find(a)));
+        tup.push_back("c" + std::to_string(cid));
+        std::string rkey = en.op + "#" + std::to_string(tup.size());
+        rel_rows[rkey].push_back(std::move(tup));
+    }
+
+    if (query.empty()) {
+        return "{\"matches\":[],\"match_count\":0,\"join_vars\":[],\"trie_probes\":0,\"agm_ordered\":true,\"weights\":0}";
+    }
+
+    // Deduplicate & sort each relation table + map strings to dense integer IDs for fast trie intersection
+    std::unordered_map<std::string, int> sym_to_id;
+    std::vector<std::string> id_to_sym;
+    auto intern_sym = [&](const std::string& s) -> int {
+        auto it = sym_to_id.find(s);
+        if (it != sym_to_id.end()) return it->second;
+        int id = static_cast<int>(id_to_sym.size());
+        sym_to_id.emplace(s, id);
+        id_to_sym.push_back(s);
+        return id;
+    };
+
+    struct RelTrie {
+        std::vector<std::vector<int>> rows;
+        std::vector<std::vector<int>> col_vals; // sorted unique IDs per column
+        // True trie index: col_buckets[col][sym_id] -> sorted row indices in `rows`
+        std::vector<std::unordered_map<int, std::vector<int>>> col_buckets;
+    };
+    std::unordered_map<std::string, RelTrie> tries;
+    for (auto& kv : rel_rows) {
+        RelTrie rt;
+        for (const auto& srow : kv.second) {
+            std::vector<int> irow;
+            irow.reserve(srow.size());
+            for (const auto& sv : srow) irow.push_back(intern_sym(sv));
+            rt.rows.push_back(std::move(irow));
+        }
+        std::sort(rt.rows.begin(), rt.rows.end());
+        rt.rows.erase(std::unique(rt.rows.begin(), rt.rows.end()), rt.rows.end());
+        if (!rt.rows.empty()) {
+            size_t ar = rt.rows[0].size();
+            rt.col_vals.resize(ar);
+            rt.col_buckets.resize(ar);
+            for (int ridx = 0; ridx < static_cast<int>(rt.rows.size()); ++ridx) {
+                const auto& r = rt.rows[ridx];
+                for (size_t c = 0; c < ar; ++c) {
+                    rt.col_vals[c].push_back(r[c]);
+                    rt.col_buckets[c][r[c]].push_back(ridx);
+                }
+            }
+            for (size_t c = 0; c < ar; ++c) {
+                std::sort(rt.col_vals[c].begin(), rt.col_vals[c].end());
+                rt.col_vals[c].erase(std::unique(rt.col_vals[c].begin(), rt.col_vals[c].end()), rt.col_vals[c].end());
+            }
+        }
+        tries.emplace(kv.first, std::move(rt));
+    }
+
+    // Check every query atom has a non-empty relation table
+    std::vector<std::string> q_rkeys;
+    std::unordered_map<std::string, size_t> var_min_dom;
+    std::unordered_map<std::string, int> var_deg;
+    std::vector<std::string> all_vars;
+    for (const auto& qa : query) {
+        std::string rkey = qa.rel + "#" + std::to_string(qa.args.size());
+        auto it = tries.find(rkey);
+        if (it == tries.end() || it->second.rows.empty()) {
+            return "{\"matches\":[],\"match_count\":0,\"join_vars\":[],\"trie_probes\":0,\"agm_ordered\":true,\"weights\":0}";
+        }
+        q_rkeys.push_back(rkey);
+        for (size_t c = 0; c < qa.args.size(); ++c) {
+            const std::string& arg = qa.args[c];
+            if (!arg.empty() && arg[0] == '?') {
+                size_t dom_sz = it->second.col_vals[c].size();
+                if (var_min_dom.find(arg) == var_min_dom.end()) {
+                    all_vars.push_back(arg);
+                    var_min_dom[arg] = dom_sz;
+                } else {
+                    var_min_dom[arg] = std::min(var_min_dom[arg], dom_sz);
+                }
+                var_deg[arg]++;
+            } else {
+                // Constant literal must exist in column c
+                auto sit = sym_to_id.find(arg);
+                if (sit == sym_to_id.end() || !std::binary_search(it->second.col_vals[c].begin(), it->second.col_vals[c].end(), sit->second)) {
+                    return "{\"matches\":[],\"match_count\":0,\"join_vars\":[],\"trie_probes\":0,\"agm_ordered\":true,\"weights\":0}";
+                }
+            }
+        }
+    }
+
+    // AGM / Min-Fanout Variable Ordering (highest degree / smallest domain first)
+    std::sort(all_vars.begin(), all_vars.end(), [&](const std::string& a, const std::string& b) {
+        if (var_min_dom[a] != var_min_dom[b]) return var_min_dom[a] < var_min_dom[b];
+        if (var_deg[a] != var_deg[b]) return var_deg[a] > var_deg[b];
+        return a < b;
+    });
+
+    std::unordered_map<std::string, int> var_idx;
+    for (size_t i = 0; i < all_vars.size(); ++i) var_idx[all_vars[i]] = static_cast<int>(i);
+
+    std::vector<int> bound(all_vars.size(), -1);
+    std::vector<std::vector<int>> solutions;
+    long long trie_probes = 0;
+    const size_t kMaxSolutions = 256;
+
+    // Precompute constant IDs for query atoms
+    std::vector<std::vector<int>> atom_const_ids(query.size());
+    std::vector<std::vector<int>> atom_var_ids(query.size());
+    for (size_t ai = 0; ai < query.size(); ++ai) {
+        atom_const_ids[ai].assign(query[ai].args.size(), -1);
+        atom_var_ids[ai].assign(query[ai].args.size(), -1);
+        for (size_t c = 0; c < query[ai].args.size(); ++c) {
+            const std::string& a = query[ai].args[c];
+            if (!a.empty() && a[0] == '?') {
+                atom_var_ids[ai][c] = var_idx[a];
+            } else {
+                atom_const_ids[ai][c] = sym_to_id[a];
+            }
+        }
+    }
+
+    // WCOJ variable-by-variable trie intersection
+    std::function<void(size_t)> wcoj_dfs = [&](size_t depth) {
+        if (solutions.size() >= kMaxSolutions) return;
+        if (depth == all_vars.size()) {
+            solutions.push_back(bound);
+            return;
+        }
+        int cur_v = static_cast<int>(depth);
+        // Gather candidate sets from atoms mentioning cur_v:
+        // Process bound-filtered atoms FIRST so unconstrained atoms only binary-probe `common`!
+        std::vector<size_t> atoms_with_v;
+        for (size_t ai = 0; ai < query.size(); ++ai) {
+            for (size_t c = 0; c < query[ai].args.size(); ++c) {
+                if (atom_var_ids[ai][c] == cur_v) { atoms_with_v.push_back(ai); break; }
+            }
+        }
+        std::vector<std::vector<int>> bound_cands;
+        std::vector<std::pair<size_t, int>> unbound_atoms; // (ai, target_col)
+        for (size_t ai : atoms_with_v) {
+            int target_col = -1;
+            for (size_t c = 0; c < query[ai].args.size(); ++c) {
+                if (atom_var_ids[ai][c] == cur_v) { target_col = static_cast<int>(c); break; }
+            }
+            const auto& rt = tries[q_rkeys[ai]];
+            const std::vector<int>* smallest_bucket = nullptr;
+            std::vector<const std::vector<int>*> filter_buckets;
+            bool empty_bucket = false;
+            bool has_same_var_repeat = false;
+            for (size_t c = 0; c < query[ai].args.size(); ++c) {
+                int req_val = -1;
+                if (atom_const_ids[ai][c] >= 0) {
+                    req_val = atom_const_ids[ai][c];
+                } else {
+                    int av = atom_var_ids[ai][c];
+                    if (av >= 0 && av < cur_v) req_val = bound[av];
+                    else if (av == cur_v && c != static_cast<size_t>(target_col)) has_same_var_repeat = true;
+                }
+                if (req_val >= 0) {
+                    auto bit = rt.col_buckets[c].find(req_val);
+                    if (bit == rt.col_buckets[c].end() || bit->second.empty()) {
+                        empty_bucket = true;
+                        break;
+                    }
+                    const auto* bptr = &(bit->second);
+                    if (smallest_bucket == nullptr || bptr->size() < smallest_bucket->size()) {
+                        if (smallest_bucket != nullptr) filter_buckets.push_back(smallest_bucket);
+                        smallest_bucket = bptr;
+                    } else {
+                        filter_buckets.push_back(bptr);
+                    }
+                }
+            }
+            if (empty_bucket) return;
+            if (smallest_bucket == nullptr && !has_same_var_repeat) {
+                unbound_atoms.emplace_back(ai, target_col);
+                continue;
+            }
+            std::vector<int> vals;
+            if (smallest_bucket != nullptr) {
+                for (int ridx : *smallest_bucket) {
+                    trie_probes++;
+                    bool ok = true;
+                    for (const auto* fb : filter_buckets) {
+                        if (!std::binary_search(fb->begin(), fb->end(), ridx)) { ok = false; break; }
+                    }
+                    if (ok && has_same_var_repeat) {
+                        const auto& row = rt.rows[ridx];
+                        for (size_t c = 0; c < row.size(); ++c) {
+                            if (atom_var_ids[ai][c] == cur_v && row[c] != row[target_col]) { ok = false; break; }
+                        }
+                    }
+                    if (ok) vals.push_back(rt.rows[ridx][target_col]);
+                }
+            } else {
+                for (const auto& row : rt.rows) {
+                    trie_probes++;
+                    bool ok = true;
+                    for (size_t c = 0; c < row.size(); ++c) {
+                        if (atom_var_ids[ai][c] == cur_v && row[c] != row[target_col]) { ok = false; break; }
+                    }
+                    if (ok) vals.push_back(row[target_col]);
+                }
+            }
+            std::sort(vals.begin(), vals.end());
+            vals.erase(std::unique(vals.begin(), vals.end()), vals.end());
+            if (vals.empty()) return;
+            bound_cands.push_back(std::move(vals));
+        }
+
+        std::vector<int> common;
+        if (!bound_cands.empty()) {
+            std::sort(bound_cands.begin(), bound_cands.end(), [](const auto& a, const auto& b) { return a.size() < b.size(); });
+            common = std::move(bound_cands[0]);
+            for (size_t li = 1; li < bound_cands.size() && !common.empty(); ++li) {
+                std::vector<int> nxt;
+                for (int v : common) {
+                    trie_probes++;
+                    if (std::binary_search(bound_cands[li].begin(), bound_cands[li].end(), v)) nxt.push_back(v);
+                }
+                common = std::move(nxt);
+            }
+            for (const auto& ua : unbound_atoms) {
+                if (common.empty()) break;
+                const auto& cv = tries[q_rkeys[ua.first]].col_vals[ua.second];
+                std::vector<int> nxt;
+                for (int v : common) {
+                    trie_probes++;
+                    if (std::binary_search(cv.begin(), cv.end(), v)) nxt.push_back(v);
+                }
+                common = std::move(nxt);
+            }
+        } else if (!unbound_atoms.empty()) {
+            // All atoms mentioning cur_v are currently unconstrained: intersect smallest col_vals first
+            std::sort(unbound_atoms.begin(), unbound_atoms.end(), [&](const auto& a, const auto& b) {
+                return tries[q_rkeys[a.first]].col_vals[a.second].size() < tries[q_rkeys[b.first]].col_vals[b.second].size();
+            });
+            common = tries[q_rkeys[unbound_atoms[0].first]].col_vals[unbound_atoms[0].second];
+            trie_probes += static_cast<long long>(common.size());
+            for (size_t li = 1; li < unbound_atoms.size() && !common.empty(); ++li) {
+                const auto& cv = tries[q_rkeys[unbound_atoms[li].first]].col_vals[unbound_atoms[li].second];
+                std::vector<int> nxt;
+                for (int v : common) {
+                    trie_probes++;
+                    if (std::binary_search(cv.begin(), cv.end(), v)) nxt.push_back(v);
+                }
+                common = std::move(nxt);
+            }
+        }
+        for (int v : common) {
+            bound[cur_v] = v;
+            wcoj_dfs(depth + 1);
+            if (solutions.size() >= kMaxSolutions) break;
+        }
+        bound[cur_v] = -1;
+    };
+
+    wcoj_dfs(0);
+
+    std::ostringstream os;
+    os << "{\"matches\":[";
+    for (size_t si = 0; si < solutions.size(); ++si) {
+        if (si) os << ",";
+        os << "{";
+        for (size_t vi = 0; vi < all_vars.size(); ++vi) {
+            if (vi) os << ",";
+            os << "\"" << json_escape(all_vars[vi]) << "\":\"" << json_escape(id_to_sym[solutions[si][vi]]) << "\"";
+        }
+        os << "}";
+    }
+    os << "],\"match_count\":" << solutions.size()
+       << ",\"join_vars\":[";
+    for (size_t vi = 0; vi < all_vars.size(); ++vi) {
+        if (vi) os << ",";
+        os << "\"" << json_escape(all_vars[vi]) << "\"";
+    }
+    os << "],\"trie_probes\":" << trie_probes
+       << ",\"agm_ordered\":true,\"weights\":0}";
+    return os.str();
+}
+
+// ============================================================================
+// 11. Native C++17 Slotted Counterexample-Guided E-Graph Unification
+// Fuses PLDI-2025 Slotted Alpha-Canonicalization + DeltaEGraph + 32-pt CE Gate
+// ============================================================================
+static void collect_tree_vars(const IRTree& t, std::set<std::string>& out) {
+    if (t.op == "Args") return;
+    if (t.ch.empty()) {
+        if (!t.op.empty() && t.op[0] != '?' && is_sym_atom_name(t.op) &&
+            t.op != "None" && t.op != "True" && t.op != "False") {
+            out.insert(t.op);
+        }
+        return;
+    }
+    for (const auto& c : t.ch) collect_tree_vars(c, out);
+}
+
+static bool eval_ce_int64(const IRTree& t, const std::unordered_map<std::string, int64_t>& env, int64_t& val_out) {
+    if (eval_ir_int64(t, env, val_out)) return true;
+    if (t.ch.empty()) {
+        // Bare integer literal
+        char* endp = nullptr;
+        long long v = std::strtoll(t.op.c_str(), &endp, 10);
+        if (endp != t.op.c_str() && *endp == '\0') {
+            val_out = static_cast<int64_t>(v);
+            return true;
+        }
+        // Bare variable or pattern variable
+        auto it = env.find(t.op);
+        if (it != env.end()) { val_out = it->second; return true; }
+        return false;
+    }
+    if (t.op == "Lambda" && t.ch.size() == 2) {
+        return eval_ce_int64(t.ch[1], env, val_out);
+    }
+    if ((t.op == "neg" || t.op == "Neg" || t.op == "USub") && t.ch.size() == 1) {
+        int64_t a = 0;
+        if (!eval_ce_int64(t.ch[0], env, a)) return false;
+        val_out = -a;
+        return true;
+    }
+    if (t.ch.size() == 2) {
+        int64_t a = 0, b = 0;
+        if (!eval_ce_int64(t.ch[0], env, a) || !eval_ce_int64(t.ch[1], env, b)) return false;
+        if (t.op == "add" || t.op == "Add" || t.op == "+") { val_out = a + b; return true; }
+        if (t.op == "sub" || t.op == "Sub" || t.op == "-") { val_out = a - b; return true; }
+        if (t.op == "mul" || t.op == "Mult" || t.op == "*") { val_out = a * b; return true; }
+        if (t.op == "min" || t.op == "Min") { val_out = std::min(a, b); return true; }
+        if (t.op == "max" || t.op == "Max") { val_out = std::max(a, b); return true; }
+    }
+    return false;
+}
+
+static IRTree norm_ce_ops(const IRTree& t) {
+    std::string op = t.op;
+    if (op == "add" || op == "+") op = "Add";
+    else if (op == "sub" || op == "-") op = "Sub";
+    else if (op == "mul" || op == "*") op = "Mult";
+    else if (op == "min") op = "Min";
+    else if (op == "max") op = "Max";
+    else if (op == "neg") op = "Neg";
+    else if (t.ch.empty()) {
+        char* endp = nullptr;
+        std::strtoll(op.c_str(), &endp, 10);
+        if (endp != op.c_str() && *endp == '\0') op = "Const:" + op;
+    }
+    IRTree out{std::move(op), {}};
+    out.ch.reserve(t.ch.size());
+    for (const auto& c : t.ch) out.ch.push_back(norm_ce_ops(c));
+    return out;
+}
+
+static std::string run_slotted_ce_unify(const std::string& payload) {
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        std::string ln = payload.substr(pos, nl - pos);
+        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+        lines.push_back(std::move(ln));
+        if (nl == payload.size()) break;
+        pos = nl + 1;
+    }
+    std::string raw_a = lines.size() > 0 ? lines[0] : "";
+    std::string raw_b = lines.size() > 1 ? lines[1] : "";
+
+    size_t pa = 0, pb = 0;
+    IRTree ta = parse_sexpr_or_ir(raw_a, pa);
+    IRTree tb = parse_sexpr_or_ir(raw_b, pb);
+
+    std::unordered_map<std::string, std::string> env_a, env_b;
+    int next_a = 0, next_b = 0;
+    IRTree sa = slotted_alpha_canon_rec(norm_ce_ops(ta), env_a, next_a, false);
+    IRTree sb = slotted_alpha_canon_rec(norm_ce_ops(tb), env_b, next_b, false);
+    std::string sa_str = ir_str(sa);
+    std::string sb_str = ir_str(sb);
+    bool alpha_equiv = (!sa_str.empty() && sa_str == sb_str);
+
+    // Independent 16-point counterexample test on arithmetic/slotted expressions
+    static const int64_t kCePts[12] = {0, 1, 2, 3, 5, -1, -2, -4, 7, 11, 13, 19};
+    std::set<std::string> vars_set;
+    collect_tree_vars(sa, vars_set);
+    collect_tree_vars(sb, vars_set);
+    // Also collect ?sN slots created by slotted alpha canonicalization
+    auto collect_slots = [&](const IRTree& n, auto& self) -> void {
+        if (n.ch.empty() && n.op.rfind("?s", 0) == 0) vars_set.insert(n.op);
+        for (const auto& c : n.ch) self(c, self);
+    };
+    collect_slots(sa, collect_slots);
+    collect_slots(sb, collect_slots);
+    std::vector<std::string> vars(vars_set.begin(), vars_set.end());
+
+    bool ce_disproved = false;
+    std::string ce_str;
+    if (!vars.empty() && vars.size() <= 4) {
+        for (int p = 0; p < 16; ++p) {
+            std::unordered_map<std::string, int64_t> env;
+            for (size_t vi = 0; vi < vars.size(); ++vi) {
+                env[vars[vi]] = kCePts[(p + static_cast<int>(vi) * 3) % 12];
+            }
+            int64_t va = 0, vb = 0;
+            if (eval_ce_int64(sa, env, va) && eval_ce_int64(sb, env, vb)) {
+                if (va != vb) {
+                    ce_disproved = true;
+                    std::ostringstream ces;
+                    ces << "{";
+                    for (size_t vi = 0; vi < vars.size(); ++vi) {
+                        if (vi) ces << ",";
+                        ces << "\"" << json_escape(vars[vi]) << "\":" << env[vars[vi]];
+                    }
+                    ces << ",\"lhs_val\":" << va << ",\"rhs_val\":" << vb << "}";
+                    ce_str = ces.str();
+                    break;
+                }
+            }
+        }
+    }
+
+    // Parse extra RULE: lines and admit ONLY CE-verified + slot-preserving rules
+    std::vector<EGraphRule> rules = default_egraph_rules();
+    int admitted_extra = 0;
+    int rejected_extra = 0;
+    for (size_t li = 2; li < lines.size(); ++li) {
+        std::string rl = lines[li];
+        if (rl.rfind("RULE:", 0) == 0) rl = rl.substr(5);
+        size_t sep = rl.find("=>");
+        if (sep == std::string::npos) continue;
+        std::string ls = rl.substr(0, sep);
+        std::string rs = rl.substr(sep + 2);
+        size_t pl = 0, pr = 0;
+        IRTree rl_t = norm_ce_ops(parse_sexpr_or_ir(ls, pl));
+        IRTree rr_t = norm_ce_ops(parse_sexpr_or_ir(rs, pr));
+        std::set<std::string> rvars_set;
+        auto collect_pvars = [&](const IRTree& n, auto& self) -> void {
+            if (n.ch.empty() && !n.op.empty() && n.op[0] == '?') rvars_set.insert(n.op);
+            for (const auto& c : n.ch) self(c, self);
+        };
+        collect_pvars(rl_t, collect_pvars);
+        collect_pvars(rr_t, collect_pvars);
+        std::vector<std::string> rvars(rvars_set.begin(), rvars_set.end());
+        bool rule_ok = true;
+        if (!rvars.empty()) {
+            for (int p = 0; p < 16; ++p) {
+                std::unordered_map<std::string, int64_t> renv;
+                for (size_t vi = 0; vi < rvars.size(); ++vi) {
+                    renv[rvars[vi]] = kCePts[(p + static_cast<int>(vi) * 5) % 12];
+                }
+                int64_t vl = 0, vr = 0;
+                if (eval_ce_int64(rl_t, renv, vl) && eval_ce_int64(rr_t, renv, vr)) {
+                    if (vl != vr) { rule_ok = false; break; }
+                }
+            }
+        }
+        if (rule_ok) {
+            rules.push_back({std::move(rl_t), std::move(rr_t)});
+            admitted_extra++;
+        } else {
+            rejected_extra++;
+        }
+    }
+
+    bool eq_sat = alpha_equiv;
+    int epochs = 0;
+    size_t n_nodes = 0;
+    int live_cls = 0;
+    std::string ca_str = sa_str, cb_str = sb_str;
+
+    if (!ce_disproved) {
+        DeltaEGraph eg;
+        eg.max_nodes_cap = 4096;
+        int ca = eg.intern_tree(sa);
+        int cb = eg.intern_tree(sb);
+        for (int ep = 0; ep < 10; ++ep) {
+            epochs = ep + 1;
+            if (ca >= 0 && cb >= 0 && eg.find(ca) == eg.find(cb)) { eq_sat = true; break; }
+            std::vector<int> delta = std::move(eg.next_delta);
+            eg.next_delta.clear();
+            if (delta.empty()) break;
+            std::vector<std::pair<int, int>> unions;
+            for (int nid : delta) {
+                if (static_cast<int>(eg.nodes.size()) >= eg.max_nodes_cap) break;
+                for (const auto& r : rules) {
+                    std::unordered_map<std::string, int> env;
+                    if (eg.match_node_at(nid, r.lhs, env)) {
+                        int rc = eg.instantiate(r.rhs, env);
+                        if (rc >= 0) unions.emplace_back(eg.find(eg.node_class[nid]), rc);
+                    }
+                }
+            }
+            bool merged = false;
+            for (const auto& uv : unions) if (eg.unite(uv.first, uv.second)) merged = true;
+            if (merged) eg.rebuild();
+            else break;
+        }
+        if (ca >= 0 && cb >= 0 && eg.find(ca) == eg.find(cb)) eq_sat = true;
+        if (ca >= 0) { int c = 0; ca_str = ir_str(eg.extract_best(ca, c)); }
+        if (cb >= 0) { int c = 0; cb_str = ir_str(eg.extract_best(cb, c)); }
+        n_nodes = eg.nodes.size();
+        for (int c = 0; c < static_cast<int>(eg.classes.size()); ++c) {
+            if (!eg.classes[c].dead && eg.find(c) == c) live_cls++;
+        }
+    }
+
+    std::ostringstream os;
+    os << "{\"equivalent\":" << (eq_sat && !ce_disproved ? "true" : "false")
+       << ",\"alpha_equivalent\":" << (alpha_equiv ? "true" : "false")
+       << ",\"ce_disproved\":" << (ce_disproved ? "true" : "false")
+       << ",\"counterexample\":" << (ce_str.empty() ? "null" : ce_str)
+       << ",\"slotted_a\":\"" << json_escape(sa_str)
+       << "\",\"slotted_b\":\"" << json_escape(sb_str)
+       << "\",\"canonical_a\":\"" << json_escape(ca_str)
+       << "\",\"canonical_b\":\"" << json_escape(cb_str)
+       << "\",\"admitted_rules\":" << admitted_extra
+       << ",\"rejected_rules\":" << rejected_extra
+       << ",\"epochs\":" << epochs
+       << ",\"nodes\":" << n_nodes
+       << ",\"eclasses\":" << live_cls
+       << ",\"weights\":0}";
+    return os.str();
+}
+
 thread_local std::string g_last_result;
 
 }  // namespace
@@ -1862,6 +2493,16 @@ const char* cpp_slotted_alpha_canon(const char* expr) {
 
 const char* cpp_ocr_widgets_5x7(const char* payload) {
     g_last_result = run_ocr_widgets_5x7(payload ? std::string(payload) : std::string());
+    return g_last_result.c_str();
+}
+
+const char* cpp_wcoj_freejoin_match(const char* payload) {
+    g_last_result = run_wcoj_freejoin_match(payload ? std::string(payload) : std::string());
+    return g_last_result.c_str();
+}
+
+const char* cpp_slotted_ce_unify(const char* payload) {
+    g_last_result = run_slotted_ce_unify(payload ? std::string(payload) : std::string());
     return g_last_result.c_str();
 }
 

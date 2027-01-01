@@ -10165,6 +10165,46 @@ def generate_structural_ast_candidates(
                     if nt_c is not None:
                         _emit("ast_int_offset_step", (2.35 if alt_c == 1 else 2.05) + bonus, ln, nt_c)
 
+        # General percentage/rate scale normalization (`1 - pct` -> `1 - pct / 100`)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+            for side_attr in ("right", "left"):
+                side_node = getattr(node, side_attr)
+                if isinstance(side_node, ast.Name) and any(
+                    k in side_node.id.lower() for k in ("pct", "percent", "rate", "discount", "tax", "fee")
+                ):
+                    def _scale_100(n: ast.AST, sa: str = side_attr) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.BinOp)
+                        orig_nm = getattr(n, sa)
+                        setattr(
+                            n,
+                            sa,
+                            ast.BinOp(left=orig_nm, op=ast.Div(), right=ast.Constant(value=100)),
+                        )
+                        return n
+                    nt_sc = _clone_replace(nidx, _scale_100)
+                    if nt_sc is not None:
+                        _emit("ast_scale_div_100", 2.35 + bonus, ln, nt_sc)
+
+        # General non-negative return floor clamping (`return expr` -> `return max(0, expr)`)
+        if isinstance(node, ast.Return) and node.value is not None and not isinstance(node.value, ast.Constant):
+            _already_clamped = (
+                isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id in ("max", "min")
+            )
+            if not _already_clamped:
+                def _clamp_ret(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Return) and n.value is not None
+                    n.value = ast.Call(
+                        func=ast.Name(id="max", ctx=ast.Load()),
+                        args=[ast.Constant(value=0), n.value],
+                        keywords=[],
+                    )
+                    return n
+                nt_cl = _clone_replace(nidx, _clamp_ret)
+                if nt_cl is not None:
+                    _emit("ast_clamp_zero", 2.15 + bonus, ln, nt_cl)
+
         # General symmetric Python stdlib dual-method swaps (zero task-specific rules)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             _DUAL_METHODS: Dict[str, Tuple[str, ...]] = {
@@ -11975,6 +12015,14 @@ def is_overfit_whole_body_replacement(
     if len(new_tree.body) == 1 and isinstance(new_tree.body[0], ast.Return):
         rv = new_tree.body[0].value
         if isinstance(rv, ast.Constant) and orig_stmts >= 2 and num_examples < 8:
+            return True
+    # Reject dropping formal parameters that were actually used in `orig_func` (dead-parameter shortcut overfit)
+    if num_examples < 10:
+        param_names = {a.arg for a in orig_func.args.args if a.arg not in ("self", "cls")}
+        orig_reads = {n.id for n in ast.walk(orig_func) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        new_reads = {n.id for n in ast.walk(new_tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        used_params = param_names & orig_reads
+        if used_params and not used_params.issubset(new_reads):
             return True
     return False
 

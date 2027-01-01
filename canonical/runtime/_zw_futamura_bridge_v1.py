@@ -2211,6 +2211,7 @@ class UnifiedFutamuraAccelerationBridge:
             extract_balanced_io_examples,
             generate_kwarg_signature_candidates,
             generate_structural_ast_candidates,
+            is_overfit_whole_body_replacement,
             localize_package_ochiai,
             synthesize_structural_python_body,
         )
@@ -3927,6 +3928,8 @@ class UnifiedFutamuraAccelerationBridge:
                         extra_constants=extra_constants,
                     )
                     if not body:
+                        continue
+                    if is_overfit_whole_body_replacement(node, body, len(examples)):
                         continue
                     sig_line = lines[node.lineno - 1]
                     cand_lines = (
