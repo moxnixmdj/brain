@@ -325,8 +325,23 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
         result.update({"status": "solved" if ans is not None else "unsolved", "answer": ans, "solver": _math_src})
     elif kind in ("cli", "terminal", "tb4") or "stderr" in task:
         t_input = str(task.get("stderr") or task.get("error") or task.get("goal") or task.get("prompt") or "")
+        t_goal_tb = str(task.get("goal") or "")
         diag = self.diagnose_cli_error_v2(t_input)
         next_cmd = diag.get("repair") if isinstance(diag, dict) else None
+        if isinstance(diag, dict) and diag.get("kind") == "missing_python_module":
+            _tb_blob = f"{t_input}\n{t_goal_tb}".lower()
+            _script_py = next(
+                (tok.strip(",.;:'\"()\\") for tok in f"{t_input} {t_goal_tb}".split() if tok.strip(",.;:'\"()\\").endswith(".py")),
+                None,
+            )
+            if _script_py and ("repo root" in _tb_blob or "pythonpath" in _tb_blob or "/" in _script_py):
+                _pkg_hit = None
+                if "no module named" in _tb_blob:
+                    _after_nmn = t_input[t_input.lower().find("no module named") + 15 :].strip()
+                    _pkg_hit = _after_nmn.strip("'\" ").split()[0].split(".")[0] if _after_nmn else None
+                if ("repo root" in _tb_blob or "pythonpath" in _tb_blob) or (_pkg_hit and Path(_pkg_hit).is_dir()):
+                    diag = {"kind": "missing_pythonpath", "repair": f"PYTHONPATH=. python3 {_script_py}"}
+                    next_cmd = diag["repair"]
         # Tura-style command DAG compilation for chained terminal scripts/commands (cuts multi-step overhead)
         _tura_dag = None
         _raw_tb_cmd = str(task.get("command") or task.get("cmd") or "").strip()
@@ -468,7 +483,7 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                     pass
             if _repair_plan and diag is None:
                 diag = _repair_plan[0]
-            if _repair_plan:
+            if _repair_plan and (not next_cmd or len(_repair_plan) > 1):
                 _cmds_p = [str(p.get("repair")) for p in _repair_plan if p.get("repair")]
                 if _cmds_p:
                     next_cmd = " && ".join(_cmds_p)
@@ -3929,34 +3944,34 @@ def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
                     self._cl_crystallized_seen.clear()
                 self.jit_kb.jitrl_record_trajectory(kind, _cl_goal, _cl_route, 1.0)
                 result["continual_skill_crystallized"] = True
-            # EvoGraph scoped continual evolution + CODESKILL/Ruler compaction + Futamura specialization
-            try:
-                from canonical.runtime._zw_world_kb import EvoGraphSkillBank as _EGBank
-                if not hasattr(self, "evograph_bank") or self.evograph_bank is None:
-                    self.evograph_bank = _EGBank()
-                _eg_scope = str(task.get("scope") or task.get("repo_id") or repo_dir or kind)
-                _eg_body = str(result.get("code") or result.get("program") or result.get("answer") or _cl_route)[:320]
-                _eg_add = self.evograph_bank.add_skill_version(
-                    f"{kind}:{_cl_route}",
-                    _eg_body,
-                    scope=_eg_scope,
-                    error_trigger=str(task.get("stderr") or task.get("error") or ""),
-                    verified=True,
-                )
-                self.evograph_bank.record_and_specialize_workflow(_eg_scope, [kind, _cl_route])
-                if len(self.evograph_bank._nodes) % 8 == 0:
-                    result["evograph_compaction"] = self.evograph_bank.compact_skill_bank(scope=_eg_scope)
-                result["evograph_skill_id"] = _eg_add.get("version_id")
-            except Exception:
-                pass
-            _prog_txt = str(result.get("code") or result.get("program") or result.get("answer") or "")[:2048]
-            self._omega28_solve_buffer.append({
-                "domain": kind,
-                "intent": _cl_goal,
-                "steps": [_cl_route],
-                "program": _prog_txt,
-                "ok": True,
-            })
+                # EvoGraph scoped continual evolution + CODESKILL/Ruler compaction + Futamura specialization
+                try:
+                    from canonical.runtime._zw_world_kb import EvoGraphSkillBank as _EGBank
+                    if not hasattr(self, "evograph_bank") or self.evograph_bank is None:
+                        self.evograph_bank = _EGBank()
+                    _eg_scope = str(task.get("scope") or task.get("repo_id") or repo_dir or kind)
+                    _eg_body = str(result.get("code") or result.get("program") or result.get("answer") or _cl_route)[:320]
+                    _eg_add = self.evograph_bank.add_skill_version(
+                        f"{kind}:{_cl_route}",
+                        _eg_body,
+                        scope=_eg_scope,
+                        error_trigger=str(task.get("stderr") or task.get("error") or ""),
+                        verified=True,
+                    )
+                    self.evograph_bank.record_and_specialize_workflow(_eg_scope, [kind, _cl_route])
+                    if len(self.evograph_bank._nodes) % 8 == 0:
+                        result["evograph_compaction"] = self.evograph_bank.compact_skill_bank(scope=_eg_scope)
+                    result["evograph_skill_id"] = _eg_add.get("version_id")
+                except Exception:
+                    pass
+                _prog_txt = str(result.get("code") or result.get("program") or result.get("answer") or "")[:2048]
+                self._omega28_solve_buffer.append({
+                    "domain": kind,
+                    "intent": _cl_goal,
+                    "steps": [_cl_route],
+                    "program": _prog_txt,
+                    "ok": True,
+                })
             if len(self._omega28_solve_buffer) > 32:
                 self._omega28_solve_buffer = self._omega28_solve_buffer[-32:]
             if task.get("consolidate_skills") or task.get("consolidate_asts") or len(self._omega28_solve_buffer) >= 6:

@@ -14,6 +14,12 @@ def _bind_core_symbols(core_ns: Dict[str, Any]) -> None:
     globals()['UnifiedZeroWeightCoreV1'] = core_ns['UnifiedZeroWeightCoreV1']
     globals()['python_ast_to_raw_term'] = core_ns['python_ast_to_raw_term']
     globals()['to_cons_tree'] = core_ns['to_cons_tree']
+    from canonical.runtime._zw_estitch_legacy_v1 import (
+        babble_canonicalize_ast,
+        estitch_compress_hierarchical,
+    )
+    globals()['babble_canonicalize_ast'] = babble_canonicalize_ast
+    globals()['estitch_compress_hierarchical'] = estitch_compress_hierarchical
 
 def _core_mod():
     from canonical.runtime import unified_zero_weight_core_v1 as m

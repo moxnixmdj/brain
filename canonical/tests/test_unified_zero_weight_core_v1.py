@@ -807,6 +807,56 @@ def test_poly_systems_and_multihunk_anti_overfit() -> None:
     assert "/ 100" in pfiles.get("shop/pricing.py", "")
 
 
+def test_estitch_continual_samefile_2hunk_and_pythonpath() -> None:
+    """E-Stitch continual compression, same-file 2-hunk parser repair, PYTHONPATH CLI, & WCOJ Popper ILP."""
+    import glob
+    from canonical.runtime.babble_popper_kernel_v1 import PopperFailureILP
+
+    core = UnifiedZeroWeightCoreV1()
+    est = core.compress_and_learn_from_repo(sorted(glob.glob("canonical/runtime/*.py"))[:8], max_functions=40)
+    assert est.get("roundtrip_verified") is True and est.get("node_compression_ratio", 0) > 1.2
+
+    r_kv = core.solve_universal({
+        "kind": "swe",
+        "goal": "Fix parse_kv to strip quotes/whitespace and skip comments and empty lines.",
+        "files": {
+            "cfg.py": (
+                "def parse_kv(text):\n"
+                "    out = {}\n"
+                "    for line in text.splitlines():\n"
+                "        k, v = line.split(\"=\")\n"
+                "        out[k] = v\n"
+                "    return out\n"
+            )
+        },
+        "tests": [
+            "from cfg import parse_kv\n"
+            "assert parse_kv(\"# cmt\\n  a = 1 \\n\\nb = \\\"hi\\\"\\n\") == {\"a\": \"1\", \"b\": \"hi\"}\n"
+        ],
+    })
+    assert r_kv["status"] == "solved" and r_kv["repaired"] is True
+
+    r_tp = core.solve_universal({
+        "kind": "terminal",
+        "stderr": "Traceback (most recent call last):\n  File \"scripts/run.py\", line 2, in <module>\n    from mypkg.core import main\nModuleNotFoundError: No module named 'mypkg'",
+        "goal": "run scripts/run.py cleanly when mypkg is in repo root",
+    })
+    assert r_tp.get("next_command") == "PYTHONPATH=. python3 scripts/run.py"
+
+    ilp_res = PopperFailureILP.learn_rule(
+        pos=[("a", "c"), ("d", "f")],
+        neg=[("a", "b"), ("d", "e")],
+        bk={
+            "edge": [("a", "b"), ("b", "c"), ("d", "e"), ("e", "f")]
+            + [(f"n{i}", f"m{i}") for i in range(25)]
+        },
+        max_body=2,
+        max_vars=3,
+    )
+    assert ilp_res is not None and ilp_res["solved"] is True and ilp_res["neg_covered"] == 0
+
+
+
 
 
 

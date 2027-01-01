@@ -544,6 +544,53 @@ class PopperFailureILP:
             bset = set(body)
             return any(set(p).issubset(bset) for p in pruned_too_specific)
 
+        # Pre-serialize positive relational BK facts once for C++17 WCOJ FreeJoin on multi-atom clauses
+        _bk_total_facts = sum(len(s) for s in bk_sets.values())
+        _wcoj_facts: Optional[List[str]] = None
+        if _bk_total_facts >= 24:
+            _wf: List[str] = []
+            for _kp, _ks in bk_sets.items():
+                if not _kp.isidentifier():
+                    continue
+                for _kr in _ks:
+                    _sargs = [str(x) for x in _kr]
+                    if all(sa and "," not in sa and "(" not in sa and ")" not in sa and not sa.startswith("?") for sa in _sargs):
+                        _wf.append(f"{_kp}({', '.join(_sargs)})")
+            if _wf:
+                _wcoj_facts = _wf
+
+        def _wcoj_eval_clause(body_c: Tuple[ILPLiteral, ...]) -> Optional[Tuple[int, int]]:
+            if _wcoj_facts is None or len(body_c) < 2 or any(l.negated for l in body_c):
+                return None
+            _qatoms: List[str] = []
+            for _lit in body_c:
+                if not _lit.pred.isidentifier():
+                    return None
+                _qargs: List[str] = []
+                for _a in _lit.args:
+                    if isinstance(_a, tuple) and _a[0] == "const":
+                        _ca = str(_a[1])
+                        if not _ca or "," in _ca or "(" in _ca or ")" in _ca or _ca.startswith("?"):
+                            return None
+                        _qargs.append(_ca)
+                    elif isinstance(_a, str) and _a.startswith("V"):
+                        _qargs.append(f"?{_a}")
+                    else:
+                        return None
+                _qatoms.append(f"{_lit.pred}({', '.join(_qargs)})")
+            _wres = BabbleEGraphLibrary.match_relational_wcoj(_wcoj_facts, _qatoms)
+            if not isinstance(_wres, dict):
+                return None
+            _head_keys = [f"?{ha}" for ha in head_args]
+            _matched_heads = {
+                tuple(m.get(hk) for hk in _head_keys)
+                for m in (_wres.get("matches") or ())
+                if isinstance(m, dict)
+            }
+            _pcov = sum(1 for e in pos if tuple(str(x) for x in e) in _matched_heads)
+            _ncov = sum(1 for e in neg if tuple(str(x) for x in e) in _matched_heads)
+            return (_pcov, _ncov)
+
         frontier: List[Tuple[ILPLiteral, ...]] = [()]
         for depth in range(1, max_body + 1):
             next_frontier: List[Tuple[ILPLiteral, ...]] = []
@@ -557,12 +604,19 @@ class PopperFailureILP:
                     cand = prefix + (lit,)
                     if _is_specialization_of_pruned(cand):
                         continue
-                    pos_cov = sum(1 for e in pos if cls._eval_clause(cand, head_args, e, bk_sets, domain_vals))
+                    _wc = _wcoj_eval_clause(cand)
+                    if _wc is not None:
+                        pos_cov, neg_cov = _wc
+                    else:
+                        pos_cov = sum(1 for e in pos if cls._eval_clause(cand, head_args, e, bk_sets, domain_vals))
+                        if pos_cov < len(pos):
+                            pruned_too_specific.append(cand)
+                            continue
+                        neg_cov = sum(1 for e in neg if cls._eval_clause(cand, head_args, e, bk_sets, domain_vals))
                     if pos_cov < len(pos):
                         # Failure = too_specific -> prune all further specializations!
                         pruned_too_specific.append(cand)
                         continue
-                    neg_cov = sum(1 for e in neg if cls._eval_clause(cand, head_args, e, bk_sets, domain_vals))
                     if neg_cov == 0:
                         return {
                             "solved": True,

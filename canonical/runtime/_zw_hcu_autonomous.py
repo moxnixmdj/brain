@@ -486,6 +486,9 @@ class _ConsistentRGBMapper:
         return [[self.token_for_rgb(px) for px in row] for row in frame]
 
 
+_RGBPaletteQuantizer = _ConsistentRGBMapper
+
+
 def _bfs_ego_to_cell(
     grid: Sequence[Sequence[str]],
     ego_pos: Tuple[int, int],

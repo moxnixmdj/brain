@@ -3642,6 +3642,58 @@ class UnifiedFutamuraAccelerationBridge:
                             (root / _fn_b).write_text(files[_fn_b], encoding="utf-8")
                         (root / _fn_a).write_text(files[_fn_a], encoding="utf-8")
 
+            # Stage 2-samefile-pair: Simultaneous 2-hunk composition within top localized file
+            if stage1_cands_by_file:
+                _t_sf0 = time.perf_counter()
+                for _fn_sf in [fn for fn in file_order if fn in stage1_cands_by_file and stage1_cands_by_file[fn]][:2]:
+                    if (time.perf_counter() - _t_sf0) > 0.6:
+                        break
+                    for _op1_sf, _ln1_sf, _src1_sf in stage1_cands_by_file[_fn_sf][:12]:
+                        if (time.perf_counter() - _t_sf0) > 0.8:
+                            break
+                        _sf_faults = sorted({
+                            _ln + _d
+                            for _ln in faults_by_file.get(_fn_sf, [])[:6]
+                            for _d in (0, 1, 2, 3)
+                            if _ln + _d >= 1
+                        })
+                        _cands2_sf = generate_structural_ast_candidates(
+                            _src1_sf,
+                            _sf_faults,
+                            donor_prior=prior,
+                            max_candidates=32,
+                            scope_source=_src1_sf,
+                            test_literals=_test_lits,
+                            issue_text=_rattle_issue_blob,
+                        )
+                        for _op2_sf, _, _ln2_sf, _src2_sf in _cands2_sf:
+                            if _op2_sf == _op1_sf:
+                                continue
+                            if not _openrattle_verify_candidate(_src1_sf, _src2_sf):
+                                continue
+                            tried += 1
+                            (root / _fn_sf).write_text(_src2_sf, encoding="utf-8")
+                            ok, _, target_ok = _run_suite(root)
+                            if target_ok and not ok:
+                                neighbor_rejected += 1
+                            if ok:
+                                _mode_sf = f"samefile_2hunk:{_op1_sf}+{_op2_sf}"
+                                _cem_record(_mode_sf, (_fn_sf,), _src2_sf)
+                                _admit_verified_swe_skill(files[_fn_sf], _src2_sf, _mode_sf, _ln1_sf)
+                                return {
+                                    "status": "repaired",
+                                    "patched_file": _fn_sf,
+                                    "patched_files": {_fn_sf: _src2_sf},
+                                    "fault_line": _ln1_sf,
+                                    "repair_mode": _mode_sf,
+                                    "candidates_tried": tried,
+                                    "neighbor_rejected": neighbor_rejected,
+                                    "localized_sites": len(loc.get("ranked_sites", ())),
+                                    "patched_source": _src2_sf,
+                                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                                }
+                    (root / _fn_sf).write_text(files[_fn_sf], encoding="utf-8")
+
             # Stage 2a-mea: MEA 2-opt multi-bug cascade over atomic test bitmasks
             if len(_atomic_tests) >= 2 and mf_partial_masks:
                 _all_mea_mask = (1 << len(_atomic_tests)) - 1

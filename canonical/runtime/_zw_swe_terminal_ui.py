@@ -10205,6 +10205,108 @@ def generate_structural_ast_candidates(
                 if nt_cl is not None:
                     _emit("ast_clamp_zero", 2.15 + bonus, ln, nt_cl)
 
+        # General line-parser loop normalization (`for line in ...:` -> strip & skip empty/comment lines)
+        if (
+            isinstance(node, ast.For)
+            and isinstance(node.target, ast.Name)
+            and node.body
+            and any(
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr in ("split", "partition", "startswith", "strip")
+                for sub in ast.walk(node)
+            )
+        ):
+            _lv = node.target.id
+            _already_guarded = any(
+                isinstance(st, ast.If)
+                and any(isinstance(c, ast.Continue) for c in ast.walk(st))
+                for st in node.body[:2]
+            )
+            if not _already_guarded:
+                def _add_loop_strip_skip(n: ast.AST, lv: str = _lv) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.For)
+                    s_assign = ast.Assign(
+                        targets=[ast.Name(id=lv, ctx=ast.Store())],
+                        value=ast.Call(
+                            func=ast.Attribute(value=ast.Name(id=lv, ctx=ast.Load()), attr="strip", ctx=ast.Load()),
+                            args=[],
+                            keywords=[],
+                        ),
+                    )
+                    s_guard = ast.If(
+                        test=ast.BoolOp(
+                            op=ast.Or(),
+                            values=[
+                                ast.UnaryOp(op=ast.Not(), operand=ast.Name(id=lv, ctx=ast.Load())),
+                                ast.Call(
+                                    func=ast.Attribute(value=ast.Name(id=lv, ctx=ast.Load()), attr="startswith", ctx=ast.Load()),
+                                    args=[ast.Constant(value="#")],
+                                    keywords=[],
+                                ),
+                            ],
+                        ),
+                        body=[ast.Continue()],
+                        orelse=[],
+                    )
+                    n.body = [s_assign, s_guard, *n.body]
+                    return n
+                nt_ls = _clone_replace(nidx, _add_loop_strip_skip)
+                if nt_ls is not None:
+                    _emit("ast_loop_strip_skip_comment", 2.4 + bonus, ln, nt_ls)
+
+        # General 1-arg `x.split(sep)` -> `x.split(sep, 1)` (safe maxsplit=1 for KV/header parsing)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "split"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            def _split_one(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Call)
+                n.args = [*n.args, ast.Constant(value=1)]
+                return n
+            nt_sp1 = _clone_replace(nidx, _split_one)
+            if nt_sp1 is not None:
+                _emit("ast_split_maxsplit_1", 2.25 + bonus, ln, nt_sp1)
+
+        # General dict KV normalization (`d[k] = v` -> `d[k.strip()] = v.strip().strip("\"'")`)
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Subscript)
+            and isinstance(node.targets[0].slice, ast.Name)
+            and isinstance(node.value, ast.Name)
+        ):
+            def _strip_kv_store(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
+                assert isinstance(n.targets[0].slice, ast.Name) and isinstance(n.value, ast.Name)
+                k_nm = n.targets[0].slice.id
+                v_nm = n.value.id
+                n.targets[0].slice = ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=k_nm, ctx=ast.Load()), attr="strip", ctx=ast.Load()),
+                    args=[],
+                    keywords=[],
+                )
+                n.value = ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Call(
+                            func=ast.Attribute(value=ast.Name(id=v_nm, ctx=ast.Load()), attr="strip", ctx=ast.Load()),
+                            args=[],
+                            keywords=[],
+                        ),
+                        attr="strip",
+                        ctx=ast.Load(),
+                    ),
+                    args=[ast.Constant(value="\"'")],
+                    keywords=[],
+                )
+                return n
+            nt_kv = _clone_replace(nidx, _strip_kv_store)
+            if nt_kv is not None:
+                _emit("ast_strip_kv_quotes", 2.3 + bonus, ln, nt_kv)
+
         # General symmetric Python stdlib dual-method swaps (zero task-specific rules)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             _DUAL_METHODS: Dict[str, Tuple[str, ...]] = {

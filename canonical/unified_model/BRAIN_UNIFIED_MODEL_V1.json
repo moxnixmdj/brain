@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "04a2ea96f130b15dee3f3ed6d3c20676baa2dac597177c2a2d94bf720b979ebd"
+  "value": "e4d569c7d559906fd25eb87b20e5a65b77e35b68cf6567b49a904d04214a75ab"
  },
  "engines": [
   {
@@ -86014,7 +86014,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_continual_methods_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "6f58220cccbe93a7f15f900725c97238fb344f8e427de8fcc058cff7a02018da",
+   "sha256": "32f02f2dec82a6bca1edf9a0624c2e4881827ea94db795caffc09bd6ef867844",
    "summary": "Extracted continual/ARC-3/NL/SWE methods for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "continual",
@@ -86035,7 +86035,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_futamura_bridge_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "213bd628cf5c055acbb3f877f05110d052059c72d5a9ec7df18ad04e9d400646",
+   "sha256": "df4164404f8d8673ccac0c349578778ad03b2dce1b9f8d486d8e213572eca0d9",
    "summary": "Extracted `UnifiedFutamuraAccelerationBridge` for `unified_zero_weight_core_v1`.",
    "triggers": [
     "futamura",
@@ -86077,7 +86077,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "e381f70f00e3ee6cec14c4e03ba63031aeaf9a3de781ca586e40854a46dc2251",
+   "sha256": "c24a3d28aa19598dad3e5846626f11d1c443e9d1cd4c2398ac199b6d83ce154d",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -176775,7 +176775,7 @@
   "included_source_count": 2853,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "fb578264853ac905aa07bdc99ad96c886b14885078d746572f9896569c3d6c71"
+  "source_tree_digest": "338fb4211f3c1d2a7c3830655504468c2919d587a5dc3cd9e3686a0f58bd89cc"
  },
  "research_index": [
   {
@@ -357942,7 +357942,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_attached_organs_v1.py",
-   "sha256": "2aa98dd755341c17e60ce492cc5bb7951db0652203396cd854fbfa25ac92af0d",
+   "sha256": "494202193de759ff509dcea6ec6549355f340397b5ef4e2553f92946ed8605ea",
    "summary": "Extracted Iteration-3..7 organ attachers for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 12,
    "symbols": [
@@ -357991,7 +357991,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_attached_organs_v2.py",
-   "sha256": "e25bb7a18dfc2d8445a5120b045cbc8fc71d35f3e90c2d24e6030a49203fd29b",
+   "sha256": "d20ae354160b082e9f300b6df81cd0af8f1639e595feb79dea1b34a8072a14d3",
    "summary": "Extracted Phase-9B & dormant-capability organ attachers for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 7,
    "symbols": [
@@ -358087,7 +358087,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_continual_methods_v1.py",
-   "sha256": "6f58220cccbe93a7f15f900725c97238fb344f8e427de8fcc058cff7a02018da",
+   "sha256": "32f02f2dec82a6bca1edf9a0624c2e4881827ea94db795caffc09bd6ef867844",
    "summary": "Extracted continual/ARC-3/NL/SWE methods for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 12,
    "symbols": [
@@ -358133,7 +358133,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/_zw_core_models_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 2,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_core_models_v1.py",
    "sha256": "6fca771ae05f899c32fea489a9392266c935c40139be258ee36e07cc5dea1e65",
@@ -358304,7 +358304,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/_zw_estitch_legacy_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 3,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_estitch_legacy_v1.py",
    "sha256": "fe1c4dfac376b63ef2c0bcdd12f2fb6379d5f7a33141d1500b2dfff219df75ee",
@@ -358454,7 +358454,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_futamura_bridge_v1.py",
-   "sha256": "213bd628cf5c055acbb3f877f05110d052059c72d5a9ec7df18ad04e9d400646",
+   "sha256": "df4164404f8d8673ccac0c349578778ad03b2dce1b9f8d486d8e213572eca0d9",
    "summary": "Extracted `UnifiedFutamuraAccelerationBridge` for `unified_zero_weight_core_v1`.",
    "symbol_count": 4,
    "symbols": [
@@ -358484,7 +358484,7 @@
    "imported_by_count": 10,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_hcu_autonomous.py",
-   "sha256": "842dcd2601d547f1dc51e5dfa18b9bb13cd07a76fa380eafe11fe81d68780f98",
+   "sha256": "f996d34027dc340afe1675b4c6003de401e4107745f3b2c00eafaaa7edb1d524",
    "summary": "Zero-weight HCU 3-Channel Computer-Use Router, Live Terminal Prober & OPINE-World Controller.",
    "symbol_count": 19,
    "symbols": [
@@ -358879,7 +358879,7 @@
    "imported_by_count": 45,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "e381f70f00e3ee6cec14c4e03ba63031aeaf9a3de781ca586e40854a46dc2251",
+   "sha256": "c24a3d28aa19598dad3e5846626f11d1c443e9d1cd4c2398ac199b6d83ce154d",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 173,
    "symbols": [
@@ -359032,7 +359032,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_universal_solve_v1.py",
-   "sha256": "66a50cddf468ec55b7a74019e99d48968594cde60f5e5322df03d27cae26a521",
+   "sha256": "20174a60651105b8887eb098baff2f8478a6fc087c163407cec663271d1adea2",
    "summary": "Extracted `solve_universal` implementation for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 4,
    "symbols": [
@@ -363867,7 +363867,7 @@
    "imported_by_count": 6,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/babble_popper_kernel_v1.py",
-   "sha256": "3d9b7543be68d78f7d5843c563b449430166bbba83ccfdb7d5d9679d19714a04",
+   "sha256": "f6bae0e3095b96a4b27e87058f8dcbea107c1c8fc5c9a3ea159709d643cfd700",
    "summary": "Zero-Weight Instant-Learning & Graph-Prior Kernel (`babble_popper_kernel_v1`).",
    "symbol_count": 12,
    "symbols": [

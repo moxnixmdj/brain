@@ -697,6 +697,7 @@ def reason_english(
     Pass `open_world=True` or `three_valued=True` for strict Kleene 3-valued semantics
     (`True`/`False`/`None=UNKNOWN`) without closed-domain sibling discrimination.
     """
+    from canonical.runtime._zw_core_models_v1 import FirstOrderAGMMemory
     mem = FirstOrderAGMMemory()
     if context and context.strip():
         self.ccg.ingest_paragraph(context, mem)
@@ -1079,6 +1080,7 @@ def wake_sleep_compile_repo_skills(
         cold_cands = warm_cands = 0
         cold_ms = warm_ms = 0.0
         stage0_hits = 0
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
         for hsrc, htests in heldout_mutants:
             # Fresh truly-cold core per held-out mutant (zero cross-mutant warm leak!)
             cold_core = UnifiedZeroWeightCoreV1()
