@@ -1493,7 +1493,7 @@ def derive(goal: str, entry: Mapping[str, Any], root: pathlib.Path) -> dict[str,
             else:
                 scope = stated
         elif not directories:
-            if subjects and stated_git_operations(goal) == ("commit",):
+            if subjects and stated_git_operations(goal) == ("commit",) and not _REPOSITORY_CONTEXT.search(str(goal or "")):
                 # File-scoped commits are not whole-parent commit authority.
                 scope = subjects[0]
             elif len(subjects) == 1:

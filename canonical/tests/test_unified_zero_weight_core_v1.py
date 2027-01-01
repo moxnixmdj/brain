@@ -755,6 +755,109 @@ def test_unified_core_solve_universal_pipeline() -> None:
     assert r5["status"] == "routed" and r5["routed"] is not None
 
 
+def test_wcoj_freejoin_and_slotted_ce_unification() -> None:
+    """C++17 AGM-ordered WCOJ FreeJoin & PLDI-2025 Slotted CE-Unify reject bogus rules."""
+    from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary
+
+    facts = [f"edge(u{i}, v{i})" for i in range(120)] + [
+        "edge(a, b)", "edge(b, c)", "edge(a, c)",
+    ]
+    wres = BabbleEGraphLibrary.match_relational_wcoj(
+        facts, ["edge(?x, ?y)", "edge(?y, ?z)", "edge(?x, ?z)"]
+    )
+    assert wres is not None and wres["match_count"] == 1
+    assert wres["matches"][0] == {"?x": "a", "?y": "b", "?z": "c"}
+
+    r_eq = BabbleEGraphLibrary.check_equiv_slotted_ce(
+        "Lambda(Args(x), add(x, 0))", "Lambda(Args(y), add(0, y))"
+    )
+    assert r_eq is not None and r_eq["equivalent"] is True and r_eq["ce_disproved"] is False
+
+    r_ce = BabbleEGraphLibrary.check_equiv_slotted_ce(
+        "add(x, 1)", "add(x, 2)", rules=["add(?a, 1) => add(?a, 2)"]
+    )
+    assert r_ce is not None and r_ce["equivalent"] is False
+    assert r_ce["ce_disproved"] is True and r_ce["rejected_rules"] == 1
+
+
+def test_poly_systems_and_multihunk_anti_overfit() -> None:
+    """Exact Q Gröbner/linear prose systems and genuine 2-file SWE co-repair (no dead-param shortcut)."""
+    core = UnifiedZeroWeightCoreV1()
+    rm1 = core.solve_universal({"kind": "math", "text": "Solve x + y = 10 and x * y = 21 for integer x <= y."})
+    assert rm1["status"] == "solved" and rm1["answer"] == {"x": 3, "y": 7}
+
+    rm2 = core.solve_universal({"kind": "math", "text": "2x + 3y = 12, x - y = 1. Find x and y."})
+    assert rm2["status"] == "solved" and rm2["answer"] == {"x": 3, "y": 2}
+
+    rsw = core.solve_universal({
+        "kind": "swe",
+        "goal": "Fix discount calculation and cap minimum total at 0 across cart and pricing.",
+        "files": {
+            "shop/__init__.py": "",
+            "shop/pricing.py": "def apply_discount(price, pct):\n    return price * (1 - pct)\n",
+            "shop/cart.py": "from .pricing import apply_discount\ndef checkout(items, pct):\n    raw = sum(items)\n    return apply_discount(raw, pct)\n",
+        },
+        "tests": [
+            "from shop.cart import checkout\nassert checkout([50, 50], 20) == 80\nassert checkout([50, 50], 120) == 0"
+        ],
+    })
+    assert rsw["status"] == "solved" and rsw["repaired"] is True
+    pfiles = rsw.get("patched_files") or rsw.get("files") or {}
+    assert "apply_discount" in pfiles.get("shop/cart.py", "")
+    assert "/ 100" in pfiles.get("shop/pricing.py", "")
+
+
+def test_estitch_continual_samefile_2hunk_and_pythonpath() -> None:
+    """E-Stitch continual compression, same-file 2-hunk parser repair, PYTHONPATH CLI, & WCOJ Popper ILP."""
+    import glob
+    from canonical.runtime.babble_popper_kernel_v1 import PopperFailureILP
+
+    core = UnifiedZeroWeightCoreV1()
+    est = core.compress_and_learn_from_repo(sorted(glob.glob("canonical/runtime/*.py"))[:8], max_functions=40)
+    assert est.get("roundtrip_verified") is True and est.get("node_compression_ratio", 0) > 1.2
+
+    r_kv = core.solve_universal({
+        "kind": "swe",
+        "goal": "Fix parse_kv to strip quotes/whitespace and skip comments and empty lines.",
+        "files": {
+            "cfg.py": (
+                "def parse_kv(text):\n"
+                "    out = {}\n"
+                "    for line in text.splitlines():\n"
+                "        k, v = line.split(\"=\")\n"
+                "        out[k] = v\n"
+                "    return out\n"
+            )
+        },
+        "tests": [
+            "from cfg import parse_kv\n"
+            "assert parse_kv(\"# cmt\\n  a = 1 \\n\\nb = \\\"hi\\\"\\n\") == {\"a\": \"1\", \"b\": \"hi\"}\n"
+        ],
+    })
+    assert r_kv["status"] == "solved" and r_kv["repaired"] is True
+
+    r_tp = core.solve_universal({
+        "kind": "terminal",
+        "stderr": "Traceback (most recent call last):\n  File \"scripts/run.py\", line 2, in <module>\n    from mypkg.core import main\nModuleNotFoundError: No module named 'mypkg'",
+        "goal": "run scripts/run.py cleanly when mypkg is in repo root",
+    })
+    assert r_tp.get("next_command") == "PYTHONPATH=. python3 scripts/run.py"
+
+    ilp_res = PopperFailureILP.learn_rule(
+        pos=[("a", "c"), ("d", "f")],
+        neg=[("a", "b"), ("d", "e")],
+        bk={
+            "edge": [("a", "b"), ("b", "c"), ("d", "e"), ("e", "f")]
+            + [(f"n{i}", f"m{i}") for i in range(25)]
+        },
+        max_body=2,
+        max_vars=3,
+    )
+    assert ilp_res is not None and ilp_res["solved"] is True and ilp_res["neg_covered"] == 0
+
+
+
+
 
 
 

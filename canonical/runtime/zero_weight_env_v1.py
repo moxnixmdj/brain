@@ -1429,6 +1429,20 @@ class OpineActiveWorldModel:
         self.visited_states: Set[Tuple[int, int, Tuple[Tuple[str, bool], ...]]] = set()
         self.tried_interactions: Set[Tuple[int, int, str, Tuple[Tuple[str, bool], ...]]] = set()
         self.latent_splits: int = 0
+        self._cwm: Optional["CounterexamplePatchableCodeWorldModel"] = None
+        self.cwm_recompiles: int = 0
+        self.cwm_contradictions: int = 0
+        # FalsifiedGoalLedger (arc3-cpsa-agent): latch non-winning non-bg colors/hypotheses to prevent goal hallucination
+        self.falsified_goal_colors: Set[Tuple[int, int, int]] = set()
+        self.falsified_goal_hypotheses: Set[Tuple[Tuple[int, int, int], Tuple[Tuple[str, bool], ...]]] = set()
+        # GameInvariantStore (arc3-cpsa-agent): cross-episode verified [checked] mechanics & avatar/action invariants
+        self.invariant_store: Dict[str, Any] = {
+            "agent_color": None,
+            "win_colors": [],
+            "latent_flag_colors": [],
+            "action_vecs": {},
+            "checked_laws": [],
+        }
         # Boundary-free online RGB prototype clusterer (immune to jitter straddling fixed grid edges!)
         self._color_protos: List[Tuple[int, int, int]] = []
         self._color_cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
@@ -1486,9 +1500,40 @@ class OpineActiveWorldModel:
         return tuple(flags)
 
     def reset_episode(self) -> None:
+        self.consolidate_invariants()
         self.visited_colors.clear()
         self.visited_states.clear()
         self.tried_interactions.clear()
+
+    def consolidate_invariants(self) -> Dict[str, Any]:
+        """Zero-cost consolidation turn (GameInvariantStore): persist verified deterministic laws across episodes."""
+        checked = [l for l in self.induce_algebraic_transition_laws() if l.get("deterministic") and l.get("support", 0) >= 1]
+        self.invariant_store = {
+            "agent_color": self.agent_color,
+            "win_colors": sorted(self.win_colors),
+            "latent_flag_colors": list(self.latent_flag_colors),
+            "action_vecs": {k: dict(v) for k, v in self.action_vecs.items() if v},
+            "checked_laws": checked[:64],
+        }
+        return dict(self.invariant_store)
+
+    def export_invariant_store(self) -> Dict[str, Any]:
+        return self.consolidate_invariants()
+
+    def import_invariant_store(self, store: Mapping[str, Any]) -> None:
+        if store.get("agent_color") is not None:
+            self.agent_color = tuple(int(x) for x in store["agent_color"])
+        for wc in store.get("win_colors") or ():
+            self.win_colors.add(tuple(int(x) for x in wc))
+        for lc in store.get("latent_flag_colors") or ():
+            tc = tuple(int(x) for x in lc)
+            if tc not in self.latent_flag_colors:
+                self.latent_flag_colors.append(tc)
+        for act, vecs in (store.get("action_vecs") or {}).items():
+            for d_k, cnt in vecs.items():
+                if isinstance(d_k, (tuple, list)) and len(d_k) == 2:
+                    self.action_vecs[str(act)][(int(d_k[0]), int(d_k[1]))] += int(cnt)
+        self.invariant_store = dict(store)
 
     def ontology_error_eta(self, target_color: Tuple[int, int, int], latent: Tuple[Tuple[str, bool], ...], action: str, pos: Tuple[int, int]) -> float:
         """OPINE-World Bayesian ontology error: `eta = 1 - (1 - U_type)(1 - U_row)`."""
@@ -1672,6 +1717,10 @@ class OpineActiveWorldModel:
         won = bool(reward > 0 or (done and reward >= 0 and moved))
         if won and t_col != (-1, -1, -1) and t_col != self.bg_color:
             self.win_colors.add(t_col)
+            self.falsified_goal_colors.discard(t_col)
+        elif moved and t_col != (-1, -1, -1) and t_col != self.bg_color and t_col != self.agent_color and t_col not in self.win_colors:
+            self.falsified_goal_colors.add(t_col)
+            self.falsified_goal_hypotheses.add((t_col, latent))
         if moved and t_col != self.bg_color and t_col != self.agent_color:
             self.visited_colors.add(t_col)
 
@@ -1703,9 +1752,15 @@ class OpineActiveWorldModel:
             })
 
         split_happened = False
+        cwm_contradicted = False
+        if self._cwm is not None and (t_col, action) in self._cwm.rules:
+            cwm_pred = self._cwm.predict(t_col, action, visited_before)
+            if cwm_pred != outcome:
+                cwm_contradicted = True
+                self.cwm_contradictions += 1
         st = self.type_rules[(t_col, latent, action)]
+        has_conflict = len(st.outcomes) > 1
         if self.enable_lstar:
-            has_conflict = len(st.outcomes) > 1
             if not has_conflict:
                 seen_mv = {
                     mv for (tc, lat_k, _a), st2 in self.type_rules.items()
@@ -1716,18 +1771,46 @@ class OpineActiveWorldModel:
             if has_conflict:
                 split_happened = self._try_lstar_latent_split(t_col, action)
 
+        # Online CounterexamplePatchableCodeWorldModel recompilation on split, conflict, or CWM contradiction
+        if split_happened or has_conflict or cwm_contradicted or (self._cwm is None and len(self.history) >= 3):
+            self._cwm = self.induce_code_world_model()
+            self.cwm_recompiles += 1
+            for dcol in self._cwm.distinction_colors:
+                if dcol not in self.latent_flag_colors:
+                    self.latent_flag_colors.append(dcol)
+
         eta = self.ontology_error_eta(t_col, self._current_latent(q0, visited_before), action, p0)
-        return {"eta": eta, "split": split_happened, "agent_found": True, "moved": moved, "won": won}
+        return {
+            "eta": eta,
+            "split": split_happened,
+            "cwm_contradicted": cwm_contradicted,
+            "cwm_recompiles": self.cwm_recompiles,
+            "agent_found": True,
+            "moved": moved,
+            "won": won,
+        }
 
     def _inferred_vec(self, action: str) -> Optional[Tuple[int, int]]:
         if self.action_vecs[action]:
             return self.action_vecs[action].most_common(1)[0][0]
         return {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}.get(action.lower())
 
-    def _predict_passable(self, t_col: Tuple[int, int, int], latent: Tuple[Tuple[str, bool], ...], action: str) -> Tuple[bool, bool, float]:
+    def _predict_passable(
+        self,
+        t_col: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+        visited_set: Optional[Set[Tuple[int, int, int]]] = None,
+    ) -> Tuple[bool, bool, float]:
         """Return `(optimistically_passable, known_win, uncertainty_eta)`."""
         if t_col == (-1, -1, -1):
             return False, False, 0.0
+        # Consult online CounterexamplePatchableCodeWorldModel first when it holds a refined distinction guard
+        if self._cwm is not None and visited_set is not None and (t_col, action) in self._cwm.rules and self._cwm.distinction_colors:
+            c_mv, _cdr, _cdc, c_wn = self._cwm.predict(t_col, action, visited_set)
+            st_c = self.type_rules.get((t_col, latent, action))
+            eta_c = st_c.surprise_prob() if (st_c is not None and st_c.total > 0) else 0.15
+            return bool(c_mv), bool(c_wn or t_col in self.win_colors), eta_c
         st = self.type_rules.get((t_col, latent, action))
         if st is None or st.total == 0:
             # Check same color across other movement actions (isotropic tile generalization!)
@@ -1749,6 +1832,40 @@ class OpineActiveWorldModel:
             return True, (t_col in self.win_colors), 0.75
         (mv, _, _, wn), _ = st.modal()
         return bool(mv), bool(wn or t_col in self.win_colors), st.surprise_prob()
+
+    def classify_v4(
+        self,
+        t_col: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+        visited_set: Optional[Set[Tuple[int, int, int]]] = None,
+    ) -> str:
+        """Four-valued V4 semantic transition judgment (arc3-cpsa-agent): FOLLOW / OMIT / UNDECIDED / NULL."""
+        if t_col == (-1, -1, -1):
+            return "OMIT"
+        st = self.type_rules.get((t_col, latent, action))
+        if st is None or st.total == 0:
+            if self._cwm is not None and visited_set is not None and (t_col, action) in self._cwm.rules and self._cwm.distinction_colors:
+                c_mv, _cdr, _cdc, _cwn = self._cwm.predict(t_col, action, visited_set)
+                return "FOLLOW" if c_mv else "OMIT"
+            return "NULL"
+        if len(st.outcomes) > 1:
+            return "UNDECIDED"
+        (mv, _dr, _dc, _wn), _cnt = st.modal()
+        return "FOLLOW" if mv else "OMIT"
+
+    def falsified_goal_ledger(self) -> Dict[str, Any]:
+        """Return snapshot of falsified non-winning goal hypotheses + V4 rule distribution."""
+        v4_counts: Dict[str, int] = {"FOLLOW": 0, "OMIT": 0, "UNDECIDED": 0, "NULL": 0}
+        for (tc, lat, act) in self.type_rules:
+            v4_counts[self.classify_v4(tc, lat, act)] += 1
+        return {
+            "falsified_colors": sorted(self.falsified_goal_colors),
+            "falsified_hypotheses_count": len(self.falsified_goal_hypotheses),
+            "win_colors": sorted(self.win_colors),
+            "v4_counts": v4_counts,
+            "weights": 0,
+        }
 
     def choose_action(self, frame: Sequence[Sequence[Any]], max_plan_nodes: int = 1200) -> str:
         """Simulate-before-move A* planner inside the learned factored emulator.
@@ -1809,7 +1926,7 @@ class OpineActiveWorldModel:
                     continue
                 t_col = qgrid[nr][nc]
                 fa = a if first_a is None else first_a
-                passable, is_win, eta = self._predict_passable(t_col, lat, a)
+                passable, is_win, eta = self._predict_passable(t_col, lat, a, visited_set=set(vc))
 
                 # Tier 0: confirmed winning tile!
                 if is_win:
@@ -1824,7 +1941,8 @@ class OpineActiveWorldModel:
                         (t_col, lat, a2) in self.type_rules and self.type_rules[(t_col, lat, a2)].total > 0
                         for a2 in self.actions
                     )
-                    if not ever_tested:
+                    is_falsified_goal = (t_col, lat) in self.falsified_goal_hypotheses and t_col not in self.win_colors
+                    if not ever_tested and not is_falsified_goal:
                         cand = (1, cost + 1, fa)
                         if best_goal is None or cand < best_goal:
                             best_goal = cand
@@ -1876,3 +1994,446 @@ class OpineActiveWorldModel:
         if best_goal is not None:
             return best_goal[2]
         return self.actions[len(self.history) % len(self.actions)]
+
+    def query_interaction_log(
+        self,
+        *,
+        kind: str = "all",
+        action: Optional[str] = None,
+        limit: int = 32,
+    ) -> List[Dict[str, Any]]:
+        """PRO-LONG (arXiv:2607.20064): programmatic search over verbatim interaction log."""
+        out: List[Dict[str, Any]] = []
+        for idx, rec in enumerate(self.history):
+            if action is not None and rec.get("action") != action:
+                continue
+            if kind == "score_changes" and not (rec.get("won") or float(rec.get("reward", 0.0)) != 0.0):
+                continue
+            if kind == "blocked" and rec.get("moved", True):
+                continue
+            if kind == "unlocks" and not (rec.get("moved") and rec.get("target_color") != self.bg_color):
+                continue
+            out.append({"step": idx, **rec})
+        return out[-max(1, int(limit)) :]
+
+    def simulate_action_sequence(
+        self,
+        frame: Sequence[Sequence[Any]],
+        action_seq: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Tufa-style emulator rollout: simulate a plan inside the learned world model before spending a move."""
+        qgrid = self._quantize_grid(frame)
+        H, W = len(qgrid), len(qgrid[0])
+        if self.agent_color is None:
+            return {"ok": False, "reason": "agent_unknown", "steps": 0, "won": False, "min_eta": 1.0, "weights": 0}
+        pos = self._find_color_pos(qgrid, self.agent_color)
+        if pos is None:
+            return {"ok": False, "reason": "agent_missing", "steps": 0, "won": False, "min_eta": 1.0, "weights": 0}
+        r, c = pos
+        vc = set(self.visited_colors)
+        won_any = False
+        max_eta = 0.0
+        trace: List[Dict[str, Any]] = []
+        for step_i, act in enumerate(action_seq):
+            vec = self._inferred_vec(act)
+            if vec is None:
+                return {"ok": False, "reason": f"unknown_action:{act}", "steps": step_i, "won": won_any, "max_eta": max_eta, "trace": trace, "weights": 0}
+            nr, nc = r + vec[0], c + vec[1]
+            if not (0 <= nr < H and 0 <= nc < W):
+                trace.append({"step": step_i, "action": act, "pos": (r, c), "moved": False, "won": False, "eta": 0.0})
+                continue
+            t_col = qgrid[nr][nc]
+            lat = self._current_latent(qgrid, vc)
+            passable, is_win, eta = self._predict_passable(t_col, lat, act)
+            max_eta = max(max_eta, float(eta))
+            if passable:
+                r, c = nr, nc
+                if t_col != self.bg_color and t_col != self.agent_color:
+                    vc.add(t_col)
+            if is_win:
+                won_any = True
+            trace.append({"step": step_i, "action": act, "pos": (r, c), "moved": bool(passable), "won": bool(is_win), "eta": round(float(eta), 4)})
+            if won_any:
+                break
+        return {"ok": True, "end_pos": (r, c), "steps": len(trace), "won": won_any, "max_eta": round(max_eta, 4), "trace": trace, "weights": 0}
+
+    def induce_algebraic_transition_laws(self) -> List[Dict[str, Any]]:
+        """Algebraic World Model + Schema: induce deterministic typed `(target_color, preconditions, action) -> effect` laws."""
+        laws: List[Dict[str, Any]] = []
+        for (t_col, latent, action), st in sorted(self.type_rules.items(), key=lambda kv: (-kv[1].total, str(kv[0]))):
+            if st.total <= 0:
+                continue
+            (mv, dr, dc, wn), cnt = st.modal()
+            consistent = len(st.outcomes) == 1
+            laws.append({
+                "target_color": t_col,
+                "preconditions": dict(latent),
+                "action": action,
+                "effect": {"moved": bool(mv), "delta": (int(dr), int(dc)), "won": bool(wn)},
+                "support": int(cnt),
+                "total": int(st.total),
+                "deterministic": consistent,
+                "confidence": round(cnt / float(st.total), 4),
+            })
+        return laws
+
+    def verify_reachability_plan(
+        self,
+        frame: Sequence[Sequence[Any]],
+        action_seq: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Verify an action sequence against induced algebraic laws & flag any uncertain/contradicted transitions."""
+        roll = self.simulate_action_sequence(frame, action_seq)
+        if not roll.get("ok"):
+            return {"reachable": False, "reason": roll.get("reason", "rollout_failed"), "contradictions": self.contradiction_count(), "weights": 0}
+        laws = self.induce_algebraic_transition_laws()
+        det_count = sum(1 for l in laws if l["deterministic"])
+        return {
+            "reachable": bool(roll.get("won")),
+            "steps": roll.get("steps", 0),
+            "end_pos": roll.get("end_pos"),
+            "max_eta": roll.get("max_eta", 1.0),
+            "deterministic_laws": det_count,
+            "total_laws": len(laws),
+            "contradictions": self.contradiction_count(),
+            "weights": 0,
+        }
+
+    def induce_code_world_model(self) -> "CounterexamplePatchableCodeWorldModel":
+        """VisualPatchWorld / Kepler two-level executable Python code world model from observed transitions."""
+        cwm = CounterexamplePatchableCodeWorldModel()
+        cwm.fit_from_history(self.history, self.latent_flag_colors)
+        return cwm
+
+    def verify_code_world_model(self) -> Dict[str, Any]:
+        """Retrospectively audit induced Python world model against 100% of recorded transitions."""
+        cwm = self.induce_code_world_model()
+        self._cwm = cwm
+        res = cwm.verify_retrospective(self.history)
+        res["cwm_recompiles"] = self.cwm_recompiles
+        res["cwm_contradictions"] = self.cwm_contradictions
+        return res
+
+    def compile_and_backtest_world_program(self) -> Dict[str, Any]:
+        """Schema/CosmoLang unified world compiler: compile `step()` program + backtest 100% history + consolidate checked invariants."""
+        res = self.verify_code_world_model()
+        inv = self.consolidate_invariants()
+        res["checked_laws"] = len(inv.get("checked_laws") or ())
+        res["latent_flag_colors"] = len(self.latent_flag_colors)
+        res["compiled_source"] = self._cwm.compiled_source if self._cwm is not None else ""
+        return res
+
+    def active_probe_policy(self, frame: Sequence[Sequence[Any]]) -> str:
+        """CosmoLang O(1) ActiveProber + Schema A* planner: prioritize unprobed action basis before A* planning."""
+        tried = {h["action"] for h in self.history}
+        for act in self.actions:
+            if act not in tried and not self.action_vecs[act]:
+                return act
+        return self.choose_action(frame)
+
+
+class CounterexamplePatchableCodeWorldModel:
+    """Two-level executable Python world model with counterexample-guided distinction patching.
+
+    Level 1: Qualitative transition sketch `(target_color, action) -> modal(moved, dr, dc, won)`.
+    Level 2: Synthesized auditable Python predicate guards (`visited_before` distinctions
+             discovered via `the_distinction_is_created_v1` / Angluin splitting on conflicts)
+             verified retrospectively against 100% of recorded transitions (`Kepler` / `PatchWorld`).
+    """
+
+    def __init__(self) -> None:
+        self.rules: Dict[Tuple[Any, str], List[Tuple[Tuple[Any, ...], Tuple[bool, int, int, bool]]]] = {}
+        self.distinction_colors: List[Tuple[int, int, int]] = []
+        self.created_discriminators: List[str] = []
+        self.compiled_source: str = ""
+        self._predict_fn: Optional[Callable[[Tuple[int, int, int], str, Set[Tuple[int, int, int]]], Tuple[bool, int, int, bool]]] = None
+
+    def fit_from_history(
+        self,
+        history: Sequence[Mapping[str, Any]],
+        latent_colors: Sequence[Tuple[int, int, int]] = (),
+    ) -> Dict[str, Any]:
+        self.distinction_colors = list(latent_colors)
+        self.created_discriminators = []
+        # Check if any (target_color, action) has unresolved aliasing across visited_before sets
+        by_ta: Dict[Tuple[Any, str], List[Mapping[str, Any]]] = defaultdict(list)
+        for rec in history:
+            by_ta[(rec.get("target_color"), str(rec.get("action") or ""))].append(rec)
+
+        for (_tc, _act), recs in by_ta.items():
+            outcomes = {(bool(r.get("moved")), int(r.get("dr", 0)), int(r.get("dc", 0)), bool(r.get("won"))) for r in recs}
+            if len(outcomes) <= 1:
+                continue
+            # Counterexample-guided patch: find minimal color predicate separating outcomes
+            pos_recs = [r for r in recs if r.get("moved")]
+            neg_recs = [r for r in recs if not r.get("moved")]
+            if pos_recs and neg_recs:
+                cands = set().union(*(set(r.get("visited_before") or ()) for r in pos_recs))
+                for col in sorted(cands):
+                    if col not in self.distinction_colors:
+                        if all(col in (r.get("visited_before") or ()) for r in pos_recs) and not any(
+                            col in (r.get("visited_before") or ()) for r in neg_recs
+                        ):
+                            self.distinction_colors.append(col)
+                            break
+
+        # Invoke the_distinction_is_created_v1 on row-encoded alias pairs if conflicts remain
+        try:
+            from canonical.swe_kernel import the_distinction_is_created_v1 as _tdic
+
+            row_transitions: List[Tuple[str, Sequence[Tuple[str, str]], Sequence[Tuple[str, str]]]] = []
+            for idx, r in enumerate(history):
+                vis_rows = tuple((f"c{i}", str(c)) for i, c in enumerate(sorted(r.get("visited_before") or ())))
+                out_tag = f"{int(bool(r.get('moved')))}_{int(r.get('dr', 0))}_{int(r.get('dc', 0))}"
+                after_rows = vis_rows + (("out", out_tag),)
+                row_transitions.append((f"{r.get('target_color')}:{r.get('action')}", vis_rows, after_rows))
+            if row_transitions:
+                aliases = _tdic.find_aliases(row_transitions, (), lambda _c, _s: False)
+                if aliases:
+                    chosen, _rem, _meta = _tdic.minimal_extension(aliases)
+                    self.created_discriminators = list(chosen)
+        except Exception:
+            pass
+
+        self.rules.clear()
+        for rec in history:
+            key = (rec.get("target_color"), str(rec.get("action") or ""))
+            vis = set(rec.get("visited_before") or ())
+            flags = tuple(c in vis for c in sorted(self.distinction_colors))
+            out = (bool(rec.get("moved")), int(rec.get("dr", 0)), int(rec.get("dc", 0)), bool(rec.get("won")))
+            bucket = self.rules.setdefault(key, [])
+            if not any(f == flags for f, _ in bucket):
+                bucket.append((flags, out))
+
+        # Emit auditable Python code representing Level-2 transition dynamics
+        lines = [
+            "def predict_transition(target_color, action, visited_colors):",
+            f"    latent_cols = {sorted(self.distinction_colors)!r}",
+            "    flags = tuple(c in visited_colors for c in latent_cols)",
+        ]
+        for (tc, act), entries in sorted(self.rules.items(), key=lambda kv: str(kv[0])):
+            lines.append(f"    if target_color == {tc!r} and action == {act!r}:")
+            if len(entries) == 1:
+                lines.append(f"        return {entries[0][1]!r}")
+            else:
+                for f_pat, out_val in entries:
+                    lines.append(f"        if flags == {f_pat!r}:")
+                    lines.append(f"            return {out_val!r}")
+                lines.append(f"        return {entries[-1][1]!r}")
+        lines.append("    return (True, 0, 0, False)")
+        self.compiled_source = "\n".join(lines) + "\n"
+        ns: Dict[str, Any] = {}
+        exec(compile(self.compiled_source, "<patchworld_cwm>", "exec"), ns, ns)  # noqa: S102
+        self._predict_fn = ns.get("predict_transition")
+        return {
+            "rules": len(self.rules),
+            "distinction_colors": len(self.distinction_colors),
+            "created_discriminators": self.created_discriminators,
+        }
+
+    def predict(
+        self,
+        target_color: Tuple[int, int, int],
+        action: str,
+        visited_colors: Set[Tuple[int, int, int]],
+    ) -> Tuple[bool, int, int, bool]:
+        if self._predict_fn is not None:
+            return self._predict_fn(target_color, action, visited_colors)
+        return (True, 0, 0, False)
+
+    def verify_retrospective(self, history: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        """Kepler-style retrospective audit: check 100% of recorded steps match the compiled Python model."""
+        if not history:
+            return {"ok": True, "checked": 0, "mismatches": 0, "accuracy": 1.0, "weights": 0}
+        mismatches = 0
+        for rec in history:
+            pred = self.predict(
+                rec.get("target_color"),
+                str(rec.get("action") or ""),
+                set(rec.get("visited_before") or ()),
+            )
+            actual = (bool(rec.get("moved")), int(rec.get("dr", 0)), int(rec.get("dc", 0)), bool(rec.get("won")))
+            if pred != actual:
+                mismatches += 1
+        return {
+            "ok": mismatches == 0,
+            "checked": len(history),
+            "mismatches": mismatches,
+            "accuracy": round((len(history) - mismatches) / float(len(history)), 4),
+            "distinction_colors": len(self.distinction_colors),
+            "created_discriminators": list(self.created_discriminators),
+            "compiled_lines": len(self.compiled_source.splitlines()),
+            "weights": 0,
+        }
+
+    def verify_differential_replay(
+        self,
+        root_dir: Any,
+        *,
+        expected_obs: Optional[str] = None,
+        model: str = "full",
+    ) -> Dict[str, Any]:
+        """Differential replay check via computer_use_check_density_v1._observe (zero weights)."""
+        try:
+            import pathlib as _pl
+            from canonical.swe_kernel.computer_use_check_density_v1 import _observe as _cucd_observe
+            obs = _cucd_observe(_pl.Path(root_dir), model)
+            matches = True if expected_obs is None else (obs == expected_obs)
+            return {"ok": matches, "model": model, "observation": obs, "matched_expected": matches, "weights": 0}
+        except Exception as exc:
+            return {"ok": False, "model": model, "error": str(exc), "weights": 0}
+
+    @staticmethod
+    def extract_pixel_ui_regions(rgb_frame: Sequence[Sequence[Sequence[int]]], *, min_area: int = 2, conn8: bool = False) -> List[Dict[str, Any]]:
+        """Deterministic raw-pixel UI bounding-box extractor (4- or 8-connected non-background regions, zero weights)."""
+        if not rgb_frame or not rgb_frame[0]:
+            return []
+        H = len(rgb_frame)
+        W = len(rgb_frame[0])
+        # Modal border pixel color = UI background
+        cnt: Dict[Tuple[int, int, int], int] = {}
+        for r in range(H):
+            for c in (0, W - 1):
+                col = tuple(int(x) for x in rgb_frame[r][c][:3])
+                cnt[col] = cnt.get(col, 0) + 1
+        for c in range(W):
+            for r in (0, H - 1):
+                col = tuple(int(x) for x in rgb_frame[r][c][:3])
+                cnt[col] = cnt.get(col, 0) + 1
+        bg = max(cnt.items(), key=lambda kv: kv[1])[0]
+        vis = [[False] * W for _ in range(H)]
+        regions: List[Dict[str, Any]] = []
+        for r in range(H):
+            for c in range(W):
+                if vis[r][c]:
+                    continue
+                col = tuple(int(x) for x in rgb_frame[r][c][:3])
+                if col == bg:
+                    continue
+                q = [(r, c)]
+                vis[r][c] = True
+                head = 0
+                r0 = r1 = r
+                c0 = c1 = c
+                while head < len(q):
+                    cr, cc = q[head]
+                    head += 1
+                    r0, r1 = min(r0, cr), max(r1, cr)
+                    c0, c1 = min(c0, cc), max(c1, cc)
+                    _dirs = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)) if conn8 else ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    for dr, dc in _dirs:
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < H and 0 <= nc < W and not vis[nr][nc]:
+                            ncol = tuple(int(x) for x in rgb_frame[nr][nc][:3])
+                            if ncol != bg and sum(abs(ncol[k] - col[k]) for k in range(3)) <= 24:
+                                vis[nr][nc] = True
+                                q.append((nr, nc))
+                if len(q) >= min_area:
+                    bw = (c1 - c0 + 1)
+                    bh = (r1 - r0 + 1)
+                    # Deterministic 5x5 normalized binary silhouette signature (25-bit int, zero weights)
+                    sig = 0
+                    for sr in range(5):
+                        rr = r0 + (sr * bh) // 5
+                        for sc in range(5):
+                            cc = c0 + (sc * bw) // 5
+                            ncol = tuple(int(x) for x in rgb_frame[rr][cc][:3])
+                            if ncol != bg and sum(abs(ncol[k] - col[k]) for k in range(3)) <= 24:
+                                sig |= (1 << (sr * 5 + sc))
+                    fill_ratio = len(q) / float(max(1, bw * bh))
+                    if bw <= 12 and bh <= 14 and fill_ratio < 0.85:
+                        kind = "glyph"
+                    elif bw >= 16 and bh >= 10 and fill_ratio >= 0.6:
+                        kind = "button_or_panel"
+                    else:
+                        kind = "icon"
+                    regions.append({
+                        "bbox": (c0, r0, c1, r1),
+                        "center": ((c0 + c1) // 2, (r0 + r1) // 2),
+                        "area": len(q),
+                        "color": col,
+                        "kind": kind,
+                        "shape_sig": sig,
+                    })
+        return regions
+
+    @staticmethod
+    def match_pixel_glyph_rows(rgb_frame: Sequence[Sequence[Sequence[int]]], *, min_area: int = 2) -> List[Dict[str, Any]]:
+        """Deterministic raw-pixel glyph matching & horizontal text-row clustering (zero neural weights, no Tesseract)."""
+        # Full 3x5 bitmap font templates (15-bit MSB-first row-major) for deterministic ASCII UI recognition
+        _FONT_3X5: Dict[str, int] = {
+            "0": 0b111_101_101_101_111, "1": 0b010_110_010_010_111, "2": 0b111_001_111_100_111,
+            "3": 0b111_001_111_001_111, "4": 0b101_101_111_001_001, "5": 0b111_100_111_001_111,
+            "6": 0b111_100_111_101_111, "7": 0b111_001_001_001_001, "8": 0b111_101_111_101_111,
+            "9": 0b111_101_111_001_111, "A": 0b010_101_111_101_101, "B": 0b110_101_110_101_110,
+            "C": 0b111_100_100_100_111, "D": 0b110_101_101_101_110, "E": 0b111_100_111_100_111,
+            "F": 0b111_100_111_100_100, "G": 0b111_100_101_101_111, "H": 0b101_101_111_101_101,
+            "I": 0b111_010_010_010_111, "J": 0b001_001_001_101_111, "K": 0b101_101_110_101_101,
+            "L": 0b100_100_100_100_111, "M": 0b101_111_111_101_101, "N": 0b111_101_101_101_101,
+            "O": 0b111_101_101_101_111, "P": 0b111_101_111_100_100, "Q": 0b111_101_101_111_001,
+            "R": 0b110_101_110_101_101, "S": 0b111_100_111_001_111, "T": 0b111_010_010_010_010,
+            "U": 0b101_101_101_101_111, "V": 0b101_101_101_101_010, "W": 0b101_101_111_111_101,
+            "X": 0b101_101_010_101_101, "Y": 0b101_101_010_010_010, "Z": 0b111_001_010_100_111,
+            "-": 0b000_000_111_000_000, "+": 0b000_010_111_010_000, ".": 0b000_000_000_000_010,
+            ":": 0b000_010_000_010_000, "/": 0b001_001_010_100_100, "_": 0b000_000_000_000_111,
+        }
+        regs = CounterexamplePatchableCodeWorldModel.extract_pixel_ui_regions(rgb_frame, min_area=min_area, conn8=True)
+        if not regs or not rgb_frame or not rgb_frame[0]:
+            return []
+        H = len(rgb_frame)
+        W = len(rgb_frame[0])
+        # Modal border bg
+        cnt_bg: Dict[Tuple[int, int, int], int] = {}
+        for r in range(H):
+            for c in (0, W - 1):
+                col = tuple(int(x) for x in rgb_frame[r][c][:3])
+                cnt_bg[col] = cnt_bg.get(col, 0) + 1
+        bg = max(cnt_bg.items(), key=lambda kv: kv[1])[0]
+
+        glyphs: List[Dict[str, Any]] = []
+        for rg in regs:
+            c0, r0, c1, r1 = rg["bbox"]
+            bw, bh = c1 - c0 + 1, r1 - r0 + 1
+            if bw > 14 or bh > 16:
+                continue
+            bits = 0
+            for sr in range(5):
+                rr = r0 + (sr * bh) // 5
+                for sc in range(3):
+                    cc = c0 + (sc * bw) // 3
+                    col = tuple(int(x) for x in rgb_frame[rr][cc][:3])
+                    if col != bg:
+                        bits |= (1 << (14 - (sr * 3 + sc)))
+            best_ch, best_iou = "?", 0.0
+            for ch, pat in _FONT_3X5.items():
+                inter = (bits & pat).bit_count()
+                union = (bits | pat).bit_count()
+                iou = inter / float(union) if union else 0.0
+                if iou > best_iou:
+                    best_iou = iou
+                    best_ch = ch
+            glyphs.append({**rg, "char": best_ch if best_iou >= 0.78 else "?", "iou": round(best_iou, 3)})
+
+        # Group glyphs horizontally by vertical center overlap
+        glyphs.sort(key=lambda g: (g["center"][1], g["bbox"][0]))
+        rows: List[List[Dict[str, Any]]] = []
+        for g in glyphs:
+            if not rows or abs(g["center"][1] - rows[-1][0]["center"][1]) > 5:
+                rows.append([g])
+            else:
+                rows[-1].append(g)
+        out_rows: List[Dict[str, Any]] = []
+        for rw in rows:
+            rw.sort(key=lambda g: g["bbox"][0])
+            out_rows.append({
+                "bbox": (
+                    min(g["bbox"][0] for g in rw),
+                    min(g["bbox"][1] for g in rw),
+                    max(g["bbox"][2] for g in rw),
+                    max(g["bbox"][3] for g in rw),
+                ),
+                "text": "".join(g["char"] for g in rw),
+                "glyphs": len(rw),
+            })
+        return out_rows
+

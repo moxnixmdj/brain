@@ -229,7 +229,9 @@ def _verify_no_new_test_failures(
             )
             if not has_top_call:
                 imp_check = (
-                    f"import importlib.util, sys; sys.path.extend({py_paths!r}); "
+                    f"import importlib.util, pathlib, sys; _ep = str(pathlib.Path({str(ef)!r}).parent.resolve()); "
+                    f"sys.path[:] = [p for p in sys.path if p and str(pathlib.Path(p).resolve()) != _ep]; "
+                    f"sys.path.extend([p for p in {py_paths!r} if p not in sys.path]); "
                     f"spec = importlib.util.spec_from_file_location('_chk_mod', {str(ef)!r}); "
                     "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)"
                 )

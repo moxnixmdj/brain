@@ -12,11 +12,20 @@ from __future__ import annotations
 
 import ast
 import difflib
+import functools
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 _COMMUTATIVE_AST = frozenset({"Add", "Mult", "BitAnd", "BitOr", "BitXor", "Eq", "NotEq"})
+
+
+@functools.lru_cache(maxsize=256)
+def _ro_ast_parse(source: str) -> Optional[ast.Module]:
+    try:
+        return ast.parse(source)
+    except SyntaxError:
+        return None
 
 
 def _slot_canonical_ir(
@@ -448,9 +457,8 @@ class SlottedVersionedEGraph:
         max_candidates: int = 16,
     ) -> List[Tuple[str, str, float]]:
         """Apply learned slotted expr & stmt morphisms across all matching sites (multi-hunk) and per-site."""
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return []
         src_lines = source.splitlines(keepends=True)
         out: List[Tuple[str, str, float]] = []
@@ -528,15 +536,34 @@ class SlottedVersionedEGraph:
                         except Exception:
                             pass
             for (sbx, sax), rcnt in rc_items[:48]:
-                for unp, lo, c0, c1 in expr_nodes:
-                    if unp == sbx:
-                        ln_s = src_lines[lo - 1]
-                        cand_r = "".join(src_lines[: lo - 1] + [ln_s[:c0] + sax + ln_s[c1:]] + src_lines[lo:])
-                        if cand_r not in seen and _fast_parse_cand(cand_r):
-                            seen.add(cand_r)
-                            out.append((cand_r, f"slotted_repo_expr:{sbx}->{sax}@L{lo}", 2.55 + 0.05 * min(10, rcnt)))
+                matched_sites = [(lo, c0, c1) for unp, lo, c0, c1 in expr_nodes if unp == sbx]
+                if len(matched_sites) >= 2:
+                    # Non-overlapping synchronized multi-site replacement
+                    non_ov_sites: List[Tuple[int, int, int]] = []
+                    seen_lo: Set[int] = set()
+                    for lo, c0, c1 in sorted(matched_sites, key=lambda x: (x[0], x[1])):
+                        if lo not in seen_lo:
+                            seen_lo.add(lo)
+                            non_ov_sites.append((lo, c0, c1))
+                    if len(non_ov_sites) >= 2:
+                        patched_m = list(src_lines)
+                        for lo, c0, c1 in sorted(non_ov_sites, reverse=True):
+                            ln_s = patched_m[lo - 1]
+                            patched_m[lo - 1] = ln_s[:c0] + sax + ln_s[c1:]
+                        cand_m = "".join(patched_m)
+                        if cand_m not in seen and _fast_parse_cand(cand_m):
+                            seen.add(cand_m)
+                            out.append((cand_m, f"slotted_repo_multi:{sbx}->{sax}x{len(non_ov_sites)}", 2.68 + 0.05 * min(10, rcnt)))
                             if len(out) >= max_candidates:
                                 return out[:max_candidates]
+                for lo, c0, c1 in matched_sites:
+                    ln_s = src_lines[lo - 1]
+                    cand_r = "".join(src_lines[: lo - 1] + [ln_s[:c0] + sax + ln_s[c1:]] + src_lines[lo:])
+                    if cand_r not in seen and _fast_parse_cand(cand_r):
+                        seen.add(cand_r)
+                        out.append((cand_r, f"slotted_repo_expr:{sbx}->{sax}@L{lo}", 2.55 + 0.05 * min(10, rcnt)))
+                        if len(out) >= max_candidates:
+                            return out[:max_candidates]
 
         _IR_TAG_TO_AST = {"Const": "Constant", "Attr": "Attribute"}
         ranked = sorted(self.morphisms.values(), key=lambda m: (-m.count, len(m.free_rhs_syms)))
@@ -761,9 +788,8 @@ class DominanceTreeEGraph:
         }
 
     def analyze_source(self, source: str) -> Dict[str, Any]:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return {"functions": [], "redundant_checks": []}
         fn_reports: List[Dict[str, Any]] = []
         all_redundant: List[Dict[str, Any]] = []
@@ -783,9 +809,8 @@ class DominanceTreeEGraph:
         max_candidates: int = 12,
     ) -> List[Tuple[str, str, float]]:
         """Synthesize flow-sensitive dominance, early-exit, and guard-insertion rewrites."""
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return []
         src_lines = source.splitlines(keepends=True)
         out: List[Tuple[str, str, float]] = []
@@ -925,9 +950,8 @@ class ASTBlastRadiusGraph:
         for path, src in files.items():
             file_id = f"file:{path}"
             g.nodes[file_id] = {"kind": "file", "path": path}
-            try:
-                tree = ast.parse(src)
-            except SyntaxError:
+            tree = _ro_ast_parse(src)
+            if tree is None:
                 continue
             local_defs: Dict[str, str] = {}
 
@@ -1036,9 +1060,8 @@ class ASTBlastRadiusGraph:
         """Return lines in `source` belonging to functions in the k-hop blast radius of `seed_lines`."""
         if not seed_lines:
             return set()
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return set(seed_lines)
         g = cls.from_files({path: source})
         seed_fns: List[str] = []
@@ -1069,9 +1092,8 @@ class ASTBlastRadiusGraph:
         max_candidates: int = 8,
     ) -> List[Tuple[str, str, float]]:
         """Sync call-sites with `FunctionDef` arity/keyword defaults across EXTRACTED call edges."""
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return []
         src_lines = source.splitlines(keepends=True)
         defs: Dict[str, ast.FunctionDef] = {}
@@ -1182,9 +1204,8 @@ class CrossFileNaryEStitch:
     ) -> List[Tuple[str, str, float]]:
         if not self.macros:
             return []
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return []
         src_lines = source.splitlines(keepends=True)
         out: List[Tuple[str, str, float]] = []
@@ -1286,9 +1307,8 @@ class DominanceFlowEqSat:
     """
 
     def analyze_and_simplify(self, source: str, *, max_candidates: int = 8) -> Dict[str, Any]:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
+        tree = _ro_ast_parse(source)
+        if tree is None:
             return {"ok": False, "reason": "syntax_error", "equalities": [], "candidates": []}
 
         equalities: List[Dict[str, Any]] = []

@@ -2121,10 +2121,22 @@ def induce_coevolved_parser_program_projector(
                     return f"COEVOLVED_PPP({p_name},{prog},{proj})", _apply_triplet
                 cm = _functional_cmap(preds, ys)
                 if cm is not None:
-                    def _apply_triplet_cm(g: Grid, _fn=_apply_triplet, _cm=cm) -> Grid:
-                        out = _fn(g)
-                        return tuple(tuple(_cm.get(v, v) for v in row) for row in out)
-                    return f"COEVOLVED_PPP_CM({p_name},{prog},{proj})", _apply_triplet_cm
+                    # Equivariance soundness guard: reject per-pair color memorization
+                    # (distinct target colors per pair that already existed in the input grids)
+                    _non_id = {k: v for k, v in cm.items() if k != v}
+                    _pair_in_cols = [set(v for r in x for v in r) for x, _ in pairs]
+                    _pair_out_cols = [set(v for r in y for v in r) for _, y in pairs]
+                    _disjoint_pair_targets = (
+                        len(pairs) >= 2
+                        and len(set(_non_id.values())) >= 2
+                        and all(oc and oc <= ic for ic, oc in zip(_pair_in_cols, _pair_out_cols))
+                        and len(set().union(*_pair_out_cols)) > max(len(oc) for oc in _pair_out_cols)
+                    )
+                    if not _disjoint_pair_targets:
+                        def _apply_triplet_cm(g: Grid, _fn=_apply_triplet, _cm=cm) -> Grid:
+                            out = _fn(g)
+                            return tuple(tuple(_cm.get(v, v) for v in row) for row in out)
+                        return f"COEVOLVED_PPP_CM({p_name},{prog},{proj})", _apply_triplet_cm
 
     # 2-step (filter -> transform) composition inside COEVOLVED_PPP
     filter_progs = ("keep_rect", "keep_nonrect", "keep_hollow", "keep_unique_shape", "keep_common_shape")

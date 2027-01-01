@@ -619,19 +619,30 @@ def induce_bidirectional_arc_program(train_pairs: Sequence[tuple]) -> Optional[A
         ("flip_v", _flip_v),
     ]
 
-    for _, f1 in phi1_ops:
+    for n1, f1 in phi1_ops:
+        _c1 = "crop_nonbg" if n1 == "crop_non_bg" else n1
         mid_pairs = [(f1(x), y) for x, y in train_pairs]
         if all(mx == y for mx, y in mid_pairs):
+            try:
+                setattr(f1, "_op_chain", (_c1,))
+            except Exception:
+                pass
             return f1
         if all(_dims(mx) == _dims(y) for mx, y in mid_pairs):
             orig_bgs = {_bg(x) for x, _ in train_pairs}
             shared_bg = next(iter(orig_bgs)) if len(orig_bgs) == 1 else None
             f2 = induce_object_conditional_and_band_generator(mid_pairs, bg_color=shared_bg)
             if f2 is not None:
-                return lambda g, _a=f1, _b=f2: _b(_a(g))
-            for _, g2 in phi1_ops[3:]:
+                _fn_b = lambda g, _a=f1, _b=f2: _b(_a(g))
+                _c2 = getattr(f2, "_op_chain", ())
+                if _c2:
+                    _fn_b._op_chain = (_c1, *_c2)
+                return _fn_b
+            for n2, g2 in phi1_ops[3:]:
                 if all(g2(mx) == y for mx, y in mid_pairs):
-                    return lambda g, _a=f1, _b=g2: _b(_a(g))
+                    _fn_g = lambda g, _a=f1, _b=g2: _b(_a(g))
+                    _fn_g._op_chain = (_c1, n2)
+                    return _fn_g
             # Exact bijective pixel color map after structural extraction
             cmap: Dict[int, int] = {}
             ok_c = True
@@ -647,7 +658,19 @@ def induce_bidirectional_arc_program(train_pairs: Sequence[tuple]) -> Optional[A
                 if not ok_c:
                     break
             if ok_c and cmap:
-                return lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
+                _non_id = {k: v for k, v in cmap.items() if k != v}
+                _pair_in_cols = [set(v for r in x for v in r) for x, _ in train_pairs]
+                _pair_out_cols = [set(v for r in y for v in r) for _, y in train_pairs]
+                _disjoint_pair_targets = (
+                    len(train_pairs) >= 2
+                    and len(set(_non_id.values())) >= 2
+                    and all(oc and oc <= ic for ic, oc in zip(_pair_in_cols, _pair_out_cols))
+                    and len(set().union(*_pair_out_cols)) > max(len(oc) for oc in _pair_out_cols)
+                )
+                if not _disjoint_pair_targets:
+                    _fn_cm = lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
+                    _fn_cm._op_chain = (_c1,)
+                    return _fn_cm
 
     return None
 

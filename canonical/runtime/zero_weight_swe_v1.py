@@ -713,6 +713,20 @@ class GetafixEditTemplate:
         return (self.edit_kind, self.before_pat, self.after_pat)
 
 
+@functools.lru_cache(maxsize=512)
+def _ro_ast_parse(source: str) -> Optional[ast.Module]:
+    try:
+        return ast.parse(source)
+    except SyntaxError:
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def _ro_ast_walk(source: str) -> Tuple[ast.AST, ...]:
+    tr = _ro_ast_parse(source)
+    return tuple(ast.walk(tr)) if tr is not None else ()
+
+
 def arise_def_use_slice(
     source: str,
     target_lines: Sequence[int],
@@ -724,9 +738,8 @@ def arise_def_use_slice(
     base = [int(ln) for ln in target_lines if int(ln) >= 1]
     if not base:
         return []
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
+    tree = _ro_ast_parse(source)
+    if tree is None:
         return sorted(set(base))
 
     def _collect_fn_slice(fn: ast.AST, seed_lines: Set[int]) -> Set[int]:
@@ -791,9 +804,8 @@ def dtg_data_lineage_slice(
     base = [int(ln) for ln in target_lines if int(ln) >= 1]
     if not base:
         return []
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
+    tree = _ro_ast_parse(source)
+    if tree is None:
         return sorted(set(base))
 
     mutating_methods = {"append", "extend", "insert", "pop", "remove", "clear", "update", "setdefault", "add", "discard", "sort", "reverse"}
@@ -1501,6 +1513,7 @@ class GetafixASTMiner:
                 mst = self.mst_store if self.mst_store is not None else MinimalSubtreeTransferStore()
                 for _, bs, as_ in parseable_triples[:48]:
                     mst.learn_from_file_pair(bs, as_)
+                mst.compress_library_estitch()
                 self.mst_store = mst
             except Exception:
                 pass
@@ -1980,10 +1993,9 @@ class GetafixASTMiner:
         _unary_counts_all: Counter = Counter()
         swelsp_recv_attrs: Dict[str, List[str]] = defaultdict(list)
         swelsp_exceptions: List[str] = []
-        _ftree: Optional[ast.AST] = None
-        try:
-            _ftree = ast.parse(before_src)
-            for _fn_n in ast.walk(_ftree):
+        _ftree: Optional[ast.AST] = _ro_ast_parse(before_src)
+        if _ftree is not None:
+            for _fn_n in _ro_ast_walk(before_src):
                 if isinstance(_fn_n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     _f_lo_s = int(_fn_n.lineno)
                     _f_hi_s = int(getattr(_fn_n, "end_lineno", _f_lo_s) or _f_lo_s)
@@ -2036,7 +2048,9 @@ class GetafixASTMiner:
                         if _cnm and _fn_n.attr not in swelsp_recv_attrs[_cnm]:
                             swelsp_recv_attrs[_cnm].append(_fn_n.attr)
                 elif isinstance(_fn_n, ast.Call):
-                    if int(getattr(_fn_n, "lineno", 0) or 0) in base_ls:
+                    _clo_c = int(getattr(_fn_n, "lineno", 0) or 0)
+                    _chi_c = int(getattr(_fn_n, "end_lineno", _clo_c) or _clo_c)
+                    if _clo_c in base_ls or any(_clo_c <= bl <= _chi_c for bl in base_ls):
                         _target_calls_all.append(_fn_n)
                     if isinstance(_fn_n.func, ast.Name) and len(_fn_n.args) == 1 and not _fn_n.keywords:
                         if _fn_n.func.id not in ("len", "bool", "int", "str", "list", "set", "frozenset", "tuple", "dict", "sorted", "type", "repr"):
@@ -2044,8 +2058,6 @@ class GetafixASTMiner:
                 elif isinstance(_fn_n, ast.Raise) and isinstance(_fn_n.exc, ast.Call) and isinstance(_fn_n.exc.func, ast.Name):
                     if _fn_n.exc.func.id not in swelsp_exceptions:
                         swelsp_exceptions.append(_fn_n.exc.func.id)
-        except SyntaxError:
-            _ftree = None
 
         _fn_spans.sort(key=lambda sp: sp[1] - sp[0])
 
@@ -2123,6 +2135,7 @@ class GetafixASTMiner:
                     },
                 ))
         _fn_ctx_list.sort(key=lambda it: it[1] - it[0])
+        _fn_spans.sort(key=lambda sp: sp[1] - sp[0])
 
         def _fn_ctx_for_line(ln_i: int) -> Optional[Dict[str, Any]]:
             for _flo, _fhi, _fctx in _fn_ctx_list:
@@ -2183,7 +2196,8 @@ class GetafixASTMiner:
                         base_score -= 0.45
                 except Exception:
                     pass
-            adj = base_score + self.advantage.advantage("swe_patch", desc)
+            _fam_key = desc.split("@", 1)[0]
+            adj = base_score + 0.5 * self.advantage.advantage("swe_patch", desc) + 0.5 * self.advantage.cobra_ucb("swe_patch_fam", _fam_key)
             prev_i = _best_src_idx.get(new_src)
             if prev_i is not None:
                 if adj > valid_out[prev_i][2]:
@@ -2641,6 +2655,86 @@ class GetafixASTMiner:
                     _mi, _mv, _mrhs = _m_mono.groups()
                     _try_emit("".join(lines[: idx - 1] + [f"{_mi}{_mv} = max({_mv}, {_mrhs})\n"] + lines[idx:]), f"monotonic_max:{_mv}@L{idx}", 2.64)
 
+                # (21) Multi-statement guard / safe-coerce / exception-fallback block insertion (Getafix + ARISE)
+                if ("[" in stripped or "." in stripped or "int(" in stripped or "float(" in stripped) and not stripped.startswith(("def ", "class ", "if ", "elif ", "else:", "except", "for ", "while ", "return ")):
+                    _m_asg_g = re.match(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", orig_ln)
+                    if _m_asg_g:
+                        _gi, _glhs, _grhs = _m_asg_g.groups()
+                        _try_blk = [
+                            f"{_gi}try:\n",
+                            f"{_gi}    {_glhs} = {_grhs}\n",
+                            f"{_gi}except (KeyError, IndexError, ValueError, TypeError):\n",
+                            f"{_gi}    {_glhs} = None\n",
+                        ]
+                        _try_emit("".join(lines[: idx - 1] + _try_blk + lines[idx:]), f"multi_stmt_try_none:{_glhs}@L{idx}", 2.15)
+                if stripped.startswith("return ") and len(_fctx["params"]) >= 1:
+                    _p_chk = _fctx["params"][0]
+                    if f"{_p_chk} is None" not in before_src and f"if not {_p_chk}" not in stripped:
+                        _g_blk = [f"{indent}if {_p_chk} is None:\n", f"{indent}    return None\n", orig_ln]
+                        _try_emit("".join(lines[: idx - 1] + _g_blk + lines[idx:]), f"multi_stmt_param_guard:{_p_chk}@L{idx}", 1.95)
+
+                # (22) Falsiness-to-None ternary: `<p> or <fallback>` -> `<p> if <p> is not None else <fallback>`
+                if " or " in orig_ln and not stripped.startswith(("if ", "elif ", "while ", "assert ", "#")):
+                    for _pm_or in _fctx["params"][:4]:
+                        _m_orn = re.search(rf"\b({re.escape(_pm_or)})\s+or\s+([^,\)\]\n]+)", orig_ln)
+                        if _m_orn:
+                            _xv, _yv = _m_orn.group(1), _m_orn.group(2).strip()
+                            _nl_orn = orig_ln[: _m_orn.start()] + f"{_xv} if {_xv} is not None else {_yv}" + orig_ln[_m_orn.end() :]
+                            _try_emit("".join(lines[: idx - 1] + [_nl_orn] + lines[idx:]), f"or_to_is_not_none:{_xv}@L{idx}", 2.66)
+
+                # (23) Case-insensitive uppercase string literal check: `<v> != "UPPER"` -> `<v>.lower() != "upper"`
+                if ("==" in orig_ln or "!=" in orig_ln) and ("\"" in orig_ln or "'" in orig_ln):
+                    _m_ci = re.search(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*(==|!=)\s*(["\'])([A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]*)\3', orig_ln)
+                    if _m_ci:
+                        _civ, _ciop, _ciq, _cilit = _m_ci.groups()
+                        _nl_ci = orig_ln[: _m_ci.start()] + f"{_civ}.lower() {_ciop} {_ciq}{_cilit.lower()}{_ciq}" + orig_ln[_m_ci.end() :]
+                        _try_emit("".join(lines[: idx - 1] + [_nl_ci] + lines[idx:]), f"case_fold_cmp:{_civ}@L{idx}", 2.65)
+
+                # (24) `assert isinstance(x, T)` / `assert cond` -> `if not cond:\n    raise ValueError(...)`
+                if stripped.startswith("assert "):
+                    _ast_body = stripped[7:].strip()
+                    _cond_a, _msg_a = (_ast_body.split(",", 1) + ['"invalid value"'])[:2]
+                    _cond_a = _cond_a.strip()
+                    _msg_a = _msg_a.strip() or '"invalid value"'
+                    _if_blk = [f"{indent}if not {_cond_a}:\n", f"{indent}    raise ValueError({_msg_a})\n"]
+                    _try_emit("".join(lines[: idx - 1] + _if_blk + lines[idx:]), f"assert_to_raise@L{idx}", 2.35)
+
+                # (25) Enclosing-parameter keyword forwarding: `callee(arg)` -> `callee(arg, p=p)`
+                if "(" in orig_ln and len(_fctx["params"]) >= 2:
+                    _m_fwd = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([^()\n]+)\)", orig_ln)
+                    if _m_fwd and _m_fwd.group(1) not in ("len", "isinstance", "range", "int", "str", "list", "set", "dict", "tuple", "frozenset", "print"):
+                        _fargs = _m_fwd.group(2)
+                        for _fp_fwd in _fctx["params"][1:4]:
+                            if _fp_fwd not in _fargs:
+                                _nl_fwd = orig_ln[: _m_fwd.end(2)] + f", {_fp_fwd}={_fp_fwd}" + orig_ln[_m_fwd.end(2) :]
+                                _try_emit("".join(lines[: idx - 1] + [_nl_fwd] + lines[idx:]), f"kw_param_fwd:{_fp_fwd}@L{idx}", 2.60)
+
+                # (26) Multi-clause `or` conjunct stripping on `if ... or ...:`
+                if stripped.startswith(("if ", "elif ")) and stripped.endswith(":") and " or " in stripped:
+                    _hdr_kw = "if " if stripped.startswith("if ") else "elif "
+                    _cond_parts = [p.strip() for p in stripped[len(_hdr_kw):-1].split(" or ")]
+                    if len(_cond_parts) >= 2:
+                        for _drop_i in range(len(_cond_parts)):
+                            _kept_c = " or ".join(p for _pi, p in enumerate(_cond_parts) if _pi != _drop_i)
+                            _try_emit("".join(lines[: idx - 1] + [f"{indent}{_hdr_kw}{_kept_c}:\n"] + lines[idx:]), f"strip_or_clause:{_drop_i}@L{idx}", 2.45)
+
+                # (27) Multi-clause `and` conjunct stripping on `if ... and ...:`
+                if stripped.startswith(("if ", "elif ")) and stripped.endswith(":") and " and " in stripped:
+                    _hdr_kwa = "if " if stripped.startswith("if ") else "elif "
+                    _and_parts = [p.strip() for p in stripped[len(_hdr_kwa):-1].split(" and ")]
+                    if len(_and_parts) >= 2:
+                        for _drop_ia in range(len(_and_parts)):
+                            _kept_ca = " and ".join(p for _pi, p in enumerate(_and_parts) if _pi != _drop_ia)
+                            _try_emit("".join(lines[: idx - 1] + [f"{indent}{_hdr_kwa}{_kept_ca}:\n"] + lines[idx:]), f"strip_and_clause:{_drop_ia}@L{idx}", 2.42)
+
+                # (28) f-string `{list(x)}` -> `{x!r}` / `{x}` simplification
+                if "{list(" in orig_ln:
+                    _m_fl = re.search(r"\{list\(([A-Za-z_][A-Za-z0-9_\.]*)\)\}", orig_ln)
+                    if _m_fl:
+                        _fx = _m_fl.group(1)
+                        _try_emit("".join(lines[: idx - 1] + [orig_ln[:_m_fl.start()] + f"{{{_fx}!r}}" + orig_ln[_m_fl.end():]] + lines[idx:]), f"fstr_list_repr:{_fx}@L{idx}", 2.55)
+                        _try_emit("".join(lines[: idx - 1] + [orig_ln[:_m_fl.start()] + f"{{{_fx}}}" + orig_ln[_m_fl.end():]] + lines[idx:]), f"fstr_list_drop:{_fx}@L{idx}", 2.30)
+
             # 9. Mined string / regex constant suffix rewrites (e.g. "$" -> "\\Z" learned from dev)
             for (sb, sa), cnt in self.str_suffix_rewrites.most_common(16):
                 for quote in ('"', "'"):
@@ -2805,6 +2899,19 @@ class GetafixASTMiner:
                     _blk = [f"{indent}if {_neg_c}:\n", f'{indent}    raise {_ex_c}("assertion failed")\n']
                     _try_emit("".join(lines[: idx - 1] + _blk + lines[idx:]), f"assert_to_raise:{_ex_c}@L{idx}", 2.25)
 
+            # 11b-bis. Exception Base-Class Rewrite (`class Foo(ValueError):` -> `class Foo(KeyError):` / `(ValueError, KeyError)`)
+            _m_exc_cls = re.match(r"^(\s*class\s+[A-Za-z_][A-Za-z0-9_]*)\(([^()\n]+)\)(\s*:.*)$", lines[idx - 1].rstrip("\r\n"))
+            if _m_exc_cls and ("Error" in _m_exc_cls.group(1) or "Exception" in _m_exc_cls.group(1) or any(b in _m_exc_cls.group(2) for b in ("Error", "Exception"))):
+                _cls_pre, _cls_bases, _cls_post = _m_exc_cls.groups()
+                _base_list = [b.strip() for b in _cls_bases.split(",") if b.strip()]
+                _std_exc_alts = ["ValueError", "KeyError", "TypeError", "LookupError", "RuntimeError", "AttributeError"]
+                for _alt_b in _std_exc_alts + list(_local_excs[:3]):
+                    if _alt_b in _base_list:
+                        continue
+                    if len(_base_list) == 1:
+                        _try_emit("".join(lines[: idx - 1] + [f"{_cls_pre}({_alt_b}){_cls_post}\n"] + lines[idx:]), f"exc_base_swap:{_alt_b}@L{idx}", 2.3)
+                    _try_emit("".join(lines[: idx - 1] + [f"{_cls_pre}({', '.join(_base_list + [_alt_b])}){_cls_post}\n"] + lines[idx:]), f"exc_base_add:{_alt_b}@L{idx}", 2.2)
+
             # 11c. SWELSP BoolOp Sibling Receiver-Attribute Extension (`or X.a()` -> `or X.a()\n or X.b`)
             _oa_idx = idx - 1 if (stripped in ("):", ")", "),") and idx >= 2) else idx
             _oa_ln = lines[_oa_idx - 1]
@@ -2916,6 +3023,30 @@ class GetafixASTMiner:
                         f'{indent}    raise TypeError("invalid attribute") from exc\n',
                     ]
                     _try_emit("".join(lines[: idx - 1] + _ae_blk + lines[idx:]), f"try_except_attr_typeerror@L{idx}", 2.05)
+                    _ae_blk_t = [
+                        f"{indent}try:\n",
+                        f"    {orig_ln}",
+                        f"{indent}except (AttributeError, TypeError):\n",
+                        f'{indent}    raise TypeError("invalid attribute")\n',
+                    ]
+                    _try_emit("".join(lines[: idx - 1] + _ae_blk_t + lines[idx:]), f"try_except_attr_or_type@L{idx}", 2.08)
+
+            # 11i-imp. Missing typing / stdlib import symbol augmentation on `from ... import ...` lines
+            if stripped.startswith("from ") and " import " in stripped and _ftree is not None:
+                _imp_mod, _imp_rest = stripped.split(" import ", 1)
+                if "(" not in _imp_rest and "\\" not in _imp_rest:
+                    _cur_imp = [s.strip() for s in _imp_rest.split(",") if s.strip()]
+                    _defined_imp = set(_cur_imp) | _base_imported_syms
+                    _typing_pool = ("Any", "Callable", "Dict", "Final", "FrozenSet", "Iterable", "Iterator", "List", "Mapping", "Optional", "Protocol", "Sequence", "Set", "Tuple", "Type", "TypeVar", "Union")
+                    _used_file_names = {nd.id for nd in ast.walk(_ftree) if isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Load)}
+                    _missing_sym_pool = [s for s in _typing_pool if s in _used_file_names and s not in _cur_imp]
+                    if _imp_mod.strip() == "from typing":
+                        for _ms in _missing_sym_pool[:3]:
+                            _aug_line = f"{indent}{_imp_mod} import {', '.join(sorted(set(_cur_imp) | {_ms}))}\n"
+                            _try_emit("".join(lines[: idx - 1] + [_aug_line] + lines[idx:]), f"import_augment:{_ms}@L{idx}", 2.38)
+                        if len(_missing_sym_pool) >= 2:
+                            _aug_all = f"{indent}{_imp_mod} import {', '.join(sorted(set(_cur_imp) | set(_missing_sym_pool[:3])))}\n"
+                            _try_emit("".join(lines[: idx - 1] + [_aug_all] + lines[idx:]), f"import_augment_all@L{idx}", 2.40)
 
             # 11j. Recursive list-dispatch guard & sibling `isinstance(..., Class)` guard on `.value`/attr access (plus coordinated if/elif sibling propagation)
             if _stripped_nc.endswith(":") and ("isinstance(" in _stripped_nc or _stripped_nc.startswith(("def ", "if not isinstance("))):
@@ -2994,6 +3125,51 @@ class GetafixASTMiner:
                     _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}not ({c_body}):\n"] + lines[idx:]), f"negate@L{idx}", 0.95)
                     if " is None" not in c_body and " is not None" not in c_body and not any(op in c_body for op in ("==", "!=", "<", ">", " in ", " and ", " or ")):
                         _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}{c_body} is not None:\n"] + lines[idx:]), f"truth_to_not_none:{c_body}@L{idx}", 2.25)
+                # BoolOp disjunct/conjunct drop (`if A or B or C:` -> `if A or B:` / `B or C:`)
+                for _bsep in (" or ", " and "):
+                    if _bsep in c_body and "(" not in c_body:
+                        _bparts = [p.strip() for p in c_body.split(_bsep) if p.strip()]
+                        if len(_bparts) >= 2:
+                            _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}{_bsep.join(_bparts[:-1])}:\n"] + lines[idx:]), f"boolop_drop_tail:{_bsep.strip()}@L{idx}", 2.32)
+                            if len(_bparts) >= 3:
+                                _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}{_bsep.join(_bparts[1:])}:\n"] + lines[idx:]), f"boolop_drop_head:{_bsep.strip()}@L{idx}", 2.18)
+            # Regex quantifier `*` <-> `+` and end-of-string `\Z` anchor hardening inside `re.compile(...)` / raw regex strings
+            if ("re.compile(" in orig_ln or 'r"' in orig_ln or "r'" in orig_ln) and any(ch in orig_ln for ch in ("*", "+", "$", ")")):
+                for _rq_old, _rq_new, _rq_tag in (
+                    ("]*$", "]+$", "star_to_plus_anchor"),
+                    ("]+$", "]*$", "plus_to_star_anchor"),
+                    (")*$", ")+$", "grp_star_to_plus"),
+                    ("(.*)\"", "(.*)\\Z\"", "dotstar_end_Z_dq"),
+                    ("(.*)'", "(.*)\\Z'", "dotstar_end_Z_sq"),
+                    (")$\"", ")\\Z\"", "grp_end_Z_dq"),
+                    (")$'", ")\\Z'", "grp_end_Z_sq"),
+                    ("]$\"", "]\\Z\"", "cls_end_Z_dq"),
+                    ("]$'", "]\\Z'", "cls_end_Z_sq"),
+                    ("(.*),", "(.*)\\Z,", "dotstar_end_Z_comma"),
+                ):
+                    if _rq_old in orig_ln and "\\Z" not in orig_ln:
+                        _try_emit("".join(lines[: idx - 1] + [orig_ln.replace(_rq_old, _rq_new, 1)] + lines[idx:]), f"regex_quant:{_rq_tag}@L{idx}", 2.38)
+            # Enclosing parameter keyword-forwarding into same-file function calls (`callee(a)` -> `callee(a, p=p)`)
+            _fctx_kwf = _fn_ctx_for_line(idx)
+            if _fctx_kwf and "(" in orig_ln and _fn_defs_by_name_all:
+                _enc_params = [p for p in (_fctx_kwf.get("params") or ()) if p not in ("self", "cls")]
+                if _enc_params:
+                    try:
+                        _kwf_ast = ast.parse(orig_ln.lstrip())
+                        for _kn in ast.walk(_kwf_ast):
+                            if isinstance(_kn, ast.Call) and isinstance(_kn.func, ast.Name) and _kn.func.id in _fn_defs_by_name_all:
+                                _callee_def = _fn_defs_by_name_all[_kn.func.id]
+                                _callee_args = [a.arg for a in (_callee_def.args.posonlyargs + _callee_def.args.args + _callee_def.args.kwonlyargs)]
+                                _already_kw = {kw.arg for kw in _kn.keywords if kw.arg}
+                                _call_s = ast.unparse(_kn)
+                                if _call_s in orig_ln and _call_s.endswith(")"):
+                                    for _ep in _enc_params:
+                                        if _ep in _callee_args and _ep not in _already_kw and f"{_ep}=" not in _call_s and _callee_args.index(_ep) >= len(_kn.args):
+                                            _sep_kw = ", " if (_kn.args or _kn.keywords) else ""
+                                            _new_cs = f"{_call_s[:-1]}{_sep_kw}{_ep}={_ep})"
+                                            _try_emit("".join(lines[: idx - 1] + [orig_ln.replace(_call_s, _new_cs, 1)] + lines[idx:]), f"kw_forward:{_kn.func.id}:{_ep}@L{idx}", 2.36)
+                    except SyntaxError:
+                        pass
             # Semantic `X or Y` -> `X if X is not None else Y` (empty container vs None)
             if " or " in orig_ln and not stripped.startswith(("if ", "elif ", "while ", "assert ")):
                 m_or = re.search(r"\b([A-Za-z_][A-Za-z0-9_.]*)\s+or\s+([A-Za-z_][A-Za-z0-9_.]*(?:\([^()]*\))?)", orig_ln)
@@ -3044,7 +3220,27 @@ class GetafixASTMiner:
                                             f"frozenset({_nfn}(e) for e in self.{_attr_nm}) == frozenset({_nfn}(e) for e in other.{_attr_nm})",
                                             _ul,
                                         )
-                                _try_emit("".join(_u_lines), f"norm_wrap_uniform:{_nfn}:{_attr_nm}@L{idx}", 2.55)
+                                _try_emit("".join(_u_lines), f"norm_wrap_uniform:{_nfn}:{_attr_nm}@L{idx}", 3.55)
+                                # Also emit local-binding form in `__eq__` (`self_<attr> = ...; other_<attr> = ...`)
+                                _u_bind = list(lines)
+                                _u_bind[idx - 1] = cand_ln
+                                _did_bind = False
+                                for _ui, _ul in enumerate(_u_bind):
+                                    if _eq_pat.search(_ul):
+                                        _ret_i = _ui - 1
+                                        while _ret_i >= 0 and not _u_bind[_ret_i].lstrip().startswith("return"):
+                                            _ret_i -= 1
+                                        if _ret_i >= 0 and _u_bind[_ret_i].lstrip().startswith("return"):
+                                            _ind_ub = _u_bind[_ret_i][: len(_u_bind[_ret_i]) - len(_u_bind[_ret_i].lstrip())]
+                                            _u_bind[_ui] = _eq_pat.sub(f"self_{_attr_nm} == other_{_attr_nm}", _ul)
+                                            _u_bind[_ret_i:_ret_i] = [
+                                                f"{_ind_ub}self_{_attr_nm} = frozenset({_nfn}(e) for e in self.{_attr_nm})\n",
+                                                f"{_ind_ub}other_{_attr_nm} = frozenset({_nfn}(e) for e in other.{_attr_nm})\n",
+                                            ]
+                                            _did_bind = True
+                                            break
+                                if _did_bind:
+                                    _try_emit("".join(_u_bind), f"norm_wrap_bind_uniform:{_nfn}:{_attr_nm}@L{idx}", 3.60)
 
             # 12b-sib. Sibling conditional-return branch cloning (`if var == LIT:` -> sibling literal + adjusted arg)
             for _sib_idx in (idx, idx + 1) if idx < len(lines) else (idx,):
@@ -3761,16 +3957,33 @@ class GetafixASTMiner:
                     _m_eq_attr = re.search(r"\bself\.([A-Za-z_][A-Za-z0-9_]*)\s*==\s*other\.\1\b", _st_s)
                     if _m_eq_attr and _uln >= 2:
                         _at_nm = _m_eq_attr.group(1)
-                        _helpers_eq = [nm for nm in (_imported_names + list(_mod_fns)) if "norm" in nm or "canon" in nm][:1]
+                        _helpers_eq = [nm for nm in (_imported_names + list(_mod_fns)) if "norm" in nm or "canon" in nm][:3]
                         for _hp_eq in _helpers_eq:
+                            # Higher priority when normalization helper is already applied elsewhere in this file (class-invariant consistency)
+                            _eq_score = 3.42 if (f"{_hp_eq}(" in before_src) else 1.74
                             _nc_eq = re.sub(
                                 rf"\bself\.{re.escape(_at_nm)}\s*==\s*other\.{re.escape(_at_nm)}\b",
                                 f"frozenset({_hp_eq}(e) for e in self.{_at_nm}) == frozenset({_hp_eq}(e) for e in other.{_at_nm})",
                                 _ol,
                             )
                             if _nc_eq != _ol:
-                                _try_emit("".join(lines[: _uln - 1] + [_nc_eq] + lines[_uln:]), f"sym_attr_norm:{_hp_eq}@L{_uln}", 1.74)
-                                _single_line_deltas.setdefault(_uln, []).append((_nc_eq, "sym_attr_norm", 1.74))
+                                _try_emit("".join(lines[: _uln - 1] + [_nc_eq] + lines[_uln:]), f"sym_attr_norm:{_hp_eq}@L{_uln}", _eq_score)
+                                _single_line_deltas.setdefault(_uln, []).append((_nc_eq, "sym_attr_norm", _eq_score))
+                            # Also emit local-binding form inside __eq__ (`self_<attr> = ...; other_<attr> = ...`)
+                            _m_and = re.match(r"^(\s*)and\s+self\." + re.escape(_at_nm) + r"\s*==\s*other\." + re.escape(_at_nm) + r"\s*$", _ol)
+                            if _m_and:
+                                _ret_ln = _uln - 1
+                                while _ret_ln >= 1 and not lines[_ret_ln - 1].lstrip().startswith("return"):
+                                    _ret_ln -= 1
+                                if _ret_ln >= 1 and lines[_ret_ln - 1].lstrip().startswith("return"):
+                                    _ind_r = lines[_ret_ln - 1][: len(lines[_ret_ln - 1]) - len(lines[_ret_ln - 1].lstrip())]
+                                    _bind_lns = [
+                                        f"{_ind_r}self_{_at_nm} = frozenset({_hp_eq}(e) for e in self.{_at_nm})\n",
+                                        f"{_ind_r}other_{_at_nm} = frozenset({_hp_eq}(e) for e in other.{_at_nm})\n",
+                                    ]
+                                    _eq_rep = f"{_m_and.group(1)}and self_{_at_nm} == other_{_at_nm}{_eol}"
+                                    _merged_eq = lines[: _ret_ln - 1] + _bind_lns + lines[_ret_ln - 1 : _uln - 1] + [_eq_rep] + lines[_uln:]
+                                    _try_emit("".join(_merged_eq), f"sym_attr_bind_norm:{_hp_eq}@L{_uln}", _eq_score + 0.02)
                     # (b2) General `try: <stmt> except <Exc> as e: raise <DomainExc>(str(e)) from e` error translation
                     if _st_s and not _st_s.startswith(("def ", "class ", "if ", "elif ", "else:", "for ", "while ", "try:", "except ", "finally:", "raise ", "import ", "from ", "@", "#")):
                         _domain_excs = [e for e in _cls_excs if e not in ("ValueError", "TypeError", "KeyError")][:2]
@@ -3862,7 +4075,8 @@ class GetafixASTMiner:
             except Exception:
                 pass
         # 14a. Cross-File Nary E-Stitch multi-statement macro collapse + cached expression macro instantiation + RQGM gate
-        if self.nary_estitch is not None and len(valid_out) < emit_cap:
+        # Never starve learned continual multi-statement E-Stitch macros behind blind micro-mutations (`emit_cap` checked after).
+        if self.nary_estitch is not None:
             try:
                 for _n_src, _n_desc, _n_sc in self.nary_estitch.propose_nary_macro_rewrites(
                     before_src, focus_lines=line_set, max_candidates=10
@@ -3871,7 +4085,7 @@ class GetafixASTMiner:
                         _rg = self.rqgm_epoch.score_patch_non_vacuous(before_src, _n_src, test_passed=True)
                         if not _rg.get("admitted", True):
                             continue
-                    _try_emit(_n_src, _n_desc, _n_sc)
+                    _try_emit(_n_src, _n_desc, max(float(_n_sc), 2.65))
             except Exception:
                 pass
         if self.estitch_expr_rewrites and _ftree is not None and len(valid_out) < emit_cap:
@@ -4177,32 +4391,198 @@ class GetafixASTMiner:
                         if "__PARAM_" not in _inst:
                             _try_emit("".join(lines[: ln - 1] + [f"{_ind_ev}{_inst}\n"] + lines[ln:]), f"evo_skill:{_sk.get('skill_digest', '')[:8]}@L{ln}", 2.25)
 
-        # 16b. Minimal-Subtree Transfer rewrites + Slotted/Versioned E-Graph Multi-Hunk Morphisms
+        # 16b. Minimal-Subtree Transfer rewrites + Slotted/Versioned E-Graph Multi-Hunk Morphisms + Class-Base Swaps
+        if base_ls and (self.class_base_swaps or any("class " in lines[ln - 1] for ln in base_ls if 1 <= ln <= len(lines))):
+            _exc_swap_defaults = {
+                "ValueError": ["KeyError", "TypeError", "RuntimeError"],
+                "KeyError": ["ValueError", "LookupError", "AttributeError"],
+                "TypeError": ["ValueError", "AttributeError"],
+                "RuntimeError": ["ValueError", "OSError"],
+                "Exception": ["ValueError", "RuntimeError"],
+            }
+            for ln in sorted(base_ls):
+                if not (1 <= ln <= len(lines)):
+                    continue
+                _cln = lines[ln - 1]
+                _m_cls = re.match(r"^(\s*class\s+[A-Za-z_][A-Za-z0-9_]*\s*\()([^()\n]+)(\)\s*:.*)$", _cln)
+                if _m_cls:
+                    _pre_c, _bases_c, _post_c = _m_cls.groups()
+                    _cand_bases: List[Tuple[str, float]] = []
+                    for (bb_s, ab_s), cnt_b in self.class_base_swaps.most_common(6):
+                        if bb_s == _bases_c.strip():
+                            _cand_bases.append((ab_s, min(2.90, 2.35 + 0.15 * cnt_b)))
+                    for _ab_def in _exc_swap_defaults.get(_bases_c.strip(), []):
+                        _cand_bases.append((_ab_def, 2.45))
+                    for _new_b, _b_sc in _cand_bases:
+                        if _new_b != _bases_c.strip():
+                            _ncl = f"{_pre_c}{_new_b}{_post_c}\n"
+                            _try_emit("".join(lines[: ln - 1] + [_ncl] + lines[ln:]), f"class_base_swap:{_bases_c.strip()}->{_new_b}@L{ln}", _b_sc)
+
+        _saved_emit_cap = emit_cap
+        emit_cap = max(emit_cap, len(valid_out) + 32)
         if self.mst_store is not None:
             try:
                 for rw in self.mst_store.propose_source_rewrites(before_src, focus_lines=line_set, max_candidates=12, pre_tree=_ftree):
                     if isinstance(rw, dict) and rw.get("source"):
-                        _try_emit(str(rw["source"]), f"mst:{rw.get('rule', 'subtree')}", 2.05)
+                        _try_emit(str(rw["source"]), f"mst:{rw.get('rule', 'subtree')}", 2.22)
             except Exception:
                 pass
-        if self.slotted_egraph is not None and len(valid_out) < emit_cap:
+        if self.slotted_egraph is not None:
             try:
+                _repo_nm_se = (getattr(repo, "repo_name", "") or "") if repo is not None else ""
+                _ctx_toks_se = file_bound_idents | _base_imported_syms
                 for s_src, s_desc, s_sc in self.slotted_egraph.propose_multi_hunk_rewrites(
-                    before_src, focus_lines=line_set, max_candidates=12
+                    before_src,
+                    focus_lines=line_set,
+                    ctx_tokens=_ctx_toks_se,
+                    repo=_repo_nm_se,
+                    max_candidates=14,
                 ):
                     _try_emit(s_src, s_desc, s_sc)
             except Exception:
                 pass
-        # 16b1. DominanceTreeEGraph flow-sensitive rewrites + ASTBlastRadiusGraph call-site signature sync
-        if len(valid_out) < emit_cap and len(lines) <= 2500:
+        # 16b1. DominanceTreeEGraph + DominanceFlowEqSat flow-sensitive rewrites + ASTBlastRadiusGraph call-site signature sync
+        if len(lines) <= 2500:
             try:
-                from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph, DominanceTreeEGraph
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+                    ASTBlastRadiusGraph,
+                    DominanceFlowEqSat,
+                    DominanceTreeEGraph,
+                )
 
                 _de_eg = DominanceTreeEGraph(self.slotted_egraph) if self.slotted_egraph is not None else DominanceTreeEGraph()
                 for _d_src, _d_desc, _d_sc in _de_eg.propose_dominance_rewrites(
                     before_src, focus_lines=line_set, max_candidates=10
                 ):
                     _try_emit(_d_src, _d_desc, _d_sc)
+                _df_res = DominanceFlowEqSat().analyze_and_simplify(before_src, max_candidates=6)
+                for _df_src, _df_desc, _df_sc in (_df_res.get("candidates") or ()):
+                    _try_emit(_df_src, _df_desc, _df_sc)
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import DeferredRebuildObsEGraph as _DROE
+                if _ftree is not None:
+                    _obs_eg = _DROE()
+                    for _fn_node in ast.walk(_ftree):
+                        if isinstance(_fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            _doc_s = (ast.get_docstring(_fn_node) or "").lower()
+                            _arg_names = [a.arg for a in _fn_node.args.args if a.arg not in ("self", "cls")]
+                            _body_start = int(getattr(_fn_node.body[0], "lineno", 0) or 0) if _fn_node.body else 0
+                            if (
+                                isinstance(_fn_node.body[0], ast.Expr)
+                                and isinstance(_fn_node.body[0].value, ast.Constant)
+                                and isinstance(_fn_node.body[0].value.value, str)
+                                and len(_fn_node.body) >= 2
+                            ):
+                                _body_start = int(getattr(_fn_node.body[1], "lineno", 0) or 0)
+                            if _doc_s and _arg_names and 1 <= _body_start <= len(lines):
+                                _fn_body_src = "".join(lines[_body_start - 1 : int(getattr(_fn_node, "end_lineno", _body_start) or _body_start)])
+                                _bind = lines[_body_start - 1][: len(lines[_body_start - 1]) - len(lines[_body_start - 1].lstrip())]
+                                for _an in _arg_names[:4]:
+                                    if _an.lower() not in _doc_s and len(_arg_names) > 1:
+                                        continue
+                                    if any(k in _doc_s for k in ("not be none", "cannot be none", "non-null", "must not be none")) and f"{_an} is None" not in _fn_body_src:
+                                        _g_ln = f"{_bind}if {_an} is None:\n{_bind}    raise ValueError('{_an} must not be None')\n"
+                                        _try_emit("".join(lines[: _body_start - 1] + [_g_ln] + lines[_body_start - 1 :]), f"doc_guard:none_{_an}@L{_body_start}", 2.32)
+                                    if any(k in _doc_s for k in ("non-empty", "must not be empty", "cannot be empty")) and f"not {_an}" not in _fn_body_src:
+                                        _g_ln = f"{_bind}if not {_an}:\n{_bind}    raise ValueError('{_an} must not be empty')\n"
+                                        _try_emit("".join(lines[: _body_start - 1] + [_g_ln] + lines[_body_start - 1 :]), f"doc_guard:nonempty_{_an}@L{_body_start}", 2.28)
+                                    if any(k in _doc_s for k in ("must be positive", "> 0", "strictly positive")) and f"{_an} <= 0" not in _fn_body_src:
+                                        _g_ln = f"{_bind}if {_an} <= 0:\n{_bind}    raise ValueError('{_an} must be positive')\n"
+                                        _try_emit("".join(lines[: _body_start - 1] + [_g_ln] + lines[_body_start - 1 :]), f"doc_guard:pos_{_an}@L{_body_start}", 2.28)
+                                    if any(k in _doc_s for k in ("non-negative", ">= 0", "must not be negative")) and f"{_an} < 0" not in _fn_body_src:
+                                        _g_ln = f"{_bind}if {_an} < 0:\n{_bind}    raise ValueError('{_an} must be non-negative')\n"
+                                        _try_emit("".join(lines[: _body_start - 1] + [_g_ln] + lines[_body_start - 1 :]), f"doc_guard:nonneg_{_an}@L{_body_start}", 2.28)
+                    for _node_eg in ast.walk(_ftree):
+                        if isinstance(_node_eg, ast.BinOp) and isinstance(_node_eg.op, (ast.Add, ast.Sub, ast.Mult)):
+                            _ln_eg = int(getattr(_node_eg, "lineno", 0) or 0)
+                            if base_ls and _ln_eg not in base_ls:
+                                continue
+                            if isinstance(_node_eg.right, ast.Constant) and _node_eg.right.value in (0, 1) and isinstance(_node_eg.left, ast.Name):
+                                _eid_orig = _obs_eg.add(type(_node_eg.op).__name__, [_obs_eg.add("var", obs_values=[1, 2, -3]), _obs_eg.add("const", obs_values=[_node_eg.right.value] * 3)])
+                                _eid_var = _obs_eg.add("var", obs_values=[1, 2, -3])
+                                if (isinstance(_node_eg.op, (ast.Add, ast.Sub)) and _node_eg.right.value == 0) or (isinstance(_node_eg.op, ast.Mult) and _node_eg.right.value == 1):
+                                    _obs_eg.merge(_eid_orig, _eid_var)
+                                    _obs_eg.rebuild()
+                                    if _obs_eg.find(_eid_orig) == _obs_eg.find(_eid_var) and 1 <= _ln_eg <= len(lines):
+                                        _old_seg = ast.unparse(_node_eg)
+                                        _new_seg = _node_eg.left.id
+                                        _ol_eg = lines[_ln_eg - 1]
+                                        if _old_seg in _ol_eg:
+                                            _try_emit("".join(lines[: _ln_eg - 1] + [_ol_eg.replace(_old_seg, _new_seg, 1)] + lines[_ln_eg:]), f"obs_egraph:id_elim@L{_ln_eg}", 2.24)
+                    # Call-site typed multi-line stub/helper synthesis + composition_concept_bridge_v1
+                    try:
+                        from canonical.swe_kernel.every_call_site_v1 import defined_functions as _ecs_defs2, parameter_types as _ecs_ptypes2
+                        from canonical.swe_kernel.the_callers_were_never_asked_v1 import defined_names as _cwa_defs2
+                        _ecs_d = _ecs_defs2(_ftree)
+                        _ecs_pt = _ecs_ptypes2(_ftree, _ecs_d) if _ecs_d else {}
+                        _defined_all = set(_cwa_defs2(before_src)) | set(dir(__builtins__)) if isinstance(__builtins__, dict) else set(_cwa_defs2(before_src))
+                        for _fn_h in ast.walk(_ftree):
+                            if not isinstance(_fn_h, ast.FunctionDef):
+                                continue
+                            _body_h = list(_fn_h.body or ())
+                            _doc_h = ast.get_docstring(_fn_h) or ""
+                            if _body_h and isinstance(_body_h[0], ast.Expr) and isinstance(_body_h[0].value, ast.Constant) and isinstance(_body_h[0].value.value, str):
+                                _body_core = _body_h[1:]
+                            else:
+                                _body_core = _body_h
+                            _is_stub = (
+                                not _body_core
+                                or (len(_body_core) == 1 and isinstance(_body_core[0], ast.Pass))
+                                or (len(_body_core) == 1 and isinstance(_body_core[0], ast.Expr) and isinstance(_body_core[0].value, ast.Constant) and _body_core[0].value.value is Ellipsis)
+                                or (len(_body_core) == 1 and isinstance(_body_core[0], ast.Raise) and isinstance(_body_core[0].exc, ast.Call) and isinstance(_body_core[0].exc.func, ast.Name) and _body_core[0].exc.func.id == "NotImplementedError")
+                                or (len(_body_core) == 1 and isinstance(_body_core[0], ast.Return) and isinstance(_body_core[0].value, ast.Constant) and _body_core[0].value.value is None)
+                            )
+                            _args_h = [a.arg for a in _fn_h.args.args if a.arg not in ("self", "cls")]
+                            if _is_stub and _args_h:
+                                _sl_h = int(getattr(_body_core[0], "lineno", _fn_h.lineno + 1) if _body_core else _fn_h.lineno + 1)
+                                _el_h = int(getattr(_body_core[-1], "end_lineno", _sl_h) if _body_core else _sl_h)
+                                if 1 <= _sl_h <= _el_h <= len(lines):
+                                    _ind_h = " " * (int(getattr(_fn_h, "col_offset", 0)) + 4)
+                                    _p0 = _args_h[0]
+                                    _t0 = _ecs_pt.get((_fn_h.name, _p0), "")
+                                    _dl = _doc_h.lower()
+                                    _cand_bodies: List[Tuple[str, str]] = []
+                                    if "str" in _t0 or any(w in _dl for w in ("lower", "strip", "normalize", "clean", "string")):
+                                        _cand_bodies.append((
+                                            f"{_ind_h}if {_p0} is None:\n{_ind_h}    return ''\n{_ind_h}return str({_p0}).strip().lower()\n",
+                                            f"callsite_helper:str_norm@{_fn_h.name}",
+                                        ))
+                                    if "list" in _t0 or "dict" in _t0 or any(w in _dl for w in ("unique", "dedup", "distinct", "preserve order")):
+                                        _cand_bodies.append((
+                                            f"{_ind_h}if not {_p0}:\n{_ind_h}    return []\n{_ind_h}seen = set()\n{_ind_h}out = []\n{_ind_h}for item in {_p0}:\n{_ind_h}    if item not in seen:\n{_ind_h}        seen.add(item)\n{_ind_h}        out.append(item)\n{_ind_h}return out\n",
+                                            f"callsite_helper:dedup_list@{_fn_h.name}",
+                                        ))
+                                    if "int" in _t0 or "float" in _t0 or any(w in _dl for w in ("clamp", "sum", "total", "double", "square", "average", "mean")):
+                                        if len(_args_h) == 1:
+                                            # Try composition_concept_bridge_v1 from doctests if present
+                                            _dt_pairs = re.findall(rf">>>\s*{re.escape(_fn_h.name)}\(\s*(-?\d+)\s*\)\s*\n\s*(-?\d+)", _doc_h)
+                                            if len(_dt_pairs) >= 2:
+                                                try:
+                                                    from canonical.swe_kernel.composition_concept_bridge_v1 import synthesize_with_concepts as _ccb_synth
+                                                    _ex_ccb = [(int(a), int(b)) for a, b in _dt_pairs[:6]]
+                                                    _ccb_res = _ccb_synth({"examples": _ex_ccb, "grammar": ["x", "0", "1", "2", "+", "-", "*", "//"]}, max_depth=3)
+                                                    if isinstance(_ccb_res, dict) and _ccb_res.get("program"):
+                                                        _expr_ccb = str(_ccb_res["program"]).replace("x", _p0)
+                                                        _cand_bodies.append((f"{_ind_h}return {_expr_ccb}\n", f"concept_bridge:{_fn_h.name}"))
+                                                except Exception:
+                                                    pass
+                                            _cand_bodies.append((
+                                                f"{_ind_h}if not {_p0}:\n{_ind_h}    return 0\n{_ind_h}return sum({_p0}) if isinstance({_p0}, (list, tuple, set)) else {_p0}\n",
+                                                f"callsite_helper:num_fold@{_fn_h.name}",
+                                            ))
+                                    for _b_txt, _b_tag in _cand_bodies[:3]:
+                                        _try_emit("".join(lines[: _sl_h - 1] + [_b_txt] + lines[_el_h:]), _b_tag, 2.26)
+                        # Undefined local helper synthesis when a caller invokes an undefined function
+                        for _call_nd in ast.walk(_ftree):
+                            if isinstance(_call_nd, ast.Call) and isinstance(_call_nd.func, ast.Name):
+                                _hn = _call_nd.func.id
+                                if _hn not in _defined_all and not _hn.startswith("__") and len(_call_nd.args) >= 1:
+                                    _h_args = [f"arg{i}" for i in range(len(_call_nd.args))]
+                                    _ln_c = int(getattr(_call_nd, "lineno", 1) or 1)
+                                    _h_def = f"def {_hn}({', '.join(_h_args)}):\n    if {_h_args[0]} is None:\n        return None\n    return {_h_args[0]}\n\n"
+                                    _try_emit(_h_def + before_src, f"callsite_helper:undef_{_hn}@L{_ln_c}", 2.15)
+                                    break
+                    except Exception:
+                        pass
                 _br_focus = ASTBlastRadiusGraph.correlated_focus_lines(before_src, line_set, max_hops=1)
                 for _b_src, _b_desc, _b_sc in ASTBlastRadiusGraph.propose_callsite_signature_sync(
                     before_src, focus_lines=_br_focus, max_candidates=8
@@ -4210,6 +4590,7 @@ class GetafixASTMiner:
                     _try_emit(_b_src, _b_desc, _b_sc)
             except Exception:
                 pass
+        emit_cap = _saved_emit_cap
         # 16b2. Instant SWE Skill Store ΔAST micro-ops, LGG AST skills & block skills (SWE-smith + dev-mined, cached)
         if len(valid_out) < emit_cap and len(lines) <= 2500:
             try:
@@ -4318,6 +4699,22 @@ class GetafixASTMiner:
                         merged = list(lines)
                         for i1, i2, repl_l, _, _ in non_overlap:
                             merged[i1:i2] = repl_l
+                        try:
+                            from canonical.swe_kernel.skill_sequence_verify_v1 import verify_sequence as _ssv_verify
+                            _hunk_skills = [
+                                (
+                                    f"hunk_{hi}",
+                                    (lambda _src, _i1=i1, _i2=i2, _rl=repl_l: (
+                                        lambda _ls: "".join(_ls[:_i1] + _rl + _ls[_i2:])
+                                    )(_src.splitlines(keepends=True))),
+                                )
+                                for hi, (i1, i2, repl_l, _, _) in enumerate(non_overlap)
+                            ]
+                            _seq_chk = _ssv_verify("".join(lines), _hunk_skills)
+                            if not _seq_chk.get("ok", True):
+                                return
+                        except Exception:
+                            pass
                         _try_emit("".join(merged), f"multi_hunk_compose:{tag}:{len(non_overlap)}", max(x[3] for x in non_overlap) + boost)
 
                 if 2 <= len(clusters) <= 12:
@@ -4409,9 +4806,184 @@ class GetafixASTMiner:
                             new_p_nm = f"extra_{n_params}"
                             d_cand = d_orig.replace("):", f", {new_p_nm}=None):", 1)
                             _try_emit("".join(lines[: d_ln - 1] + [d_cand] + lines[d_ln:]), f"arity_sync_def:{callee_nm}@L{d_ln}", 2.05)
-                    elif n_call + 1 == n_params and fdef.args.defaults:
-                        # FunctionDef has extra arg with default -> propagate at targeted Call if needed
-                        pass
+                    elif n_call + 1 == n_params and 1 <= c_ln <= len(lines):
+                        # FunctionDef expects 1 more positional arg than Call passes -> supply matching local or empty container/default
+                        _c_orig = lines[c_ln - 1]
+                        _missing_p = [a.arg for a in fdef.args.args if a.arg not in ("self", "cls")][-1]
+                        _cands_arg = ["set()", "[]", "{}", "None", "0", "False"]
+                        if _missing_p in file_bound_idents:
+                            _cands_arg.insert(0, _missing_p)
+                        try:
+                            _call_s_ar = ast.unparse(nd_c)
+                            if _call_s_ar in _c_orig and _call_s_ar.endswith(")"):
+                                for _fa_val in _cands_arg[:5]:
+                                    _sep_ar = ", " if (nd_c.args or nd_c.keywords) else ""
+                                    _new_call_ar = f"{_call_s_ar[:-1]}{_sep_ar}{_fa_val})"
+                                    _try_emit("".join(lines[: c_ln - 1] + [_c_orig.replace(_call_s_ar, _new_call_ar, 1)] + lines[c_ln:]), f"arity_fill_call:{callee_nm}:{_fa_val}@L{c_ln}", 2.32)
+                        except Exception:
+                            pass
+
+                # General Assert-to-Guard, Synchronized Call-Prefix Swap & Try/Except Domain-Exception Lift
+                if base_ls and len(lines) <= 2500:
+                    _exc_cands = list(dict.fromkeys([e for e in swelsp_exceptions if e] + ["ValueError", "TypeError"]))
+                    # 1. Assert -> If-Not-Raise(InScopeExc)
+                    for _nd_a in ast.walk(_ftree):
+                        if isinstance(_nd_a, ast.Assert):
+                            _alo = int(getattr(_nd_a, "lineno", 0) or 0)
+                            _ahi = int(getattr(_nd_a, "end_lineno", _alo) or _alo)
+                            if _alo in base_ls and 1 <= _alo <= _ahi <= len(lines):
+                                try:
+                                    _test_s = ast.unparse(_nd_a.test)
+                                    _msg_s = ast.unparse(_nd_a.msg) if _nd_a.msg is not None else repr(f"Assertion failed: {_test_s}")
+                                    _ind_a = lines[_alo - 1][: len(lines[_alo - 1]) - len(lines[_alo - 1].lstrip())]
+                                    _neg_s = _test_s[4:] if _test_s.startswith("not ") else f"not ({_test_s})"
+                                    if isinstance(_nd_a.test, (ast.Call, ast.Name, ast.Attribute)):
+                                        _neg_s = f"not {_test_s}"
+                                    for _ex_nm in _exc_cands[:3]:
+                                        _rep_a = f"{_ind_a}if {_neg_s}:\n{_ind_a}    raise {_ex_nm}({_msg_s})\n"
+                                        _try_emit("".join(lines[: _alo - 1] + [_rep_a] + lines[_ahi:]), f"assert_to_guard:{_ex_nm}@L{_alo}", 2.38)
+                                except Exception:
+                                    pass
+                    # 2. Synchronized Call-Prefix Swap across all focus calls to same-file helper
+                    _calls_by_fn: Dict[str, List[ast.Call]] = defaultdict(list)
+                    for _nd_c in _target_calls_all:
+                        if isinstance(_nd_c.func, ast.Name) and not _nd_c.keywords:
+                            _calls_by_fn[_nd_c.func.id].append(_nd_c)
+                    for _old_fn, _clist in _calls_by_fn.items():
+                        if not _clist:
+                            continue
+                        _n_old_args = len(_clist[0].args)
+                        if _n_old_args < 1:
+                            continue
+                        for _new_fn, (_min_p, _max_p) in _mod_fns_all.items():
+                            if _new_fn == _old_fn or _new_fn.startswith("__"):
+                                continue
+                            if _min_p <= _n_old_args and _max_p >= 1 and _max_p <= _n_old_args:
+                                _keep_k = min(_max_p, _n_old_args)
+                                _patched_cs = list(lines)
+                                _changed_cs = 0
+                                for _cl in sorted(_clist, key=lambda n: (int(getattr(n, "lineno", 0)), int(getattr(n, "col_offset", 0))), reverse=True):
+                                    _clo = int(getattr(_cl, "lineno", 0) or 0)
+                                    _chi = int(getattr(_cl, "end_lineno", _clo) or _clo)
+                                    if _clo == _chi and 1 <= _clo <= len(_patched_cs) and len(_cl.args) >= _keep_k:
+                                        _c0 = int(getattr(_cl, "col_offset", 0))
+                                        _c1 = int(getattr(_cl, "end_col_offset", _c0) or _c0)
+                                        try:
+                                            _new_args = ", ".join(ast.unparse(a) for a in _cl.args[:_keep_k])
+                                            _ln_s = _patched_cs[_clo - 1]
+                                            _patched_cs[_clo - 1] = _ln_s[:_c0] + f"{_new_fn}({_new_args})" + _ln_s[_c1:]
+                                            _changed_cs += 1
+                                        except Exception:
+                                            pass
+                                if _changed_cs >= 1:
+                                    _try_emit("".join(_patched_cs), f"sync_call_swap:{_old_fn}->{_new_fn}x{_changed_cs}", 2.34 if _changed_cs >= 2 else 2.08)
+                    # 3. Try/Except Domain-Exception Lift on focused call-assignments + DictComp -> setdefault first-wins loop
+                    for _nd_dc in ast.walk(_ftree):
+                        if isinstance(_nd_dc, ast.Assign) and len(_nd_dc.targets) == 1 and isinstance(_nd_dc.value, ast.DictComp):
+                            _dlo = int(getattr(_nd_dc, "lineno", 0) or 0)
+                            _dhi = int(getattr(_nd_dc, "end_lineno", _dlo) or _dlo)
+                            if _dlo in base_ls or any(_dlo <= bl <= _dhi for bl in base_ls):
+                                if 1 <= _dlo <= _dhi <= len(lines) and len(_nd_dc.value.generators) == 1:
+                                    _gen = _nd_dc.value.generators[0]
+                                    try:
+                                        _tgt_s = ast.unparse(_nd_dc.targets[0])
+                                        _k_s = ast.unparse(_nd_dc.value.key)
+                                        _v_s = ast.unparse(_nd_dc.value.value)
+                                        _it_t = ast.unparse(_gen.target)
+                                        _it_s = ast.unparse(_gen.iter)
+                                        _ind_dc = lines[_dlo - 1][: len(lines[_dlo - 1]) - len(lines[_dlo - 1].lstrip())]
+                                        _dc_lines = [f"{_ind_dc}{_tgt_s} = {{}}\n", f"{_ind_dc}for {_it_t} in {_it_s}:\n"]
+                                        _inner_ind = _ind_dc + "    "
+                                        for _ifc in _gen.ifs:
+                                            _dc_lines.append(f"{_inner_ind}if {ast.unparse(_ifc)}:\n")
+                                            _inner_ind += "    "
+                                        _dc_lines.append(f"{_inner_ind}{_tgt_s}.setdefault({_k_s}, {_v_s})\n")
+                                        _try_emit("".join(lines[: _dlo - 1] + _dc_lines + lines[_dhi:]), f"dictcomp_to_setdefault@L{_dlo}", 2.34)
+                                    except Exception:
+                                        pass
+                    if len(_exc_cands) >= 2:
+                        _cause_excs = [e for e in _exc_cands if any(k in e for k in ("Invalid", "Attribute", "Type", "Value", "Key"))]
+                        _dom_excs = [e for e in _exc_cands if any(k in e for k in ("Error", "Invalid", "Filename"))]
+                        if _cause_excs and _dom_excs:
+                            for _ln_t in sorted(base_ls)[:4]:
+                                if not (1 <= _ln_t <= len(lines)):
+                                    continue
+                                _oln_t = lines[_ln_t - 1]
+                                _st_t = _oln_t.strip()
+                                if "=" in _st_t and "(" in _st_t and not _st_t.startswith(("if ", "elif ", "while ", "for ", "def ", "class ", "try:", "except ", "return ", "raise ")):
+                                    _ind_t = _oln_t[: len(_oln_t) - len(_oln_t.lstrip())]
+                                    for _ce in _cause_excs[:2]:
+                                        for _de in _dom_excs[:2]:
+                                            if _ce == _de:
+                                                continue
+                                            _wrap_t = (
+                                                f"{_ind_t}try:\n"
+                                                f"{_ind_t}    {_st_t}\n"
+                                                f"{_ind_t}except {_ce} as e:\n"
+                                                f"{_ind_t}    raise {_de}(str(e)) from e\n"
+                                            )
+                                            _try_emit("".join(lines[: _ln_t - 1] + [_wrap_t] + lines[_ln_t:]), f"try_lift:{_ce}->{_de}@L{_ln_t}", 2.18)
+                    # 4. General AST Guard/Slots Morphisms (`isascii_guard`, `guard_raise_unindent`, `class_slots_from_init`)
+                    for _nd_m in ast.walk(_ftree):
+                        if isinstance(_nd_m, ast.If):
+                            _ilo = int(getattr(_nd_m, "lineno", 0) or 0)
+                            _ihi = int(getattr(_nd_m, "end_lineno", _ilo) or _ilo)
+                            if not (_ilo in base_ls or any(_ilo <= bl <= _ihi for bl in base_ls)):
+                                continue
+                            # 4a. Guard-Raise-Unindent (`if cond: return ... else: return B` -> `if cond: raise Exc(...)\nB`)
+                            if _nd_m.orelse and len(_nd_m.body) == 1 and len(_nd_m.orelse) <= 3 and isinstance(_nd_m.body[0], ast.Return):
+                                _ind_if = lines[_ilo - 1][: len(lines[_ilo - 1]) - len(lines[_ilo - 1].lstrip())]
+                                _el_lo = int(getattr(_nd_m.orelse[0], "lineno", 0) or 0)
+                                _el_hi = int(getattr(_nd_m.orelse[-1], "end_lineno", _el_lo) or _el_lo)
+                                if 1 <= _ilo < _el_lo <= _el_hi <= len(lines) and (_el_hi - _ilo) <= 10:
+                                    _unind_body = [
+                                        (lines[k][4:] if lines[k].startswith(_ind_if + "    ") else lines[k])
+                                        for k in range(_el_lo - 1, _el_hi)
+                                    ]
+                                    for _ex_g in _exc_cands[:3]:
+                                        _msg_g = repr(f"Invalid {_ex_g}")
+                                        _rep_g = [lines[_ilo - 1], f"{_ind_if}    raise {_ex_g}({_msg_g})\n"] + _unind_body
+                                        _try_emit("".join(lines[: _ilo - 1] + _rep_g + lines[_el_hi:]), f"guard_raise_unindent:{_ex_g}@L{_ilo}", 2.36)
+                            # 4b. String-ASCII validation guard inside prefix/string-method `if <var>...:`
+                            if isinstance(_nd_m.test, ast.Call) and isinstance(_nd_m.test.func, ast.Attribute):
+                                _rcvr = _nd_m.test.func.value
+                                if isinstance(_rcvr, ast.Attribute) and isinstance(_rcvr.value, ast.Name):
+                                    _sv_nm = _rcvr.value.id
+                                elif isinstance(_rcvr, ast.Name):
+                                    _sv_nm = _rcvr.id
+                                else:
+                                    _sv_nm = ""
+                                if _sv_nm and _nd_m.test.func.attr in ("startswith", "endswith", "lower", "upper", "strip", "decode") and 1 <= _ilo <= len(lines):
+                                    _ind_b = lines[_ilo - 1][: len(lines[_ilo - 1]) - len(lines[_ilo - 1].lstrip())] + "    "
+                                    for _ex_a in _exc_cands[:2]:
+                                        _as_blk = f"{_ind_b}if not {_sv_nm}.isascii():\n{_ind_b}    raise {_ex_a}(f'Non-ASCII {_sv_nm}: {{{_sv_nm}!r}}')\n"
+                                        _try_emit("".join(lines[:_ilo] + [_as_blk] + lines[_ilo:]), f"isascii_guard:{_ex_a}@L{_ilo}", 2.28)
+                        elif isinstance(_nd_m, ast.ClassDef):
+                            _clo = int(getattr(_nd_m, "lineno", 0) or 0)
+                            _chi = int(getattr(_nd_m, "end_lineno", _clo) or _clo)
+                            if any(abs(_clo - bl) <= 12 for bl in base_ls) and not any(
+                                isinstance(st, ast.Assign) and any(isinstance(tg, ast.Name) and tg.id == "__slots__" for tg in st.targets)
+                                for st in _nd_m.body
+                            ):
+                                _slot_attrs: Set[str] = set()
+                                _init_ln = 0
+                                for _st in _nd_m.body:
+                                    if isinstance(_st, ast.FunctionDef) and _st.name == "__init__":
+                                        _init_ln = int(getattr(_st, "lineno", 0) or 0)
+                                        for _sub in ast.walk(_st):
+                                            if isinstance(_sub, ast.Assign):
+                                                for _tg in _sub.targets:
+                                                    if isinstance(_tg, ast.Attribute) and isinstance(_tg.value, ast.Name) and _tg.value.id == "self":
+                                                        _slot_attrs.add(_tg.attr)
+                                            elif isinstance(_sub, ast.AnnAssign) and isinstance(_sub.target, ast.Attribute) and isinstance(_sub.target.value, ast.Name) and _sub.target.value.id == "self":
+                                                _slot_attrs.add(_sub.target.attr)
+                                if _slot_attrs and _init_ln > _clo:
+                                    _ind_c = lines[_init_ln - 1][: len(lines[_init_ln - 1]) - len(lines[_init_ln - 1].lstrip())]
+                                    _slots_tup = ", ".join(repr(a) for a in sorted(_slot_attrs))
+                                    if len(_slot_attrs) == 1:
+                                        _slots_tup += ","
+                                    _slots_ln = f"{_ind_c}__slots__ = ({_slots_tup})\n\n"
+                                    _try_emit("".join(lines[: _init_ln - 1] + [_slots_ln] + lines[_init_ln - 1:]), f"class_slots_from_init@L{_init_ln}", 2.32)
 
         # 16b2. In-Scope Comprehension & Unary Normalizer Lifting (`map(f, xs)` / `f(x)` over local helpers)
         if len(valid_out) < emit_cap and base_ls:
@@ -4507,6 +5079,79 @@ class GetafixASTMiner:
         else:
             valid_out.sort(key=lambda x: -x[2])
         return valid_out[:max_candidates]
+
+    def evolve_verified_skills(
+        self,
+        pairs: Sequence[Tuple[str, str]],
+        *,
+        max_skills: int = 32,
+        target_lines_fn: Optional[Callable[[str, str], Sequence[int]]] = None,
+    ) -> Dict[str, Any]:
+        """Atria Dawn + Sage-Evolve Verifiable Experience Pipeline (weights=0).
+
+        1. Runs `generate_candidates` on each `(before, after)` pair.
+        2. Admits ONLY strictly verified completable trajectories (`ast_equivalent`).
+        3. Compresses admitted trajectories via `SlottedVersionedEGraph` + `MinimalSubtreeTransferStore`
+           and promotes verified macros into `self.skill_bank` & `self.advantage`.
+        """
+        verified_pairs: List[Tuple[str, str]] = []
+        promoted_rules: List[str] = []
+        for b, a in pairs:
+            if not isinstance(b, str) or not isinstance(a, str) or b == a:
+                continue
+            if len(b.splitlines()) > 2500:
+                continue
+            t_lines: List[int] = []
+            if target_lines_fn is not None:
+                t_lines = list(target_lines_fn(b, a))
+            else:
+                bl, al = b.splitlines(), a.splitlines()
+                sm = difflib.SequenceMatcher(None, bl, al, autojunk=False)
+                for tag, i1, i2, _j1, _j2 in sm.get_opcodes():
+                    if tag == "equal":
+                        continue
+                    t_lines.extend([max(1, min(len(bl), i1 + 1))] if tag == "insert" else range(i1 + 1, i2 + 1))
+                t_lines = sorted(set(t_lines))[:16]
+            cands = self.generate_candidates(b, target_lines=t_lines, max_candidates=120)
+            hit_rule = None
+            for cs, rdesc, _ in cands:
+                if ast_equivalent(cs, a):
+                    hit_rule = rdesc
+                    break
+            if hit_rule is not None:
+                verified_pairs.append((b, a))
+                promoted_rules.append(hit_rule.split("@", 1)[0])
+                self.advantage.observe("verifiable_exp", hit_rule.split("@", 1)[0], 1.0)
+            if len(verified_pairs) >= max_skills:
+                break
+        _estitch_stats: Dict[str, Any] = {}
+        if verified_pairs:
+            try:
+                from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
+                if self.mst_store is None:
+                    self.mst_store = MinimalSubtreeTransferStore()
+                self.mst_store.fit(verified_pairs)
+                _estitch_stats = self.mst_store.compress_library_estitch() or {}
+            except Exception:
+                pass
+            try:
+                _nary_res = self.mine_nary_estitch_macros(verified_pairs, max_macros=6, rounds=2)
+                if _nary_res.get("macros"):
+                    _estitch_stats["nary_macros"] = len(_nary_res["macros"])
+            except Exception:
+                pass
+            try:
+                if self.slotted_egraph is not None:
+                    self.slotted_egraph.fit_pairs(verified_pairs)
+            except Exception:
+                pass
+        return {
+            "checked": len(pairs),
+            "verified_trajectories": len(verified_pairs),
+            "promoted_rules": sorted(set(promoted_rules)),
+            "estitch_compressed": _estitch_stats,
+            "weights": 0,
+        }
 
     @staticmethod
     def mine_nary_estitch_macros(
@@ -5043,8 +5688,150 @@ def closed_loop_repair_file(
             cands.insert(0, (_ccu_res["fix"], "comprehensive_calculation_understanding", 0.785))
     except Exception:
         pass
+    # Wire repo_native_component_mining_v1 (sibling package components) + operator_generalization_v1
+    try:
+        from canonical.swe_kernel.repo_native_component_mining_v1 import symbols as _rncm_syms
+        if repo is not None and getattr(repo, "sources", None):
+            _imported_in_file = {n for n in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", before_src)}
+            _repo_comp_hits: List[Tuple[str, str]] = []
+            for _mod_path, _mod_src in list(repo.sources.items())[:40]:
+                if not isinstance(_mod_src, str) or _mod_src == before_src:
+                    continue
+                _mod_dotted = str(_mod_path).replace("/", ".").removesuffix(".py").removesuffix(".__init__")
+                for _sym_r in _rncm_syms(_mod_src):
+                    if not _sym_r.startswith("_") and _sym_r not in _imported_in_file and (
+                        "valid" in _sym_r.lower() or "norm" in _sym_r.lower() or "check" in _sym_r.lower() or "parse" in _sym_r.lower()
+                    ):
+                        _repo_comp_hits.append((_mod_dotted, _sym_r))
+                        if len(_repo_comp_hits) >= 4:
+                            break
+                if len(_repo_comp_hits) >= 4:
+                    break
+            if _repo_comp_hits and target_lines:
+                _lines_r = before_src.splitlines(keepends=True)
+                for _mod_dot, _sym_r in _repo_comp_hits[:2]:
+                    _imp_line = f"from {_mod_dot} import {_sym_r}\n"
+                    for _tl in list(target_lines)[:2]:
+                        if 1 <= int(_tl) <= len(_lines_r):
+                            _ol_r = _lines_r[int(_tl) - 1]
+                            try:
+                                _tl_tree = ast.parse(_ol_r.strip())
+                                _var_names = [
+                                    _n.id for _n in ast.walk(_tl_tree)
+                                    if isinstance(_n, ast.Name) and isinstance(_n.ctx, ast.Load)
+                                ]
+                            except SyntaxError:
+                                _var_names = re.findall(r"\b([a-z_][a-z0-9_]*)\b", _ol_r)
+                            for _vn_r in dict.fromkeys(_var_names):
+                                if _vn_r in ("return", "if", "else", "True", "False", "None"):
+                                    continue
+                                _nc_r = re.sub(rf"\b{re.escape(_vn_r)}\b", f"{_sym_r}({_vn_r})", _ol_r, count=1)
+                                if _nc_r != _ol_r:
+                                    cands.append((_imp_line + "".join(_lines_r[: int(_tl) - 1] + [_nc_r] + _lines_r[int(_tl) :]), f"repo_native_comp:{_mod_dot}.{_sym_r}@L{_tl}", 0.74))
+                                    break
+    except Exception:
+        pass
+    try:
+        from canonical.swe_kernel.operator_generalization_v1 import propose_operator_swaps as _og_propose
+        for _op_from, _op_to in (("<=", "<"), (">=", ">"), ("<", "<="), (">", ">="), ("==", "!=")):
+            _og_cands = _og_propose({"before": _op_from, "after": _op_to, "language": "python"}, before_src, target_language="python")
+            for _og_src in (_og_cands or ())[:2]:
+                if isinstance(_og_src, str) and _og_src != before_src:
+                    cands.append((_og_src, f"op_gen:{_op_from}->{_op_to}", 0.68))
+    except Exception:
+        pass
+    # Wire canonical/swe_kernel/prior_owned_insertions_v1 (pure insertions keyed by owner & preceding stmt shape)
+    try:
+        from canonical.swe_kernel.prior_owned_insertions_v1 import (
+            candidates as _poi_cands,
+            mine as _poi_mine,
+        )
+        _poi_idx = getattr(repo, "prior_owned_index", None) if repo is not None else None
+        _poi_rel = str(getattr(repo, "target_relpath", "") or "") if repo is not None else ""
+        _poi_root = getattr(repo, "root", None) if repo is not None else None
+        if _poi_idx is None and _poi_root is not None and _poi_rel.endswith(".py"):
+            _poi_p = Path(_poi_root)
+            if (_poi_p / ".git").exists():
+                import subprocess as _sp_poi
+                _hd = _sp_poi.run(["git", "rev-parse", "HEAD"], cwd=_poi_p, capture_output=True, text=True, timeout=3)
+                if _hd.returncode == 0 and _hd.stdout.strip():
+                    _poi_idx = _poi_mine(_poi_p, _hd.stdout.strip(), [_poi_rel], 32)
+        if isinstance(_poi_idx, Mapping) and _poi_idx and _poi_rel:
+            _poi_lines = list(target_lines) if target_lines else list(range(1, min(before_src.count("\n") + 2, 160)))
+            for _poi_src, _poi_meta in _poi_cands(before_src, _poi_rel, _poi_lines, _poi_idx, budget=6):
+                if isinstance(_poi_src, str) and _poi_src != before_src:
+                    cands.append((_poi_src, f"prior_owned_ins:{_poi_meta.get('owner', '')}", 0.71))
+    except Exception:
+        pass
+    # Wire OverfitRerankerMicroModel + AstOpcodeMicroLM (minimal_micro_models_v1) + RepairAdmissionGate (repair_admission_v1)
+    try:
+        from canonical.swe_kernel.minimal_micro_models_v1 import (
+            AstOpcodeMicroLM as _AstLM,
+            OverfitRerankerMicroModel as _ORM,
+            extract_rerank_features as _extract_rf,
+        )
+        _doc_top = ""
+        try:
+            _bt = ast.parse(before_src)
+            _doc_top = ast.get_docstring(_bt) or " ".join(
+                (ast.get_docstring(_fn) or "") for _fn in ast.walk(_bt) if isinstance(_fn, ast.FunctionDef)
+            )[:600]
+        except Exception:
+            _doc_top = ""
+        _ast_lm: Optional[_AstLM] = None
+        if len(cands) > 1:
+            _train_srcs = [before_src]
+            if repo is not None and getattr(repo, "sources", None):
+                _train_srcs.extend(s for s in list(repo.sources.values())[:20] if isinstance(s, str))
+            if len(_train_srcs) >= 2 or len(before_src) >= 120:
+                _ast_lm = _AstLM(max_order=3)
+                _ast_lm.fit_sources(_train_srcs)
+        if (_doc_top or _ast_lm is not None) and len(cands) > 1:
+            _orm = _ORM()
+            _reranked = []
+            for _idx_c, (_cs, _rd, _pr) in enumerate(cands):
+                _cue_bonus = 0.0
+                if _doc_top:
+                    _opk = _rd.split(":", 1)[0]
+                    _fv = _extract_rf(before_src, {"source": _cs, "op_kind": _opk, "score": float(_pr), "delta": 1}, _doc_top, n_ex_passers=max(1, len(cands)), buggy_passed_ex=False)
+                    _cue_bonus = 0.08 * float(_fv[3]) - 0.12 * float(_fv[4]) - 0.15 * float(_fv[5])
+                _ce_bonus = 0.0
+                if _ast_lm is not None and _idx_c < 40:
+                    try:
+                        _ce = float(_ast_lm.eval_cross_entropy([_cs]).get("bits_per_node", 4.0))
+                        _ce_bonus = max(-0.04, min(0.04, 0.02 * (3.0 - _ce)))
+                    except Exception:
+                        _ce_bonus = 0.0
+                _reranked.append((float(_pr) + _cue_bonus + _ce_bonus, -_idx_c, (_cs, _rd, _pr)))
+            _reranked.sort(reverse=True)
+            cands = [item[2] for item in _reranked]
+    except Exception:
+        pass
     tested = 0
+    _admission_refused = 0
     for cand_src, rule_desc, prior in cands:
+        try:
+            from canonical.swe_kernel.repair_admission_v1 import literal_leaks as _ra_leaks, param_amnesia as _ra_amnesia, constant_body as _ra_const
+            # Ignore benign ValueError(...) raise strings introduced by doc_guard when checking test-literal leaks
+            _leaks = [
+                lk for lk in _ra_leaks(cand_src, before_src)
+                if not (rule_desc.startswith("doc_guard:") and lk[0] == "str")
+            ]
+            if _leaks or _ra_const(cand_src) or _ra_amnesia(cand_src, before_src):
+                _admission_refused += 1
+                continue
+        except Exception:
+            pass
+        try:
+            from canonical.swe_kernel.transition_verifier_v1 import PYTHON_OPERATIONS as _TV_PY_OPS, verify_python as _tv_verify_py
+            _tv_op = rule_desc.split(":", 1)[0].strip()
+            if _tv_op in _TV_PY_OPS:
+                _tv_err = _tv_verify_py(before_src, cand_src, _tv_op)
+                if _tv_err:
+                    _admission_refused += 1
+                    continue
+        except Exception:
+            pass
         tested += 1
         res = zygote.run_candidate(cand_src, test_fn) if use_cow else zygote._run_inproc(cand_src, test_fn, time.perf_counter())
         if res["passed"]:
@@ -5053,6 +5840,39 @@ def closed_loop_repair_file(
                 _verdict_hash = _cve_sha(cand_src)[:12]
             except Exception:
                 _verdict_hash = ""
+            _non_vacuous = None
+            try:
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import non_vacuity_mutation_check as _nv_check
+                _nv = _nv_check(before_src, cand_src, lambda _ms: bool((zygote.run_candidate(_ms, test_fn) if use_cow else zygote._run_inproc(_ms, test_fn, time.perf_counter())).get("passed")))
+                _non_vacuous = _nv.get("non_vacuous")
+            except Exception:
+                pass
+            _caller_types: Dict[str, str] = {}
+            try:
+                from canonical.swe_kernel.every_call_site_v1 import defined_functions as _ecs_defs, parameter_types as _ecs_ptypes
+                from canonical.swe_kernel.the_callers_were_never_asked_v1 import defined_names as _cwa_defs
+                _tree_c = ast.parse(cand_src)
+                _defs_c = _ecs_defs(_tree_c)
+                if _defs_c:
+                    for (_fn_k, _pn_k), _tk_v in _ecs_ptypes(_tree_c, _defs_c).items():
+                        _caller_types[f"{_fn_k}.{_pn_k}"] = _tk_v
+                _ = _cwa_defs(cand_src)
+            except Exception:
+                pass
+            _behavioural_hunks = None
+            try:
+                from canonical.swe_kernel.what_the_verifier_actually_pins_v1 import (
+                    hunks as _pin_hunks,
+                    is_behavioural as _pin_is_beh,
+                    typing_only as _pin_typing_only,
+                )
+                _hk_list = _pin_hunks(before_src, cand_src)
+                _behavioural_hunks = sum(
+                    1 for _hk in _hk_list
+                    if _pin_is_beh(cand_src, _hk) and not _pin_typing_only(cand_src, _hk)
+                )
+            except Exception:
+                pass
             m.advantage.observe("swe_patch", rule_desc, 1.0)
             diff = "".join(difflib.unified_diff(
                 before_src.splitlines(keepends=True),
@@ -5070,8 +5890,92 @@ def closed_loop_repair_file(
                 "elapsed_ms": res["elapsed_ms"],
                 "mode": res["mode"],
                 **({"equiv_digest": _verdict_hash} if _verdict_hash else {}),
+                **({"non_vacuous": _non_vacuous} if _non_vacuous is not None else {}),
+                **({"caller_param_types": _caller_types} if _caller_types else {}),
+                **({"behavioural_hunks": _behavioural_hunks} if _behavioural_hunks is not None else {}),
+                **({"admission_refused": _admission_refused} if _admission_refused else {}),
             }
         m.advantage.observe("swe_patch", rule_desc, 0.0)
+    # Refusal-Acquire-Retry (refusal_acquire_retry_v1) fallback for inverted/context-free operator rewrites
+    try:
+        from canonical.swe_kernel.refusal_acquire_retry_v1 import acquire_and_retry as _rar_acquire
+        for _op_b, _op_a in (("<=", "<"), (">=", ">"), ("<", "<="), (">", ">="), ("==", "!="), ("!=", "==")):
+            _rar_rule = {
+                "pattern_tokens": [("op", _op_b)],
+                "replacement_tokens": [("op", _op_a)],
+            }
+            _rar_res = _rar_acquire(
+                rule=_rar_rule,
+                source_text=before_src,
+                target_language="python",
+                verifier=lambda _cs: bool((zygote.run_candidate(_cs, test_fn) if use_cow else zygote._run_inproc(_cs, test_fn, time.perf_counter())).get("passed")),
+            )
+            if isinstance(_rar_res, dict) and _rar_res.get("pass") and _rar_res.get("patched_source"):
+                _ps_rar = str(_rar_res["patched_source"])
+                tested += 1
+                return {
+                    "repaired": True,
+                    "source": _ps_rar,
+                    "rule": f"refusal_acquire_retry:{_op_b}->{_op_a}",
+                    "prior": 0.72,
+                    "tested": tested,
+                    "elapsed_ms": float(_rar_res.get("elapsed_ms") or 0.0),
+                    "mode": "refusal_acquire_retry",
+                }
+    except Exception:
+        pass
+    # ObservablePreconditionIndex live runtime witness fallback when static candidates miss
+    try:
+        from canonical.swe_kernel.observable_precondition_index_v1 import (
+            plans_from_index as _opi_plans,
+            render_plan as _opi_render,
+        )
+
+        _tree_opi = ast.parse(before_src)
+        _fn_names_opi = [n.name for n in ast.walk(_tree_opi) if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")][:3]
+        if _fn_names_opi:
+            _obs_list: List[Dict[str, Any]] = []
+            _ns_opi: Dict[str, Any] = {}
+            exec(compile(before_src, "<opi_probe>", "exec"), _ns_opi, _ns_opi)  # noqa: S102
+            for _fn_o in _fn_names_opi:
+                _fobj = _ns_opi.get(_fn_o)
+                if not callable(_fobj):
+                    continue
+                _fdef = next((n for n in ast.walk(_tree_opi) if isinstance(n, ast.FunctionDef) and n.name == _fn_o), None)
+                _pnames = [a.arg for a in _fdef.args.args if a.arg not in ("self", "cls")] if _fdef else []
+                for _probe_v in (None, 0, -1, []):
+                    if len(_pnames) == 1:
+                        _outc = "returned"
+                        try:
+                            _fobj(_probe_v)
+                        except Exception as _oe:
+                            _outc = type(_oe).__name__
+                        _obs_list.append({"function": _fn_o, "args": {_pnames[0]: _probe_v}, "outcome": _outc})
+            if _obs_list:
+                _idx_opi = {"observations": _obs_list, "witnesses": []}
+                for _fn_o in _fn_names_opi:
+                    for _pname_o, _pval_o in ((k, v) for ob in _obs_list if ob["function"] == _fn_o for k, v in ob["args"].items()):
+                        if _pval_o is None:
+                            _idx_opi["witnesses"].append({"function": _fn_o, "arg": _pname_o, "predicate": "is None"})
+                        elif isinstance(_pval_o, int) and _pval_o <= 0:
+                            _idx_opi["witnesses"].append({"function": _fn_o, "arg": _pname_o, "predicate": "== 0" if _pval_o == 0 else "< 0"})
+                    for _plan_lbl, _plan in _opi_plans(_idx_opi, _fn_o)[:8]:
+                        _patched_opi = _opi_render(before_src, _fn_o, _plan)
+                        if isinstance(_patched_opi, str) and _patched_opi != before_src:
+                            tested += 1
+                            _ro = zygote.run_candidate(_patched_opi, test_fn) if use_cow else zygote._run_inproc(_patched_opi, test_fn, time.perf_counter())
+                            if _ro["passed"]:
+                                return {
+                                    "repaired": True,
+                                    "source": _patched_opi,
+                                    "rule": f"observable_precondition:{_plan_lbl}",
+                                    "prior": 0.85,
+                                    "tested": tested,
+                                    "elapsed_ms": _ro["elapsed_ms"],
+                                    "mode": _ro["mode"],
+                                }
+    except Exception:
+        pass
     return {"repaired": False, "tested": tested, "source": before_src}
 
 
@@ -5741,10 +6645,22 @@ def repair_historical_project(
             matched_syms = []
             loc_mode = "explicit"
 
-        # Step 3: Candidate synthesis + CoW forked upstream test execution
+        # Step 3: Candidate synthesis + RetainedRepairSession + CoW forked upstream test execution
         m = miner if miner is not None else GetafixASTMiner()
+        _rr_session = None
+        try:
+            from canonical.swe_kernel.retained_repair_session_v1 import RetainedRepairSession as _RRS
+            _rr_session = _RRS(td_tmp)
+        except Exception:
+            _rr_session = None
         cands = m.generate_candidates(before_src, target_lines=loc_lines, max_candidates=max_candidates)
+        if _rr_session is not None:
+            for _rr_prop in _rr_session.propose(before_src)[:4]:
+                if isinstance(_rr_prop.get("source"), str) and _rr_prop["source"] != before_src:
+                    cands.insert(0, (_rr_prop["source"], f"retained_skill:{_rr_prop.get('skill_id', 'rule')}", 0.92))
         tested = 0
+        pivot_cands: List[Tuple[str, str, str]] = []
+        _base_detail = str(base_res.get("detail", ""))
         for cand_src, rdesc, prior in cands:
             tested += 1
             target_file.write_text(cand_src, encoding="utf-8")
@@ -5753,6 +6669,12 @@ def repair_historical_project(
             )
             if cres["passed"]:
                 m.advantage.observe("swe_hist_patch", rdesc, 1.0)
+                m.advantage.observe("swe_patch_fam", rdesc.split("@", 1)[0], 1.0)
+                if _rr_session is not None:
+                    try:
+                        _rr_session.learn(before_src, cand_src, str(source_path), str(selected_test))
+                    except Exception:
+                        pass
                 diff = "".join(difflib.unified_diff(
                     before_src.splitlines(keepends=True),
                     cand_src.splitlines(keepends=True),
@@ -5777,7 +6699,93 @@ def repair_historical_project(
                     "diff": diff,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
                 }
+            _cdet = str(cres.get("detail", ""))
+            if _cdet and _cdet != _base_detail and len(pivot_cands) < 3:
+                pivot_cands.append((cand_src, rdesc, _cdet))
             m.advantage.observe("swe_hist_patch", rdesc, 0.0)
+            m.advantage.observe("swe_patch_fam", rdesc.split("@", 1)[0], 0.0)
+        # ObservablePreconditionIndex fallback: observe failing test calls directly & synthesize guard plans
+        try:
+            from canonical.swe_kernel.observable_precondition_index_v1 import (
+                observe_failing_test as _opi_observe,
+                observed_expectations as _opi_expect,
+                plans_from_index as _opi_plans,
+                render_plan as _opi_render,
+            )
+
+            _opi_fn_names = list(matched_syms or [])[:4]
+            if _opi_fn_names and Path(td_tmp).is_dir():
+                _opi_idx = _opi_observe(Path(td_tmp), [selected_test], _opi_fn_names)
+                _opi_st = _opi_expect(Path(td_tmp), [], [selected_test])
+                for _fn_nm in _opi_fn_names:
+                    for _pl_lbl, _pl in _opi_plans(_opi_idx, _fn_nm, extra_literals=getattr(_opi_st, "expected_literals", ()))[:10]:
+                        _cand_opi = _opi_render(before_src, _fn_nm, _pl)
+                        if isinstance(_cand_opi, str) and _cand_opi != before_src:
+                            tested += 1
+                            target_file.write_text(_cand_opi, encoding="utf-8")
+                            _cres_opi = _run_selected_upstream_test_forked(
+                                td_tmp, str(upstream_test_path), selected_test, timeout_sec=timeout_sec, compiled_test=compiled_test
+                            )
+                            if _cres_opi["passed"]:
+                                return {
+                                    "repaired": True,
+                                    "status": "repaired",
+                                    "project": case_id,
+                                    "selected_test": selected_test,
+                                    "tests_run": _cres_opi["tests_run"],
+                                    "localization_mode": loc_mode,
+                                    "localized_symbols": matched_syms,
+                                    "localized_lines_count": len(loc_lines),
+                                    "rule": f"observable_precondition:{_pl_lbl}",
+                                    "prior": 0.85,
+                                    "tested": tested,
+                                    "loc": len(before_src.splitlines()),
+                                    "ast_matches_upstream_after": ast_equivalent(_cand_opi, after_src) if after_src else None,
+                                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+                                }
+        except Exception:
+            pass
+        # CoEvolve Counterfactual 2-Hunk Pivot Pass: re-localize from shifted traceback detail
+        if pivot_cands and target_lines is None:
+            _, _piv_syms = _extract_test_block_and_symbols(upstream_test_src, selected_test)
+            for _piv_src, _piv_rule, _piv_det in pivot_cands[:2]:
+                _piv_lines, _ = _auto_localize_lines_from_test(
+                    _piv_src, _piv_syms, traceback_text=_piv_det, source_basename=src_rel.name
+                )
+                for _cand2, _rdesc2, _prior2 in m.generate_candidates(_piv_src, target_lines=_piv_lines, max_candidates=16):
+                    if _cand2 == _piv_src or _cand2 == before_src:
+                        continue
+                    tested += 1
+                    target_file.write_text(_cand2, encoding="utf-8")
+                    _cres2 = _run_selected_upstream_test_forked(
+                        td_tmp, str(upstream_test_path), selected_test, timeout_sec=timeout_sec, compiled_test=compiled_test
+                    )
+                    if _cres2["passed"]:
+                        _comb_rule = f"pivot_multihunk:{_piv_rule}+{_rdesc2}"
+                        m.advantage.observe("swe_hist_patch", _comb_rule, 1.0)
+                        m.advantage.observe("swe_patch_fam", _rdesc2.split("@", 1)[0], 1.0)
+                        if _rr_session is not None:
+                            try:
+                                _rr_session.learn(before_src, _cand2, str(source_path), str(selected_test))
+                            except Exception:
+                                pass
+                        return {
+                            "repaired": True,
+                            "status": "repaired",
+                            "project": case_id,
+                            "selected_test": selected_test,
+                            "tests_run": _cres2["tests_run"],
+                            "localization_mode": loc_mode,
+                            "localized_symbols": matched_syms,
+                            "localized_lines_count": len(_piv_lines),
+                            "rule": _comb_rule,
+                            "prior": round(_prior2, 3),
+                            "tested": tested,
+                            "loc": len(before_src.splitlines()),
+                            "ast_matches_upstream_after": ast_equivalent(_cand2, after_src) if after_src else None,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+                        }
+                    m.advantage.observe("swe_patch_fam", _rdesc2.split("@", 1)[0], 0.0)
         return {
             "repaired": False,
             "status": "unsolved",
@@ -7584,15 +8592,15 @@ def instantiate_skill_assets(
     out: List[Tuple[str, str, float]] = []
     seen_out: Set[str] = set()
     for sk in ranked:
-        try:
-            pat_b = ast.parse(str(sk["abstract_before"]))
-            if not pat_b.body or type(pat_b.body[0]) is not tgt_root_type:
-                continue
-            pat_a = ast.parse(str(sk["abstract_after"]))
-        except Exception:
+        pat_b = _ro_ast_parse(str(sk["abstract_before"]))
+        if pat_b is None or not pat_b.body or type(pat_b.body[0]) is not tgt_root_type:
             continue
         binds: Dict[str, ast.AST] = {}
         if not _ast_unify_pattern(pat_b, tgt_tr, binds):
+            continue
+        try:
+            pat_a = ast.parse(str(sk["abstract_after"]))
+        except Exception:
             continue
 
         class _Subst(ast.NodeTransformer):
@@ -7827,14 +8835,12 @@ def instantiate_block_skill_assets(
     if not lines or not bank or not target_lines:
         return []
     ranked = sorted(bank.values(), key=lambda x: (-int(x.get("uses", 1)), -float(x.get("weight", 0.5))))[:256]
-    parsed_skills: List[Tuple[Dict[str, Any], ast.Module, Optional[ast.Module]]] = []
+    parsed_skills: List[Tuple[Dict[str, Any], ast.Module, str]] = []
     for sk in ranked:
-        try:
-            pb = ast.parse(str(sk["abstract_before"]))
-            pa = ast.parse(str(sk["abstract_after"])) if str(sk.get("abstract_after") or "").strip() else None
-            parsed_skills.append((sk, pb, pa))
-        except Exception:
-            continue
+        pb = _ro_ast_parse(str(sk["abstract_before"]))
+        pa_s = str(sk.get("abstract_after") or "").strip()
+        if pb is not None:
+            parsed_skills.append((sk, pb, pa_s))
     if not parsed_skills:
         return []
 
@@ -7859,7 +8865,7 @@ def instantiate_block_skill_assets(
                 tgt_tr = ast.parse(chunk_s)
             except SyntaxError:
                 continue
-            for sk, pb, pa in parsed_skills:
+            for sk, pb, pa_s in parsed_skills:
                 if len(pb.body) != len(tgt_tr.body):
                     continue
                 binds: Dict[str, ast.AST] = {}
@@ -7872,7 +8878,7 @@ def instantiate_block_skill_assets(
                         seen_out.add(cand_s)
                         out.append((cand_s, f"delete_skill:{sk['skill_digest'][:8]}@L{ln}", 2.15 + 0.15 * float(sk.get("weight", 0.5))))
                     continue
-                if pa is None:
+                if not pa_s:
                     continue
 
                 class _SubBlk(ast.NodeTransformer):
@@ -7885,7 +8891,11 @@ def instantiate_block_skill_assets(
                                 return ast.Constant(value=rep.value)
                         return node
 
-                inst_mod = _SubBlk().visit(ast.parse(ast.unparse(pa)))
+                try:
+                    pa = ast.parse(pa_s)
+                except SyntaxError:
+                    continue
+                inst_mod = _SubBlk().visit(pa)
                 ast.fix_missing_locations(inst_mod)
                 inst_txt = ast.unparse(inst_mod)
                 if "__VAR_" in inst_txt or "__LIT_" in inst_txt:
@@ -9045,9 +10055,8 @@ def interprocedural_provenance_focus(before_src: str, target_lines: Sequence[int
     base = sorted({int(x) for x in target_lines if int(x) >= 1})
     if not base or not before_src:
         return base
-    try:
-        tree = ast.parse(before_src)
-    except SyntaxError:
+    tree = _ro_ast_parse(before_src)
+    if tree is None:
         return base
     fn_defs: Dict[str, Tuple[int, int]] = {}
     fn_calls: Dict[str, Set[str]] = defaultdict(set)
@@ -9116,13 +10125,14 @@ def vestige_hunk_congruence_index(before_src: str, after_src: Optional[str] = No
     """Egglog/Vestige-style zero-weight AST congruence classes across symbols and hunks."""
     def _classes(src: str) -> Dict[str, List[int]]:
         cls: Dict[str, List[int]] = defaultdict(list)
-        try:
-            tree = ast.parse(src)
-        except Exception:
+        if _ro_ast_parse(src) is None:
             return {}
-        for node in ast.walk(tree):
+        for node in _ro_ast_walk(src):
             ln = getattr(node, "lineno", None)
             if ln is None or not isinstance(node, ast.stmt):
+                continue
+            end_ln = getattr(node, "end_lineno", ln) or ln
+            if (end_ln - ln) > 4:
                 continue
             # Alpha-normalize identifiers inside the statement for structural e-class keys
             toks: List[str] = []

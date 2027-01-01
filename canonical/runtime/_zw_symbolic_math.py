@@ -3688,10 +3688,27 @@ def _solve_sum_prod_combinatorics_q(text: str, *, _allow_and_split: bool = True)
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[0] <= nums[1] <= 5000:
             return math.comb(nums[1], nums[0])
-    if " choose " in low:
+    if " choose " in low or " select " in low or " pick " in low or " elect " in low or " assign " in low:
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
-            return math.comb(nums[0], nums[1])
+            _is_ord = any(w in low for w in ("order", "arrange", "distinct", "different", "president", "first", "rank", "position", "role", "title"))
+            return math.perm(nums[0], nums[1]) if _is_ord else math.comb(nums[0], nums[1])
+        if len(nums) == 1 and 1 <= nums[0] <= 5000:
+            import re as _re_cb
+            _m_roles = _re_cb.search(r"\b(?:choose|select|pick|elect|appoint|assign)\s+(?:a|an|the)?\s*([^?.!]+)", low)
+            if _m_roles:
+                _rtxt = _m_roles.group(1)
+                for _stop_r in (" from ", " out of ", " among ", " in "):
+                    if _stop_r in _rtxt:
+                        _rtxt = _rtxt.split(_stop_r, 1)[0]
+                _rparts = [
+                    p.strip()
+                    for seg in _rtxt.split(",")
+                    for p in _re_cb.split(r"\band\b", seg)
+                    if p.strip()
+                ]
+                if 2 <= len(_rparts) <= nums[0] and all(not any(ch.isdigit() for ch in p) for p in _rparts):
+                    return math.perm(nums[0], len(_rparts))
     if "permutation" in low:
         nums = _extract_nonneg_ints_scan(low)
         if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
@@ -3953,12 +3970,22 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
         raw = raw.split(None, 1)[1].strip() if " " in raw else raw
         low = raw.lower()
     # Split on `,`, `;`, `\n`, or ` and ` and drop non-equation trailing/leading prose clauses
+    def _strip_trailing_eq_prose(rhs_s: str) -> str:
+        s_r = rhs_s.strip()
+        for cut in (". ", "; ", " find ", " compute ", " determine ", " what is ", " for ", " where ", " such that ", " assuming "):
+            ci = s_r.lower().find(cut)
+            if ci > 0:
+                s_r = s_r[:ci].strip()
+        return s_r.rstrip(".,;:?!")
+
     chunks: List[str] = []
     for part in raw.replace(";", ",").replace("\n", ",").split(","):
         for sub in part.split(" and "):
             st = sub.strip()
-            if "=" in st:
-                _eq_i = st.find("=")
+            # Ignore pure inequality chunks (<=, >=, !=) with no standalone '='
+            st_no_ineq = st.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+            if "=" in st_no_ineq:
+                _eq_i = st_no_ineq.find("=")
                 _lhs_part = st[:_eq_i]
                 for _conn in (" such that ", " satisfying ", " with ", " where ", " given ", " if "):
                     _ci = _lhs_part.lower().rfind(_conn)
@@ -3973,7 +4000,10 @@ def _solve_pratt_linear_system_q(text: str) -> Any:
                 for _lp in ("if ", "given ", "where ", "suppose "):
                     if st.lower().startswith(_lp):
                         st = st[len(_lp) :].strip()
-                chunks.append(st)
+                _lhs_c, _, _rhs_c = st.partition("=")
+                _rhs_c = _strip_trailing_eq_prose(_rhs_c)
+                if _lhs_c.strip() and _rhs_c:
+                    chunks.append(f"{_lhs_c.strip()} = {_rhs_c}")
     if not (1 <= len(chunks) <= 6) or any(ch.count("=") != 1 for ch in chunks):
         return None
 
@@ -4652,6 +4682,379 @@ def _solve_quantum_aufbau_configuration(text: str) -> Optional[str]:
     return " ".join(parts)
 
 
+def _solve_inline_formula_bindings_q(text: str) -> Any:
+    """General algebraic compiler for prose stating an inline formula + variable bindings.
+
+    Supports arbitrary symbols plus bracketed concentration/indexed notation (`[A]`, `[NH4+]`, `x_1`).
+    Example: `Calculate dG = dH - T*dS for dH = -40, T = 300, dS = -0.1` -> `-10`.
+    """
+    import ast as _ast_if
+    import re as _re_if
+
+    if "=" not in text:
+        return None
+
+    # Bijectively canonicalize bracketed species/variables (`[A]` -> `_brk_A`, `[H+]` -> `_brk_H_pos`)
+    def _canon_bracket(m: _re_if.Match[str]) -> str:
+        inner = m.group(1).strip()
+        safe = inner.replace("+", "_pos").replace("-", "_neg")
+        safe = _re_if.sub(r"[^A-Za-z0-9_]", "_", safe)
+        return f"_brk_{safe}"
+
+    norm_text = _re_if.sub(r"\[([A-Za-z][A-Za-z0-9_+-]{0,15})\]", _canon_bracket, text)
+
+    # Extract `<ident> = <numeric>` bindings (stripping trailing unit tokens like kJ, K, m/s)
+    bindings: Dict[str, Fraction] = {}
+    assign_spans: List[Tuple[int, int]] = []
+    assign_re = _re_if.compile(
+        r"\b([A-Za-z_][A-Za-z0-9_]{0,24})\s*=\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?:/\d+)?)(?=\s*(?:[,;.)\]]|\b|$|[A-Za-z/%^*]+))"
+    )
+    for m in assign_re.finditer(norm_text):
+        _tail_chk = norm_text[m.end():].lstrip(" \t")
+        if _tail_chk and _tail_chk[0] in "*+^(/":
+            continue
+        if _tail_chk and _tail_chk[0] == "-" and (len(_tail_chk) == 1 or _tail_chk[1] in " \t(" or _tail_chk[1].isalnum()):
+            continue
+        var_nm, num_s = m.group(1), m.group(2)
+        try:
+            bindings[var_nm] = Fraction(num_s)
+            assign_spans.append(m.span())
+        except Exception:
+            continue
+    if not bindings:
+        return None
+
+    # Collect ALL formula equations `<lhs> = <rhs>` NOT overlapping numeric bindings
+    eq_re = _re_if.compile(
+        r"([A-Za-z0-9_.*+\-/^()\s]{1,60})\s*=\s*([A-Za-z0-9_.*+\-/^()\s]{2,120})"
+    )
+    formula_eqs: List[Tuple[str, str]] = []
+    for m in eq_re.finditer(norm_text):
+        s0, s1 = m.span()
+        # Trim at prose connectors BEFORE checking overlap with numeric assignments
+        lhs_raw = m.group(1)
+        rhs_raw = _re_if.split(r"\b(?:for|with|when|where|given|if|and)\b", m.group(2), maxsplit=1)[0].strip(" ,.;:")
+        adj_s0 = s0 + (len(lhs_raw) - len(lhs_raw.strip()))
+        adj_s1 = m.start(2) + len(rhs_raw)
+        if any(not (adj_s1 <= a0 or adj_s0 >= a1) for a0, a1 in assign_spans):
+            continue
+        lhs_c = lhs_raw.strip().split()[-1] if lhs_raw.strip() else ""
+        rhs_c = rhs_raw
+        if lhs_c and rhs_c and (any(op in rhs_c for op in "+-*/^") or any(op in lhs_c for op in "+-*/^")) and any(ch.isalpha() for ch in f"{lhs_c} {rhs_c}"):
+            formula_eqs.append((lhs_c, rhs_c))
+    if not formula_eqs:
+        return None
+    formula_lhs, formula_rhs = formula_eqs[0]
+
+    def _eval_frac_ast(expr_s: str, env: Dict[str, Fraction]) -> Optional[Fraction]:
+        src = expr_s.replace("^", "**")
+        try:
+            node = _ast_if.parse(src, mode="eval").body
+        except Exception:
+            return None
+
+        def _ev(nd: _ast_if.AST) -> Optional[Fraction]:
+            if isinstance(nd, _ast_if.Constant) and isinstance(nd.value, (int, float)) and not isinstance(nd.value, bool):
+                return Fraction(str(nd.value))
+            if isinstance(nd, _ast_if.Name):
+                return env.get(nd.id)
+            if isinstance(nd, _ast_if.UnaryOp) and isinstance(nd.op, _ast_if.USub):
+                v = _ev(nd.operand)
+                return -v if v is not None else None
+            if isinstance(nd, _ast_if.UnaryOp) and isinstance(nd.op, _ast_if.UAdd):
+                return _ev(nd.operand)
+            if isinstance(nd, _ast_if.BinOp):
+                lv, rv = _ev(nd.left), _ev(nd.right)
+                if lv is None or rv is None:
+                    return None
+                if isinstance(nd.op, _ast_if.Add):
+                    return lv + rv
+                if isinstance(nd.op, _ast_if.Sub):
+                    return lv - rv
+                if isinstance(nd.op, _ast_if.Mult):
+                    return lv * rv
+                if isinstance(nd.op, _ast_if.Div):
+                    return lv / rv if rv != 0 else None
+                if isinstance(nd.op, _ast_if.Pow) and rv.denominator == 1 and abs(rv.numerator) <= 12:
+                    return lv ** rv.numerator
+            return None
+
+        return _ev(node)
+
+    def _solve_one_eq(f_lhs: str, f_rhs: str, env_q: Dict[str, Fraction]) -> Optional[Tuple[str, Any]]:
+        if f_lhs.isidentifier() and f_lhs not in env_q:
+            val = _eval_frac_ast(f_rhs, env_q)
+            if val is not None:
+                return (f_lhs, val)
+        all_syms = set(_re_if.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", f"{f_lhs} {f_rhs}"))
+        unknowns = [s for s in all_syms if s not in env_q]
+        if len(unknowns) != 1:
+            return None
+        u_sym = unknowns[0]
+
+        def _p_trim(p: List[Fraction]) -> List[Fraction]:
+            out = list(p)
+            while len(out) > 1 and out[-1] == 0:
+                out.pop()
+            return out or [Fraction(0)]
+
+        def _p_add(a: List[Fraction], b: List[Fraction]) -> List[Fraction]:
+            n = max(len(a), len(b))
+            return _p_trim([(a[i] if i < len(a) else Fraction(0)) + (b[i] if i < len(b) else Fraction(0)) for i in range(n)])
+
+        def _p_sub(a: List[Fraction], b: List[Fraction]) -> List[Fraction]:
+            n = max(len(a), len(b))
+            return _p_trim([(a[i] if i < len(a) else Fraction(0)) - (b[i] if i < len(b) else Fraction(0)) for i in range(n)])
+
+        def _p_mul(a: List[Fraction], b: List[Fraction]) -> List[Fraction]:
+            out = [Fraction(0)] * (len(a) + len(b) - 1)
+            for i, ai in enumerate(a):
+                if ai == 0:
+                    continue
+                for j, bj in enumerate(b):
+                    out[i + j] += ai * bj
+            return _p_trim(out)
+
+        def _p_pow(a: List[Fraction], k: int) -> List[Fraction]:
+            res = [Fraction(1)]
+            base = _p_trim(a)
+            while k > 0:
+                if k & 1:
+                    res = _p_mul(res, base)
+                base = _p_mul(base, base)
+                k >>= 1
+            return res
+
+        def _p_eval(a: List[Fraction], x: Fraction) -> Fraction:
+            acc = Fraction(0)
+            for c in reversed(a):
+                acc = acc * x + c
+            return acc
+
+        def _ast_to_rat(expr_s: str) -> Optional[Tuple[List[Fraction], List[Fraction]]]:
+            try:
+                nd = _ast_if.parse(expr_s.replace("^", "**"), mode="eval").body
+            except Exception:
+                return None
+
+            def _comp(node: _ast_if.AST) -> Optional[Tuple[List[Fraction], List[Fraction]]]:
+                if isinstance(node, _ast_if.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                    return ([Fraction(str(node.value))], [Fraction(1)])
+                if isinstance(node, _ast_if.Name):
+                    if node.id == u_sym:
+                        return ([Fraction(0), Fraction(1)], [Fraction(1)])
+                    if node.id in env_q:
+                        return ([env_q[node.id]], [Fraction(1)])
+                    return None
+                if isinstance(node, _ast_if.UnaryOp) and isinstance(node.op, _ast_if.USub):
+                    r = _comp(node.operand)
+                    return ([-c for c in r[0]], r[1]) if r is not None else None
+                if isinstance(node, _ast_if.UnaryOp) and isinstance(node.op, _ast_if.UAdd):
+                    return _comp(node.operand)
+                if isinstance(node, _ast_if.BinOp):
+                    lr = _comp(node.left)
+                    rr = _comp(node.right)
+                    if lr is None or rr is None:
+                        return None
+                    ln, ld = lr
+                    rn, rd = rr
+                    if isinstance(node.op, _ast_if.Add):
+                        return (_p_add(_p_mul(ln, rd), _p_mul(rn, ld)), _p_mul(ld, rd))
+                    if isinstance(node.op, _ast_if.Sub):
+                        return (_p_sub(_p_mul(ln, rd), _p_mul(rn, ld)), _p_mul(ld, rd))
+                    if isinstance(node.op, _ast_if.Mult):
+                        return (_p_mul(ln, rn), _p_mul(ld, rd))
+                    if isinstance(node.op, _ast_if.Div):
+                        if len(rn) == 1 and rn[0] == 0:
+                            return None
+                        return (_p_mul(ln, rd), _p_mul(ld, rn))
+                    if isinstance(node.op, _ast_if.Pow) and len(rn) == 1 and len(rd) == 1 and rd[0] != 0:
+                        exp_q = rn[0] / rd[0]
+                        if exp_q.denominator == 1 and abs(exp_q.numerator) <= 8:
+                            e_int = exp_q.numerator
+                            if e_int >= 0:
+                                return (_p_pow(ln, e_int), _p_pow(ld, e_int))
+                            if len(ln) == 1 and ln[0] == 0:
+                                return None
+                            return (_p_pow(ld, -e_int), _p_pow(ln, -e_int))
+                return None
+
+            return _comp(nd)
+
+        rl = _ast_to_rat(f_lhs)
+        rr = _ast_to_rat(f_rhs)
+        if rl is None or rr is None:
+            return None
+        poly = _p_trim(_p_sub(_p_mul(rl[0], rr[1]), _p_mul(rr[0], rl[1])))
+        den_poly = _p_trim(_p_mul(rl[1], rr[1]))
+        import math as _math_if
+
+        def _exact_kth_root_q(val: Fraction, k: int) -> Optional[Fraction]:
+            if val == 0:
+                return Fraction(0)
+            if val < 0 and k % 2 == 0:
+                return None
+            sgn = -1 if val < 0 else 1
+            av = abs(val)
+            if k == 2:
+                sn = _math_if.isqrt(av.numerator)
+                sd = _math_if.isqrt(av.denominator)
+                if sn * sn == av.numerator and sd * sd == av.denominator:
+                    return Fraction(sgn * sn, sd)
+                return None
+
+            def _int_kth(n: int, kk: int) -> Optional[int]:
+                r = int(round(n ** (1.0 / kk)))
+                for cand in (max(0, r - 1), r, r + 1):
+                    if cand ** kk == n:
+                        return cand
+                return None
+
+            rn = _int_kth(av.numerator, k)
+            rd = _int_kth(av.denominator, k)
+            if rn is not None and rd is not None:
+                return Fraction(sgn * rn, rd)
+            return None
+
+        def _solve_poly(p: List[Fraction]) -> List[Any]:
+            p = _p_trim(p)
+            if len(p) <= 1:
+                return []
+            roots: List[Any] = []
+            while len(p) > 1 and p[0] == 0:
+                if Fraction(0) not in roots:
+                    roots.append(Fraction(0))
+                p = p[1:]
+            deg = len(p) - 1
+            if deg == 0:
+                return roots
+            if deg == 1:
+                roots.append(-p[0] / p[1])
+                return roots
+            if deg >= 2 and all(p[i] == 0 for i in range(1, deg)):
+                rhs_q = -p[0] / p[deg]
+                if rhs_q >= 0 or deg % 2 == 1:
+                    eq_r = _exact_kth_root_q(rhs_q, deg)
+                    if eq_r is not None:
+                        roots.append(eq_r)
+                        if deg % 2 == 0 and eq_r != 0:
+                            roots.append(-eq_r)
+                    else:
+                        mag = abs(float(rhs_q)) ** (1.0 / deg)
+                        val_r = mag if rhs_q >= 0 else -mag
+                        roots.append(val_r)
+                        if deg % 2 == 0 and val_r != 0.0:
+                            roots.append(-val_r)
+                return roots
+            if deg == 2:
+                c0, b0, a0 = p[0], p[1], p[2]
+                disc = b0 * b0 - 4 * a0 * c0
+                if disc < 0:
+                    return roots
+                if disc == 0:
+                    roots.append(-b0 / (2 * a0))
+                    return roots
+                sd_q = _exact_kth_root_q(disc, 2)
+                if sd_q is not None:
+                    roots.append((-b0 + sd_q) / (2 * a0))
+                    roots.append((-b0 - sd_q) / (2 * a0))
+                else:
+                    sd_f = _math_if.sqrt(float(disc))
+                    roots.append((-float(b0) + sd_f) / (2.0 * float(a0)))
+                    roots.append((-float(b0) - sd_f) / (2.0 * float(a0)))
+                return roots
+            if deg <= 4:
+                lcm_d = 1
+                for cf in p:
+                    lcm_d = _math_if.lcm(lcm_d, cf.denominator)
+                ip = [int(cf * lcm_d) for cf in p]
+                a0_i, ad_i = abs(ip[0]), abs(ip[-1])
+                if a0_i > 0 and ad_i > 0 and a0_i <= 10000 and ad_i <= 10000:
+                    divs_n = [d for d in range(1, a0_i + 1) if a0_i % d == 0][:64]
+                    divs_d = [d for d in range(1, ad_i + 1) if ad_i % d == 0][:32]
+                    for dn in divs_n:
+                        for dd in divs_d:
+                            for sgn in (1, -1):
+                                cand = Fraction(sgn * dn, dd)
+                                if _p_eval(p, cand) == 0:
+                                    roots.append(cand)
+                                    q_poly: List[Fraction] = [Fraction(0)] * deg
+                                    acc_s = p[-1]
+                                    q_poly[-1] = acc_s
+                                    for k_i in range(deg - 2, -1, -1):
+                                        acc_s = p[k_i + 1] + acc_s * cand
+                                        q_poly[k_i] = acc_s
+                                    return roots + _solve_poly(q_poly)
+            return roots
+
+        cand_roots = [
+            r for r in _solve_poly(poly)
+            if not (isinstance(r, Fraction) and _p_eval(den_poly, r) == 0)
+        ]
+        if not cand_roots:
+            return None
+        tl_if = text.lower()
+        if any(k in tl_if for k in ("positive", "> 0", "greater than zero", "non-negative", "nonnegative", ">= 0")):
+            pos_r = [r for r in cand_roots if r > 0] if "non" not in tl_if else [r for r in cand_roots if r >= 0]
+            if pos_r:
+                cand_roots = pos_r
+        elif any(k in tl_if for k in ("negative", "< 0", "less than zero")):
+            neg_r = [r for r in cand_roots if r < 0]
+            if neg_r:
+                cand_roots = neg_r
+        if "integer" in tl_if:
+            int_r = [r for r in cand_roots if (isinstance(r, Fraction) and r.denominator == 1) or (isinstance(r, float) and abs(r - round(r)) < 1e-12)]
+            if int_r:
+                cand_roots = int_r
+        if len(cand_roots) > 1 and any(k in tl_if for k in ("speed", "velocity", "mass", "radius", "length", "width", "height", "distance", "time", "concentration", "molarity")):
+            pos_r = [r for r in cand_roots if r > 0]
+            if pos_r:
+                cand_roots = pos_r
+        return (u_sym, cand_roots[0])
+
+    # Fixed-point substitution propagation across single or chained equations
+    solved_vars: Dict[str, Any] = dict(bindings)
+    newly_solved: List[str] = []
+    remaining_eqs = list(formula_eqs)
+    for _ in range(len(remaining_eqs) + 1):
+        progressed = False
+        next_rem: List[Tuple[str, str]] = []
+        frac_env = {k: v for k, v in solved_vars.items() if isinstance(v, Fraction)}
+        for elhs, erhs in remaining_eqs:
+            res_one = _solve_one_eq(elhs, erhs, frac_env)
+            if res_one is not None:
+                sym_out, val_out = res_one
+                if isinstance(val_out, Fraction):
+                    frac_env[sym_out] = val_out
+                solved_vars[sym_out] = val_out
+                if sym_out not in newly_solved:
+                    newly_solved.append(sym_out)
+                progressed = True
+            else:
+                next_rem.append((elhs, erhs))
+        remaining_eqs = next_rem
+        if not progressed or not remaining_eqs:
+            break
+
+    if not newly_solved:
+        return None
+
+    def _fmt_out_v(v: Any) -> Any:
+        if isinstance(v, Fraction):
+            return _fmt_exact_q(v)
+        return round(float(v), 8) if abs(v - round(v)) > 1e-9 else int(round(v))
+
+    # Check if prompt asks for specific variable(s) (e.g. "Find a, b, c" or "Find a")
+    m_ask = _re_if.search(r"\b(?:find|calculate|solve\s+for|determine|what\s+(?:is|are))\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)", norm_text, _re_if.IGNORECASE)
+    if m_ask and len(formula_eqs) > 1:
+        asked = [s.strip() for s in m_ask.group(1).split(",") if s.strip() in solved_vars]
+        if len(asked) > 1:
+            return {k: (_to_num(solved_vars[k]) if isinstance(solved_vars[k], Fraction) else _fmt_out_v(solved_vars[k])) for k in asked}
+        if len(asked) == 1:
+            return _fmt_out_v(solved_vars[asked[0]])
+    return _fmt_out_v(solved_vars[newly_solved[-1]])
+
+
 def solve_math_prose_v2(text: str) -> Any:
     """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
     exact discrete algorithms -> finite sum/prod/combinatorics/factorial -> compositional word problems ->
@@ -4665,6 +5068,11 @@ def solve_math_prose_v2(text: str) -> Any:
     hm = _solve_higher_math_and_physics(text)
     if hm is not None:
         return hm
+
+    # 0b. Universal inline formula + numeric bindings (`dG = dH - T*dS for dH = -40, T = 300, dS = -0.1`)
+    if_val = _solve_inline_formula_bindings_q(text)
+    if if_val is not None:
+        return if_val
 
     # 1. Genuine Pratt AST symbolic calculus (handles sin(x^2), product/quotient/chain, LaTeX, Taylor, poly)
     calc = _try_symbolic_calculus(text)
@@ -4681,6 +5089,11 @@ def solve_math_prose_v2(text: str) -> Any:
     lin_sys = _solve_pratt_linear_system_q(text)
     if lin_sys is not None:
         return lin_sys
+
+    # 1d. Exact Q Gröbner multivariate polynomial system solver + prose constraint filter
+    poly_sys = _try_solve_prose_poly_system_q(text)
+    if poly_sys:
+        return poly_sys[0] if len(poly_sys) == 1 else poly_sys
 
     # 2. Exact discrete/graph/NT/linalg/combinatorics algorithm library
     from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms
@@ -5059,17 +5472,27 @@ def solve_math_prose_v2(text: str) -> Any:
 
         if not getattr(_hle_mod, "_IN_PROPOSE_EXTENDED", False):
             hp = _hle_mod.propose(task_id="zw_inline", question=text)
-            if isinstance(hp, dict) and hp.get("candidate_answer_authority") and hp.get("candidate_answer") not in (None, ""):
+            _auth = str(hp.get("candidate_answer_authority") or "") if isinstance(hp, dict) else ""
+            _hp_method = str(hp.get("method") or hp.get("solver_method") or "") if isinstance(hp, dict) else ""
+            if (
+                isinstance(hp, dict)
+                and _auth
+                and "fts5" not in _auth.lower()
+                and "fts5" not in _hp_method.lower()
+                and "axiom_csr" not in _hp_method.lower()
+                and hp.get("candidate_answer") not in (None, "")
+            ):
                 from canonical.runtime._zw_accel import is_signed_int
 
                 ans = str(hp["candidate_answer"]).strip()
-                if is_signed_int(ans):
-                    return int(ans)
-                if "/" in ans and ans.count("/") == 1:
-                    _n_s, _d_s = ans.split("/", 1)
-                    if is_signed_int(_n_s.strip()) and is_signed_int(_d_s.strip()) and int(_d_s.strip()) != 0:
-                        return Fraction(int(_n_s.strip()), int(_d_s.strip()))
-                return ans
+                if len(ans) <= 80:
+                    if is_signed_int(ans):
+                        return int(ans)
+                    if "/" in ans and ans.count("/") == 1:
+                        _n_s, _d_s = ans.split("/", 1)
+                        if is_signed_int(_n_s.strip()) and is_signed_int(_d_s.strip()) and int(_d_s.strip()) != 0:
+                            return Fraction(int(_n_s.strip()), int(_d_s.strip()))
+                    return ans
     except Exception:
         pass
 
@@ -5114,6 +5537,34 @@ def solve_math_prose_v2(text: str) -> Any:
                     _q1 = _med_slice(_sv[: _n_op // 2])
                     _q3 = _med_slice(_sv[(_n_op + 1) // 2 :])
                     return _to_num(_q3 - _q1)
+
+    # 4c. Exact Shannon Entropy (bits/nats) over uniform N outcomes or explicit probability vector
+    if "shannon entropy" in _low_op or ("entropy" in _low_op and ("fair " in _low_op or "uniform" in _low_op or "[" in text)):
+        import ast as _ast_se
+        import math as _math_se
+        import re as _re_se
+        _use_nats = ("nats" in _low_op or "nat " in _low_op) and "bits" not in _low_op
+        _lb_e, _rb_e = text.find("["), text.rfind("]")
+        if 0 <= _lb_e < _rb_e:
+            try:
+                _pv = _ast_se.literal_eval(text[_lb_e : _rb_e + 1])
+                if isinstance(_pv, (list, tuple)) and _pv and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 for x in _pv):
+                    _tot_p = sum(float(x) for x in _pv)
+                    if abs(_tot_p - 1.0) < 1e-6:
+                        _h = -sum((float(x) * (_math_se.log(float(x)) if _use_nats else _math_se.log2(float(x)))) for x in _pv if float(x) > 0.0)
+                        if abs(_h - round(_h)) < 1e-9:
+                            return int(round(_h))
+                        return round(_h, 8)
+            except Exception:
+                pass
+        _m_unif = _re_se.search(r"\b(?:fair\s+(\d+)[-\s]*sided|uniform\s+(?:over\s+)?(\d+)\s+(?:outcomes|states|symbols|faces|sides))\b", _low_op)
+        if _m_unif:
+            _n_u = int(_m_unif.group(1) or _m_unif.group(2))
+            if _n_u >= 1:
+                _h_u = _math_se.log(_n_u) if _use_nats else _math_se.log2(_n_u)
+                if abs(_h_u - round(_h_u)) < 1e-9:
+                    return int(round(_h_u))
+                return round(_h_u, 8)
 
     # 5. Safe Pratt numeric / LaTeX expression evaluator (only when expression has math tokens)
     cleaned = text.strip().rstrip("?.!")
@@ -5657,9 +6108,13 @@ def _insert_implicit_mul_q(expr: str) -> str:
 
 def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
     """Phase V3: Zero-regex natural-prose routing for nonlinear/linear multivariate polynomial systems
-    (`solve system: x^2 + y^2 = 25, x + y = 7`, `2*x + 3*y = 12, x - y = 1`, `2x + 3y = 12; x - y = 1`)."""
+    (`solve system: x^2 + y^2 = 25, x + y = 7`, `2*x + 3*y = 12, x - y = 1`, `x + y = 10 and x * y = 21 for integer x <= y`)."""
     low = text.lower().strip()
-    if low.count("=") < 2 or "mod" in low or "≡" in text:
+    if "mod" in low or "≡" in text:
+        return None
+    # Count standalone '=' equations (excluding '<=', '>=', '!=', '==')
+    no_ineq = low.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+    if no_ineq.count("=") < 2:
         return None
     body = text.strip().rstrip("?.!")
     for mk in ("solve the system:", "solve system:", "solve the system", "solve system", "solve:", "solve", "find all solutions to"):
@@ -5675,7 +6130,32 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
         for ch in chunks:
             nxt.extend(ch.split(sep))
         chunks = nxt
-    eqs = [_insert_implicit_mul_q(c.strip().strip("{}[]() ")) for c in chunks if "=" in c]
+
+    def _clean_eq_chunk(raw_c: str) -> Optional[str]:
+        st = raw_c.strip().strip("{}[]() ")
+        st_ni = st.replace("<=", "  ").replace(">=", "  ").replace("!=", "  ").replace("==", "  ")
+        if st_ni.count("=") != 1:
+            return None
+        eq_pos = st_ni.find("=")
+        lhs = st[:eq_pos].strip()
+        rhs = st[eq_pos + 1 :].strip()
+        for conn in (" such that ", " satisfying ", " with ", " where ", " given ", " if "):
+            ci = lhs.lower().rfind(conn)
+            if ci >= 0:
+                lhs = lhs[ci + len(conn) :].strip()
+        for lp in ("if ", "given ", "where ", "suppose "):
+            if lhs.lower().startswith(lp):
+                lhs = lhs[len(lp) :].strip()
+        for cut in (". ", "; ", " for ", " where ", " such that ", " satisfying ", " with ", " find ", " compute ", " determine "):
+            ri = rhs.lower().find(cut)
+            if ri > 0:
+                rhs = rhs[:ri].strip()
+        rhs = rhs.rstrip(".,;:?!")
+        if not lhs or not rhs:
+            return None
+        return _insert_implicit_mul_q(f"{lhs} = {rhs}")
+
+    eqs = [eq for c in chunks for eq in (_clean_eq_chunk(c),) if eq is not None]
     if len(eqs) < 2 or len(eqs) > 5:
         return None
     vars_set: set[str] = set()
@@ -5690,10 +6170,40 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
             return None
     if not (2 <= len(vars_set) <= 4):
         return None
-    res = solve_poly_system_q(eqs, sorted(vars_set))
-    if res.get("certified") and res.get("status") == "verified" and res.get("solutions"):
-        return res["solutions"]
-    return None
+    vars_sorted = sorted(vars_set)
+    res = solve_poly_system_q(eqs, vars_sorted)
+    if not (res.get("certified") and res.get("status") == "verified" and res.get("solutions")):
+        return None
+    sols: List[Dict[str, Any]] = list(res["solutions"])
+
+    # Filter candidate solutions by explicit natural-prose integrality & order constraints
+    if "integer" in low or "integers" in low:
+        int_sols = [s for s in sols if all(isinstance(s.get(v), int) for v in vars_sorted)]
+        if int_sols:
+            sols = int_sols
+    if "positive" in low:
+        pos_sols = [s for s in sols if all(isinstance(s.get(v), (int, float)) and s[v] > 0 for v in vars_sorted)]
+        if pos_sols:
+            sols = pos_sols
+    # Check pairwise & zero inequality constraints (`x <= y`, `x < y`, `x >= y`, `x > y`, `x > 0`, `x >= 0`)
+    compact_low = low.replace(" ", "")
+    for va in vars_sorted:
+        if f"{va}>0" in compact_low:
+            sols = [s for s in sols if float(Fraction(str(s[va]))) > 0]
+        if f"{va}>=0" in compact_low:
+            sols = [s for s in sols if float(Fraction(str(s[va]))) >= 0]
+        for vb in vars_sorted:
+            if va == vb:
+                continue
+            if f"{va}<={vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) <= float(Fraction(str(s[vb])))]
+            elif f"{va}<{vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) < float(Fraction(str(s[vb])))]
+            elif f"{va}>={vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) >= float(Fraction(str(s[vb])))]
+            elif f"{va}>{vb}" in compact_low:
+                sols = [s for s in sols if float(Fraction(str(s[va]))) > float(Fraction(str(s[vb])))]
+    return sols or None
 
 
 def _split_top_level_div(expr: str) -> Optional[Tuple[str, str]]:

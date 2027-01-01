@@ -293,7 +293,12 @@ def _candidate_local_names(window: ast.AST) -> dict[str, tuple[int, int]]:
     return out
 
 
-def _private_local_names(window: ast.AST, full_tree: ast.AST) -> list[str]:
+def _private_local_names(
+    window: ast.AST,
+    full_tree: ast.AST,
+    *,
+    file_occ: Mapping[str, int] | None = None,
+) -> list[str]:
     """Window-private names: bound inside `window`, referenced ONLY inside it.
 
     Such names can be alpha-renamed (locally) without changing program meaning,
@@ -305,19 +310,20 @@ def _private_local_names(window: ast.AST, full_tree: ast.AST) -> list[str]:
     """
     cand = _candidate_local_names(window)
     blocked: set[str] = set()
+    win_occ: dict[str, int] = {}
     for node in ast.walk(window):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             blocked |= set(node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             blocked.add(node.name)
-    win_occ: dict[str, int] = {}
-    file_occ: dict[str, int] = {}
-    for node in ast.walk(window):
-        if isinstance(node, ast.Name):
+        elif isinstance(node, ast.Name):
             win_occ[node.id] = win_occ.get(node.id, 0) + 1
-    for node in ast.walk(full_tree):
-        if isinstance(node, ast.Name):
-            file_occ[node.id] = file_occ.get(node.id, 0) + 1
+    if file_occ is None:
+        _focc: dict[str, int] = {}
+        for node in ast.walk(full_tree):
+            if isinstance(node, ast.Name):
+                _focc[node.id] = _focc.get(node.id, 0) + 1
+        file_occ = _focc
     scored: list[tuple[tuple[int, int], str]] = []
     for nid, pos in cand.items():
         if nid.startswith(_PARAM_PREFIX) or nid in blocked:
@@ -1213,6 +1219,9 @@ def _iter_stmt_lists(root: ast.AST) -> Iterable[list[ast.stmt]]:
                 yield sub
 
 
+_BLK_FRAGMENT_CACHE: dict[tuple[str, str], tuple[ast.AST, ast.AST]] = {}
+
+
 def propose_block_skills(
     store: Mapping[str, Any],
     target_tree: ast.AST,
@@ -1242,6 +1251,7 @@ def propose_block_skills(
     if not skills:
         return []
 
+    target_ln = int(site_lineno)
     proposals: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     ordered_skills = sorted(
@@ -1254,103 +1264,147 @@ def propose_block_skills(
         reverse=True,
     )
 
+    # Pre-parse block patterns once (cached) and collect only window lengths actually needed
+    parsed_skills: list[tuple[dict[str, Any], ast.AST, ast.AST, int, tuple[type, ...]]] = []
+    needed_lens: set[int] = set()
     for skill in ordered_skills:
         exc_hint = str(skill.get("exception_type_hint") or "")
         if exc_hint and exception_type and exc_hint != exception_type:
             if exc_hint != "AssertionError":
                 continue
-        try:
-            b_pat = _parse_fragment(skill["before_pattern"], "blk")
-            a_pat = _parse_fragment(skill["after_pattern"], "blk")
-        except (SyntaxError, SkillStoreError):
-            continue
-        window_len = len(b_pat.body)
-        req_traits = skill.get("required_hole_traits") or {}
-
-        for stmt_list in _iter_stmt_lists(target_tree):
-            if len(stmt_list) < window_len:
+        bp_s = str(skill.get("before_pattern") or "")
+        ap_s = str(skill.get("after_pattern") or "")
+        ck = (bp_s, ap_s)
+        cached = _BLK_FRAGMENT_CACHE.get(ck)
+        if cached is None:
+            try:
+                cached = (_parse_fragment(bp_s, "blk"), _parse_fragment(ap_s, "blk"))
+            except (SyntaxError, SkillStoreError):
                 continue
-            for i in range(len(stmt_list) - window_len + 1):
-                window = stmt_list[i : i + window_len]
+            if len(_BLK_FRAGMENT_CACHE) < 1024:
+                _BLK_FRAGMENT_CACHE[ck] = cached
+        b_pat, a_pat = cached
+        wlen = len(b_pat.body)
+        if wlen <= 0:
+            continue
+        needed_lens.add(wlen)
+        parsed_skills.append((skill, b_pat, a_pat, wlen, tuple(type(st) for st in b_pat.body)))
+
+    if not parsed_skills:
+        return []
+
+    # Pre-index ONLY statement windows that actually contain `site_lineno` ONCE per call!
+    windows_by_sig: dict[tuple[int, tuple[type, ...]], list[tuple[int, int, list[ast.stmt]]]] = {}
+    for stmt_list in _iter_stmt_lists(target_tree):
+        n_st = len(stmt_list)
+        first_ln = int(getattr(stmt_list[0], "lineno", 0) or 0)
+        last_ln = int(getattr(stmt_list[-1], "end_lineno", getattr(stmt_list[-1], "lineno", 0)) or 0)
+        if not (first_ln <= target_ln <= last_ln):
+            continue
+        for wlen in needed_lens:
+            if n_st < wlen:
+                continue
+            for i in range(n_st - wlen + 1):
+                window = stmt_list[i : i + wlen]
                 start_ln = int(getattr(window[0], "lineno", 0) or 0)
-                end_ln = int(
-                    getattr(window[-1], "end_lineno", getattr(window[-1], "lineno", 0)) or 0
-                )
-                if not (start_ln <= int(site_lineno) <= end_ln):
+                if start_ln > target_ln:
+                    break
+                end_ln = int(getattr(window[-1], "end_lineno", getattr(window[-1], "lineno", 0)) or 0)
+                if end_ln < target_ln:
                     continue
-                b_mod = ast.Module(
-                    body=[copy.deepcopy(s) for s in window], type_ignores=[]
-                )
-                ast.fix_missing_locations(b_mod)
-                pat_locals = [str(x) for x in (skill.get("alpha_locals") or [])]
-                alpha_map: dict[str, str] = {}
-                if pat_locals:
-                    tgt_locals = _private_local_names(b_mod, target_tree)
-                    if len(tgt_locals) == len(pat_locals):
-                        alpha_map = dict(zip(tgt_locals, pat_locals))
-                        # Refuse a rename that would capture a name the window
-                        # already reads without binding it itself.
-                        free_ids = {
-                            n.id
-                            for n in ast.walk(b_mod)
-                            if isinstance(n, ast.Name)
-                            and n.id not in tgt_locals
-                        }
-                        if free_ids & set(pat_locals):
-                            alpha_map = {}
-                unify_src = (
-                    _alpha_rename(b_mod, alpha_map) if alpha_map else b_mod
-                )
-                env: dict[str, ast.AST] = {}
-                if not _unify_ast(b_pat, unify_src, env):
+                sig_k = (wlen, tuple(type(st) for st in window))
+                windows_by_sig.setdefault(sig_k, []).append((start_ln, end_ln, window))
+
+    if not windows_by_sig:
+        return []
+
+    file_occ: dict[str, int] | None = None
+    has_alpha = any(skill.get("alpha_locals") for skill, *_ in parsed_skills)
+    if has_alpha:
+        file_occ = {}
+        for node in ast.walk(target_tree):
+            if isinstance(node, ast.Name):
+                file_occ[node.id] = file_occ.get(node.id, 0) + 1
+
+    for skill, b_pat, a_pat, window_len, pat_sig in parsed_skills:
+        cand_windows = windows_by_sig.get((window_len, pat_sig))
+        if not cand_windows:
+            continue
+        req_traits = skill.get("required_hole_traits") or {}
+        pat_locals = [str(x) for x in (skill.get("alpha_locals") or [])]
+
+        for start_ln, end_ln, window in cand_windows:
+            # Fast structural unification on non-mutated window first when no alpha_locals!
+            if not pat_locals:
+                env0: dict[str, ast.AST] = {}
+                b_shallow = ast.Module(body=window, type_ignores=[])
+                if not _unify_ast(b_pat, b_shallow, env0):
                     continue
-                # De novo (after-only) holes have no before-side occurrence to
-                # bind: project them from the already-bound subtrees, and refuse
-                # the proposal if any hole stays unbound (fail closed).
-                _project_missing_holes(env, skill.get("hole_to_orig") or {}, b_mod)
-                if _holes_of(a_pat) - env.keys():
-                    continue
-                # Check runtime preconditions on bound holes. Trait keys are
-                # read in TARGET space, so undo the alpha-rename for lookups.
-                _inv_alpha = {v: k for k, v in alpha_map.items()}
-                precondition_ok = True
-                bound_traits: dict[str, list[str]] = {}
-                for hid, bound_ast in env.items():
-                    if _inv_alpha:
-                        bound_ast = _alpha_rename(bound_ast, _inv_alpha)
-                    unparsed = ast.unparse(bound_ast)
-                    observed = set(str(t) for t in (expr_traits or {}).get(unparsed, ()))
-                    bound_traits[hid] = sorted(observed)
-                    needed = set(str(t) for t in req_traits.get(hid, ()))
-                    if needed and not needed.issubset(observed):
-                        precondition_ok = False
-                        break
-                if not precondition_ok:
-                    continue
-                inst = _instantiate_ast(a_pat, env)
-                if alpha_map:
-                    inst = _alpha_rename(inst, {v: k for k, v in alpha_map.items()})
-                new_stmts = list(inst.body)
-                inst_code = ast.unparse(inst)
-                window_code = ast.unparse(b_mod)
-                if inst_code == window_code:
-                    continue
-                sig = hashlib.sha256(inst_code.encode("utf-8")).hexdigest()[:16]
-                key = f"{skill['skill_id']}:{start_ln}:{sig}"
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                proposals.append({
-                    "skill_id": skill["skill_id"],
-                    "node": new_stmts,
-                    "code": inst_code,
-                    "span": (start_ln, end_ln, window_code, window_len),
-                    "bound_holes": {
-                        k: ast.unparse(_alpha_rename(v, _inv_alpha) if _inv_alpha else v)
-                        for k, v in env.items()
-                    },
-                    "bound_traits": bound_traits,
-                })
+            b_mod = ast.Module(
+                body=[copy.deepcopy(s) for s in window], type_ignores=[]
+            )
+            ast.fix_missing_locations(b_mod)
+            alpha_map: dict[str, str] = {}
+            if pat_locals:
+                tgt_locals = _private_local_names(b_mod, target_tree, file_occ=file_occ)
+                if len(tgt_locals) == len(pat_locals):
+                    alpha_map = dict(zip(tgt_locals, pat_locals))
+                    free_ids = {
+                        n.id
+                        for n in ast.walk(b_mod)
+                        if isinstance(n, ast.Name)
+                        and n.id not in tgt_locals
+                    }
+                    if free_ids & set(pat_locals):
+                        alpha_map = {}
+            unify_src = (
+                _alpha_rename(b_mod, alpha_map) if alpha_map else b_mod
+            )
+            env: dict[str, ast.AST] = {}
+            if not _unify_ast(b_pat, unify_src, env):
+                continue
+            _project_missing_holes(env, skill.get("hole_to_orig") or {}, b_mod)
+            if _holes_of(a_pat) - env.keys():
+                continue
+            _inv_alpha = {v: k for k, v in alpha_map.items()}
+            precondition_ok = True
+            bound_traits: dict[str, list[str]] = {}
+            for hid, bound_ast in env.items():
+                if _inv_alpha:
+                    bound_ast = _alpha_rename(bound_ast, _inv_alpha)
+                unparsed = ast.unparse(bound_ast)
+                observed = set(str(t) for t in (expr_traits or {}).get(unparsed, ()))
+                bound_traits[hid] = sorted(observed)
+                needed = set(str(t) for t in req_traits.get(hid, ()))
+                if needed and not needed.issubset(observed):
+                    precondition_ok = False
+                    break
+            if not precondition_ok:
+                continue
+            inst = _instantiate_ast(a_pat, env)
+            if alpha_map:
+                inst = _alpha_rename(inst, {v: k for k, v in alpha_map.items()})
+            new_stmts = list(inst.body)
+            inst_code = ast.unparse(inst)
+            window_code = ast.unparse(b_mod)
+            if inst_code == window_code:
+                continue
+            sig = hashlib.sha256(inst_code.encode("utf-8")).hexdigest()[:16]
+            key = f"{skill['skill_id']}:{start_ln}:{sig}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            proposals.append({
+                "skill_id": skill["skill_id"],
+                "node": new_stmts,
+                "code": inst_code,
+                "span": (start_ln, end_ln, window_code, window_len),
+                "bound_holes": {
+                    k: ast.unparse(_alpha_rename(v, _inv_alpha) if _inv_alpha else v)
+                    for k, v in env.items()
+                },
+                "bound_traits": bound_traits,
+            })
     return proposals
 
 
@@ -2159,36 +2213,88 @@ def _splice_ast_node(src: str, s_lines: list[str], nd: ast.AST, new_code: str) -
     return src.replace(seg, new_code, 1) if seg else ""
 
 
-def _apply_one_micro_op_to_node(op: dict[str, Any], nd: ast.AST) -> Optional[str]:
+_OP_TARGET_AST_TYPES: dict[str, tuple[type, ...]] = {
+    "swap_cmp": (ast.Compare,),
+    "swap_binop": (ast.BinOp,),
+    "swap_augassign": (ast.AugAssign,),
+    "swap_boolop": (ast.BoolOp,),
+    "swap_unaryop": (ast.UnaryOp,),
+    "swap_bool_const": (ast.Constant,),
+    "shift_int_const": (ast.Constant,),
+    "shift_expr_one": (ast.Name, ast.Attribute, ast.Call),
+    "unshift_expr_one": (ast.BinOp,),
+    "ifexp_none_default": (ast.BoolOp,),
+    "wrap_none_check": (ast.Name, ast.Attribute, ast.Subscript),
+    "negate_expr": (ast.Compare, ast.Name, ast.Call, ast.Attribute),
+    "unnegate_expr": (ast.UnaryOp,),
+    "dict_sub_to_get": (ast.Subscript,),
+    "swap_method": (ast.Call,),
+    "swap_call_name": (ast.Call,),
+    "wrap_method": (ast.Name, ast.Attribute, ast.Subscript),
+    "wrap_call": (ast.Name, ast.Attribute, ast.Subscript),
+}
+
+
+def _apply_one_micro_op_to_node(
+    op: dict[str, Any],
+    nd: ast.AST,
+    *,
+    _unparse_cache: dict[int, str] | None = None,
+) -> Optional[str]:
     """Execute one portable ΔAST micro-op on an AST node; returns new Python expr/stmt string."""
+    def _up(node: ast.AST) -> str:
+        if _unparse_cache is not None:
+            k = id(node)
+            s = _unparse_cache.get(k)
+            if s is None:
+                s = ast.unparse(node)
+                _unparse_cache[k] = s
+            return s
+        return ast.unparse(node)
+
     kind = str(op.get("kind") or "")
     bp = str(op.get("before") or "")
     ap = str(op.get("after") or "")
     if kind == "swap_cmp" and isinstance(nd, ast.Compare) and len(nd.ops) == 1:
         if type(nd.ops[0]).__name__ == bp and ap in _CMP_CLS_MAP:
-            nn = copy.deepcopy(nd)
-            nn.ops = [_CMP_CLS_MAP[ap]()]
-            return ast.unparse(nn)
+            orig = nd.ops
+            try:
+                nd.ops = [_CMP_CLS_MAP[ap]()]
+                return ast.unparse(nd)
+            finally:
+                nd.ops = orig
     elif kind == "swap_binop" and isinstance(nd, ast.BinOp):
         if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
-            nn = copy.deepcopy(nd)
-            nn.op = _BIN_CLS_MAP[ap]()
-            return ast.unparse(nn)
+            orig = nd.op
+            try:
+                nd.op = _BIN_CLS_MAP[ap]()
+                return ast.unparse(nd)
+            finally:
+                nd.op = orig
     elif kind == "swap_augassign" and isinstance(nd, ast.AugAssign):
         if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
-            nn = copy.deepcopy(nd)
-            nn.op = _BIN_CLS_MAP[ap]()
-            return ast.unparse(nn)
+            orig = nd.op
+            try:
+                nd.op = _BIN_CLS_MAP[ap]()
+                return ast.unparse(nd)
+            finally:
+                nd.op = orig
     elif kind == "swap_boolop" and isinstance(nd, ast.BoolOp):
         if type(nd.op).__name__ == bp and ap in _BOOL_CLS_MAP:
-            nn = copy.deepcopy(nd)
-            nn.op = _BOOL_CLS_MAP[ap]()
-            return ast.unparse(nn)
+            orig = nd.op
+            try:
+                nd.op = _BOOL_CLS_MAP[ap]()
+                return ast.unparse(nd)
+            finally:
+                nd.op = orig
     elif kind == "swap_unaryop" and isinstance(nd, ast.UnaryOp):
         if type(nd.op).__name__ == bp and ap in _UNARY_CLS_MAP:
-            nn = copy.deepcopy(nd)
-            nn.op = _UNARY_CLS_MAP[ap]()
-            return ast.unparse(nn)
+            orig = nd.op
+            try:
+                nd.op = _UNARY_CLS_MAP[ap]()
+                return ast.unparse(nd)
+            finally:
+                nd.op = orig
     elif kind == "swap_bool_const" and isinstance(nd, ast.Constant) and isinstance(nd.value, bool):
         if str(nd.value) == bp and ap in ("True", "False"):
             return ap
@@ -2199,31 +2305,31 @@ def _apply_one_micro_op_to_node(op: dict[str, Any], nd: ast.AST) -> Optional[str
             if ap.endswith("-1"):
                 return str(nd.value - 1)
     elif kind == "shift_expr_one" and isinstance(nd, (ast.Name, ast.Attribute, ast.Call)):
-        base_s = ast.unparse(nd)
+        base_s = _up(nd)
         if ap == "$0 + 1":
             return f"({base_s} + 1)"
         if ap == "$0 - 1":
             return f"({base_s} - 1)"
     elif kind == "unshift_expr_one" and isinstance(nd, ast.BinOp) and isinstance(nd.right, ast.Constant) and nd.right.value == 1:
         if (bp == "$0 + 1" and isinstance(nd.op, ast.Add)) or (bp == "$0 - 1" and isinstance(nd.op, ast.Sub)):
-            return ast.unparse(nd.left)
+            return _up(nd.left)
     elif kind == "ifexp_none_default" and isinstance(nd, ast.BoolOp) and isinstance(nd.op, ast.Or) and len(nd.values) == 2:
-        a_s = ast.unparse(nd.values[0])
-        b_s = ast.unparse(nd.values[1])
+        a_s = _up(nd.values[0])
+        b_s = _up(nd.values[1])
         return f"({a_s} if {a_s} is not None else {b_s})"
     elif kind == "wrap_none_check" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)):
-        a_s = ast.unparse(nd)
+        a_s = _up(nd)
         if ap == "$0 is not None":
             return f"({a_s} is not None)"
         if ap == "$0 is None":
             return f"({a_s} is None)"
     elif kind == "negate_expr" and isinstance(nd, (ast.Compare, ast.Name, ast.Call, ast.Attribute)):
-        return f"(not ({ast.unparse(nd)}))"
+        return f"(not ({_up(nd)}))"
     elif kind == "unnegate_expr" and isinstance(nd, ast.UnaryOp) and isinstance(nd.op, ast.Not):
-        return ast.unparse(nd.operand)
+        return _up(nd.operand)
     elif kind == "dict_sub_to_get" and isinstance(nd, ast.Subscript) and isinstance(nd.ctx, ast.Load):
-        dv = ast.unparse(nd.value)
-        ds = ast.unparse(nd.slice)
+        dv = _up(nd.value)
+        ds = _up(nd.slice)
         if ap == "$0.get($1)":
             return f"{dv}.get({ds})"
         if ap.startswith("$0.get($1, ") and ap.endswith(")"):
@@ -2233,25 +2339,46 @@ def _apply_one_micro_op_to_node(op: dict[str, Any], nd: ast.AST) -> Optional[str
         old_m = bp.lstrip(".")
         new_m = ap.lstrip(".")
         if nd.func.attr == old_m and new_m.isidentifier():
-            nn = copy.deepcopy(nd)
-            nn.func.attr = new_m
-            return ast.unparse(nn)
+            orig = nd.func.attr
+            try:
+                nd.func.attr = new_m
+                return ast.unparse(nd)
+            finally:
+                nd.func.attr = orig
     elif kind == "swap_call_name" and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name):
         if nd.func.id == bp and ap.isidentifier():
-            nn = copy.deepcopy(nd)
-            nn.func.id = ap
-            return ast.unparse(nn)
+            orig = nd.func.id
+            try:
+                nd.func.id = ap
+                return ast.unparse(nd)
+            finally:
+                nd.func.id = orig
     elif kind == "wrap_method" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
         if ap.startswith("$0.") and ap.endswith("()"):
             meth = ap[3:-2]
             if meth.isidentifier():
-                return f"{ast.unparse(nd)}.{meth}()"
+                return f"{_up(nd)}.{meth}()"
     elif kind == "wrap_call" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
         if ap.endswith("($0)"):
             fn = ap[:-4]
             if fn.isidentifier() and fn in ("int", "float", "str", "bool", "list", "tuple", "set", "len", "abs", "sorted", "reversed", "repr"):
-                return f"{fn}({ast.unparse(nd)})"
+                return f"{fn}({_up(nd)})"
     return None
+
+
+_MICRO_OP_AST_CACHE: dict[tuple[int, int], ast.Module] = {}
+
+
+def _cached_ast_parse(source: str) -> ast.Module:
+    key = (len(source), hash(source))
+    hit = _MICRO_OP_AST_CACHE.get(key)
+    if hit is not None:
+        return hit
+    tree = ast.parse(source)
+    if len(_MICRO_OP_AST_CACHE) >= 16:
+        _MICRO_OP_AST_CACHE.clear()
+    _MICRO_OP_AST_CACHE[key] = tree
+    return tree
 
 
 def propose_from_delta_micro_ops(
@@ -2268,28 +2395,44 @@ def propose_from_delta_micro_ops(
     if not isinstance(bank, dict) or not bank:
         return []
     try:
-        tree = ast.parse(source)
+        tree = _cached_ast_parse(source)
     except SyntaxError:
         return []
 
     target_lns = {int(x) for x in fault_lines if int(x) > 0}
     s_lines = source.splitlines(keepends=True)
 
-    # Collect parent-statement context & skip bare callee/lhs-store positions
+    # Collect parent-statement context, candidate nodes by class, exceptions, and functions in ONE pass
     node_ctx: dict[int, str] = {}
     skip_ids: set[int] = set()
     test_ids: set[int] = set()
     range_arg_ids: set[int] = set()
     stmt_ctxs_present: set[str] = set()
+    nodes_by_cls: dict[type, list[ast.AST]] = {}
+    file_excs: list[str] = []
+    fn_defs: list[ast.FunctionDef] = []
 
     def _tag_walk(nd: ast.AST, cur_stmt: str) -> None:
-        nxt_stmt = type(nd).__name__ if isinstance(nd, ast.stmt) else cur_stmt
-        node_ctx[id(nd)] = nxt_stmt
         lno = int(getattr(nd, "lineno", 0) or 0)
         elno = int(getattr(nd, "end_lineno", lno) or lno)
-        if not target_lns or any(lno <= fl <= elno for fl in target_lns):
-            if isinstance(nd, ast.stmt):
-                stmt_ctxs_present.add(type(nd).__name__)
+        if target_lns and lno > 0 and isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not any(lno <= fl <= elno for fl in target_lns):
+                if isinstance(nd, ast.FunctionDef) and len(fn_defs) < 8:
+                    fn_defs.append(nd)
+                return
+        nxt_stmt = type(nd).__name__ if isinstance(nd, ast.stmt) else cur_stmt
+        node_ctx[id(nd)] = nxt_stmt
+        in_target = not target_lns or any(lno <= fl <= elno for fl in target_lns)
+        if in_target and isinstance(nd, ast.stmt):
+            stmt_ctxs_present.add(type(nd).__name__)
+        if isinstance(nd, ast.FunctionDef):
+            fn_defs.append(nd)
+        elif isinstance(nd, ast.Raise):
+            if isinstance(nd.exc, ast.Call) and isinstance(nd.exc.func, ast.Name):
+                if nd.exc.func.id not in file_excs:
+                    file_excs.append(nd.exc.func.id)
+            elif isinstance(nd.exc, ast.Name) and nd.exc.id not in file_excs:
+                file_excs.append(nd.exc.id)
         if isinstance(nd, ast.Call):
             skip_ids.add(id(nd.func))
             if isinstance(nd.func, ast.Name) and nd.func.id == "range":
@@ -2299,10 +2442,15 @@ def propose_from_delta_micro_ops(
             skip_ids.add(id(nd.value))
         elif isinstance(nd, (ast.If, ast.While, ast.IfExp)):
             test_ids.add(id(nd.test))
+        if in_target and isinstance(nd, (ast.expr, ast.AugAssign)):
+            if not (isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and not isinstance(getattr(nd, "ctx", None), ast.Load)):
+                nodes_by_cls.setdefault(type(nd), []).append(nd)
         for ch in ast.iter_child_nodes(nd):
             _tag_walk(ch, nxt_stmt)
 
     _tag_walk(tree, "Module")
+    for cls_list in nodes_by_cls.values():
+        cls_list.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
 
     # Phase 1 + Phase 2 `MemRL` scoring of ops
     exc_k = str(exception_type or "").strip()
@@ -2329,31 +2477,31 @@ def propose_from_delta_micro_ops(
     guard_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
     top_ops = scored_ops[:max(1, int(top_k_ops))]
 
-    # Candidate AST nodes in target lines (deterministic source order)
-    nodes: list[ast.AST] = []
-    for nd in ast.walk(tree):
-        if not isinstance(nd, (ast.expr, ast.AugAssign)):
-            continue
-        if id(nd) in skip_ids:
-            continue
-        if isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and not isinstance(getattr(nd, "ctx", None), ast.Load):
-            continue
-        lno = int(getattr(nd, "lineno", 0) or 0)
-        elno = int(getattr(nd, "end_lineno", lno) or lno)
-        if target_lns and not any(lno <= fl <= elno for fl in target_lns):
-            continue
-        nodes.append(nd)
-    nodes.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
-
     proposals: list[dict[str, Any]] = []
     seen_src: set[str] = {source}
+    seen_equiv: set[tuple[int, int, int, int, str]] = set()
+    unparse_cache: dict[int, str] = {}
     for op_score, op in top_ops:
         if len(proposals) >= max_candidates:
             break
         kind = str(op.get("kind") or "")
-        for nd in nodes:
+        target_clss = _OP_TARGET_AST_TYPES.get(kind)
+        if target_clss is not None:
+            cand_nodes: list[ast.AST] = []
+            for tcls in target_clss:
+                cand_nodes.extend(nodes_by_cls.get(tcls, ()))
+            if len(target_clss) > 1:
+                cand_nodes.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
+        else:
+            cand_nodes = []
+            for cls_list in nodes_by_cls.values():
+                cand_nodes.extend(cls_list)
+            cand_nodes.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
+        for nd in cand_nodes:
             if len(proposals) >= max_candidates:
                 break
+            if id(nd) in skip_ids:
+                continue
             # Tight guard against noisy wrapper spam on non-test / non-range bare expressions
             if kind in ("negate_expr", "wrap_none_check") and id(nd) not in test_ids:
                 continue
@@ -2361,39 +2509,48 @@ def propose_from_delta_micro_ops(
                 continue
             if kind in ("wrap_method", "wrap_call") and len(proposals) >= max_candidates // 2 and not target_lns:
                 continue
-            new_code = _apply_one_micro_op_to_node(op, nd)
+            new_code = _apply_one_micro_op_to_node(op, nd, _unparse_cache=unparse_cache)
             if not new_code:
+                continue
+            lno = int(getattr(nd, "lineno", 0) or 0)
+            col = int(getattr(nd, "col_offset", 0) or 0)
+            elno = int(getattr(nd, "end_lineno", lno) or lno)
+            ecol = int(getattr(nd, "end_col_offset", col) or col)
+            eq_key = (lno, col, elno, ecol, " ".join(new_code.split()))
+            if eq_key in seen_equiv:
+                continue
+            # Fast local syntax check before whole-file splicing
+            try:
+                if isinstance(nd, ast.expr):
+                    compile(new_code, "<expr>", "eval")
+                else:
+                    compile(new_code, "<stmt>", "exec")
+            except SyntaxError:
                 continue
             cand = _splice_ast_node(source, s_lines, nd, new_code)
             if not cand or cand in seen_src:
                 continue
-            try:
-                ast.parse(cand)
-            except SyntaxError:
-                continue
+            # Verify full splice validity on multi-line spans or non-trivial splices using fast C-level compile()
+            if elno != lno or not isinstance(nd, ast.expr):
+                try:
+                    compile(cand, "<cand>", "exec")
+                except SyntaxError:
+                    continue
+            seen_equiv.add(eq_key)
             seen_src.add(cand)
             proposals.append({
                 "patched_source": cand,
                 "op_sig": op["sig"],
                 "kind": kind,
-                "line": int(getattr(nd, "lineno", 0) or 0),
+                "line": lno,
                 "q_value": float(op.get("q_value", 0.5)),
                 "score": round(op_score, 4),
             })
 
     # Phase BF-2: Instantiate cross-repo `insert_guard_if` micro-ops strictly in the TARGET file's own vocabulary!
     if guard_ops and len(proposals) < max_candidates:
-        file_excs: list[str] = []
-        for nd in ast.walk(tree):
-            if isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Call) and isinstance(nd.exc.func, ast.Name):
-                if nd.exc.func.id not in file_excs:
-                    file_excs.append(nd.exc.func.id)
-            elif isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Name):
-                if nd.exc.id not in file_excs:
-                    file_excs.append(nd.exc.id)
         if not file_excs:
             file_excs = ["ValueError"]
-        fn_defs = [nd for nd in ast.walk(tree) if isinstance(nd, ast.FunctionDef)]
         if target_lns:
             fn_defs.sort(key=lambda f: (0 if any(f.lineno <= fl <= (getattr(f, "end_lineno", f.lineno) or f.lineno) for fl in target_lns) else 1, f.lineno))
         for g_score, gop in guard_ops[:4]:
