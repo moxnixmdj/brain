@@ -31809,7 +31809,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "e4d569c7d559906fd25eb87b20e5a65b77e35b68cf6567b49a904d04214a75ab"
+  "value": "0d022cef6b696553e260a3f47dd3db9f9a13495a3dc8f8207ffcc1d43f2dc109"
  },
  "engines": [
   {
@@ -447790,7 +447790,7 @@
    "imported_by_count": 7,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cpp_egraph_ppr_v1.py",
-   "sha256": "f25ff87d51eb9ebd2b2de4b23101485fa6f562b2f105e7c7ee92400bd728ad9a",
+   "sha256": "1f3ed4d195d7d76b259976716283bc69e624ce554fb28f770ae7bd39fab65b6c",
    "summary": "Python ctypes bridge for `_cpp_egraph_ppr.so` (`0` weights).",
    "symbol_count": 14,
    "symbols": [

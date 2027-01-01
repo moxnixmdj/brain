@@ -4,22 +4,54 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 
+_CPP_SRC = Path(__file__).resolve().with_name("_cpp_egraph_ppr.cpp")
 _SO_PATH = Path(__file__).resolve().with_name("_cpp_egraph_ppr.so")
+_LOCK = threading.Lock()
 _LIB: Optional[ctypes.CDLL] = None
+_SHA: str = ""
 
 
 def _get_lib() -> Optional[ctypes.CDLL]:
-    global _LIB
-    if _LIB is not None:
-        return _LIB
-    if not _SO_PATH.is_file():
-        return None
-    lib = ctypes.CDLL(str(_SO_PATH))
+    global _LIB, _SHA
+    raw = _CPP_SRC.read_bytes() if _CPP_SRC.is_file() else b""
+    sha = hashlib.sha256(raw).hexdigest()[:16] if raw else ""
+    with _LOCK:
+        if _LIB is not None and (not sha or _SHA == sha):
+            return _LIB
+        so_path: Optional[Path] = None
+        if _SO_PATH.is_file() and (not _CPP_SRC.is_file() or _SO_PATH.stat().st_mtime >= _CPP_SRC.stat().st_mtime):
+            so_path = _SO_PATH
+        elif _CPP_SRC.is_file():
+            so_path = Path(tempfile.gettempdir()) / f"brain_cpp_egraph_ppr_{sha}.so"
+            if not so_path.is_file():
+                cxx = shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
+                if not cxx:
+                    return None
+                tmp_so = Path(tempfile.gettempdir()) / f"brain_cpp_egraph_ppr_{sha}_{os.getpid()}.tmp.so"
+                cmd = [cxx, "-O3", "-std=c++17", "-shared", "-fPIC", str(_CPP_SRC), "-o", str(tmp_so)]
+                try:
+                    cp = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0)
+                    if cp.returncode != 0:
+                        tmp_so.unlink(missing_ok=True)
+                        return None
+                    os.replace(tmp_so, so_path)
+                except Exception:
+                    tmp_so.unlink(missing_ok=True)
+                    return None
+        if so_path is None or not so_path.is_file():
+            return None
+        lib = ctypes.CDLL(str(so_path))
     lib.cpp_ppr_retrieve.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_double, ctypes.c_int]
     lib.cpp_ppr_retrieve.restype = ctypes.c_char_p
     lib.cpp_plotkin_lgg.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
@@ -48,11 +80,12 @@ def _get_lib() -> Optional[ctypes.CDLL]:
     if hasattr(lib, "cpp_wcoj_freejoin_match"):
         lib.cpp_wcoj_freejoin_match.argtypes = [ctypes.c_char_p]
         lib.cpp_wcoj_freejoin_match.restype = ctypes.c_char_p
-    if hasattr(lib, "cpp_slotted_ce_unify"):
-        lib.cpp_slotted_ce_unify.argtypes = [ctypes.c_char_p]
-        lib.cpp_slotted_ce_unify.restype = ctypes.c_char_p
-    _LIB = lib
-    return _LIB
+        if hasattr(lib, "cpp_slotted_ce_unify"):
+            lib.cpp_slotted_ce_unify.argtypes = [ctypes.c_char_p]
+            lib.cpp_slotted_ce_unify.restype = ctypes.c_char_p
+        _LIB = lib
+        _SHA = sha
+        return _LIB
 
 
 def cpp_ppr_available() -> bool:
